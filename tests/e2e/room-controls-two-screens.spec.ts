@@ -287,9 +287,9 @@ test("room controls: two physical document screens and same-file rebind after st
 
         async function stopLaptop(documentId: string) {
           await presenter.locator("#document-media-stop").click();
-          for (const client of clients) {
+          for (const [index, client] of clients.entries()) {
             await expect.poll(() => readScreen(client, laptop)).toMatchObject({ visible: true, material: null });
-            expect((await readScreen(client, main)).material).toEqual(evidence[0]!.mainScreen.material);
+            expect(await readScreen(client, main)).toEqual(evidence[index]!.mainScreen);
           }
           await expect.poll(() => linkedSurface(documentId)).toBeNull();
         }
@@ -305,8 +305,8 @@ test("room controls: two physical document screens and same-file rebind after st
           await expect.poll(() => readScreen(host, laptop)).toMatchObject({ visible: true, material: rebindMaterial });
           const binding = await readScreen(host, laptop);
           await expect.poll(() => readScreen(presenter, laptop)).toEqual(binding);
-          for (const client of clients) {
-            expect((await readScreen(client, main)).material).toEqual(evidence[0]!.mainScreen.material);
+          for (const [index, client] of clients.entries()) {
+            expect(await readScreen(client, main)).toEqual(evidence[index]!.mainScreen);
           }
           await expect.poll(() => linkedSurface(rebind.documentId)).toBe(laptop);
           return binding.material!;
