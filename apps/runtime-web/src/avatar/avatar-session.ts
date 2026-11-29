@@ -4,6 +4,7 @@ import { createLocalAvatarController, createFailedLocalAvatarDiagnostics, type A
 import { createAvatarLoadingDiagnostics, type AvatarDiagnostics } from "./avatar-debug.js";
 import { resetAvatarSandbox, type AvatarFallbackElements } from "./avatar-fallback.js";
 import { createAvatarModelLoader, loadAvatarCatalog } from "./avatar-loader.js";
+import type { AvatarRoomAssets } from "./avatar-model-slot.js";
 import { bootAvatarSandbox } from "./avatar-sandbox.js";
 import type { AvatarRegistry } from "./avatar-registry.js";
 
@@ -19,6 +20,7 @@ export interface AvatarSessionResult {
 
 export interface LocalAvatarSessionResult {
   controller: LocalAvatarController | null;
+  assets: AvatarRoomAssets | null;
   diagnostics: AvatarDiagnostics;
   statusMessage: string;
   note: "local_avatar_ready" | "local_avatar_failed";
@@ -83,6 +85,7 @@ export async function startLocalAvatarSession(input: {
       signal: input.signal
     });
     input.signal?.throwIfAborted();
+    const models = createAvatarModelLoader({ renderer: input.renderer });
     const controller = createLocalAvatarController({
       presets: loaded.presets,
       diagnosticsInput: {
@@ -95,11 +98,12 @@ export async function startLocalAvatarSession(input: {
       },
       storage: input.storage,
       preferredAvatarId: input.preferredAvatarId,
-      models: createAvatarModelLoader({ renderer: input.renderer })
+      models
     });
     input.scene.add(controller.root);
     return {
       controller,
+      assets: { presets: loaded.presets, models },
       diagnostics: controller.diagnostics,
       statusMessage: `Local avatar ready: ${controller.selectedAvatarId}`,
       note: "local_avatar_ready",
@@ -112,6 +116,7 @@ export async function startLocalAvatarSession(input: {
     const reason = error instanceof Error ? error.message : "avatar_room_session_failed";
     return {
       controller: null,
+      assets: null,
       diagnostics: createFailedLocalAvatarDiagnostics(input.catalogUrl, reason),
       statusMessage: "Local avatar disabled, room flow fallback active",
       note: "local_avatar_failed",

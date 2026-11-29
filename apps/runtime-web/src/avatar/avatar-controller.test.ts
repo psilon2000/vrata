@@ -540,7 +540,6 @@ test("local avatar ignores a superseded load, retains selection on failure and i
   const fallback = createPreset("preset-02");
   const pending: Array<(error: Error) => void> = [];
   const selection = new Map<string, string>([["noah.avatarPresetId", "preset-01"]]);
-  let disposed = false;
   const controller = createLocalAvatarController({
     presets: [north, fallback],
     diagnosticsInput: {
@@ -553,7 +552,7 @@ test("local avatar ignores a superseded load, retains selection on failure and i
     },
     models: {
       load: () => new Promise((_, reject) => { pending.push(reject); }),
-      dispose: () => { disposed = true; }
+      dispose: () => assert.fail("the room owns the shared loader")
     }
   });
   assert.equal(controller.diagnostics.modelState, "loading");
@@ -585,6 +584,5 @@ test("local avatar ignores a superseded load, retains selection on failure and i
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(controller.diagnostics.modelError, null);
   assert.equal(scene.children.length, 0);
-  assert.equal(disposed, true);
   assert.equal(controller.selectAvatar("preset-02"), false);
 });

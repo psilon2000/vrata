@@ -6,7 +6,7 @@ import {
   createAvatarLoadedDiagnostics,
   type AvatarDiagnostics
 } from "./avatar-debug.js";
-import { applyProceduralMouthState, createProceduralAvatarHead, createRiggedAvatarInstance, type RiggedAvatarInstance } from "./avatar-instance.js";
+import { applyProceduralMouthState, computeAvatarBlink, createProceduralAvatarHead } from "./avatar-instance.js";
 import { computeAvatarAnimationPose, selectAvatarAnimationClip } from "./avatar-animation.js";
 import type { AvatarLipsyncSourceState } from "./avatar-lipsync.js";
 import { resolveAvatarLocomotion } from "./avatar-locomotion.js";
@@ -14,6 +14,9 @@ import { solveUpperBodyPose, type AvatarPosePoint } from "./avatar-ik.js";
 import type { AvatarInputMode, LoadedAvatarPreset, LocalAvatarSnapshotV1 } from "./avatar-types.js";
 import { resolveAvatarViewProfile } from "./avatar-visibility.js";
 import type { AvatarModelLoader } from "./avatar-loader.js";
+import { createAvatarModelSlot } from "./avatar-model-slot.js";
+import { rootRelativeGrip } from "./avatar-grip.js";
+import { avatarOrientationFromQuaternion, type AvatarHandOrientation } from "./avatar-xr-hands.js";
 
 export interface AvatarSelectionStorage {
   getItem(key: string): string | null;
@@ -37,6 +40,8 @@ export interface LocalAvatarController {
     headPitch?: number;
     leftHand?: AvatarPosePoint | null;
     rightHand?: AvatarPosePoint | null;
+    leftGrip?: AvatarHandOrientation | null;
+    rightGrip?: AvatarHandOrientation | null;
     moveX: number;
     moveZ: number;
     turnRate: number;
@@ -193,8 +198,7 @@ export function createLocalAvatarController(input: {
   let selectedPreset = initialPreset;
   const visual = createLocalAvatarVisual(selectedPreset);
   let animationElapsedSeconds = 0;
-  let model: RiggedAvatarInstance | null = null;
-  let modelRequest = 0;
+  const modelSlot = createAvatarModelSlot(visual.root);
   let disposed = false;
   const diagnostics = createAvatarLoadedDiagnostics({
     ...input.diagnosticsInput,
@@ -233,28 +237,10 @@ export function createLocalAvatarController(input: {
     updateLocalAvatarPalette(visual, preset);
     snapshot.avatarId = avatarId;
     diagnostics.selectedAvatarId = avatarId;
-    diagnostics.modelError = null;
-    model?.dispose();
-    model = null;
-
-    const request = ++modelRequest;
-    if (!preset.model || !input.models) {
-      diagnostics.modelState = "procedural";
-      return;
-    }
-    diagnostics.modelState = "loading";
-    void input.models.load(preset).then((source) => {
-      if (disposed || request !== modelRequest) return;
-      if (!source) throw new Error("avatar_model_unavailable");
-      model = createRiggedAvatarInstance(source);
-      model.group.visible = false; // Wait for the first pose and visibility update.
-      visual.root.add(model.group);
-      diagnostics.modelState = "loaded";
-    }).catch(() => {
-      if (disposed || request !== modelRequest) return;
-      diagnostics.modelState = "failed";
+    modelSlot.select(preset, input.models, (state) => {
+      diagnostics.modelState = state;
       // Loader errors can contain signed asset URLs.
-      diagnostics.modelError = "avatar_model_load_failed";
+      diagnostics.modelError = state === "failed" ? "avatar_model_load_failed" : null;
     });
   }
 
@@ -347,16 +333,20 @@ export function createLocalAvatarController(input: {
         ? 0.14
         : 0.18 + Math.min(0.18, locomotion.speed * 0.08) + (speakingActive ? 0.12 : 0);
 
+      const leftGrip = rootRelativeGrip(frame.leftGrip, frame.yaw);
+      const rightGrip = rootRelativeGrip(frame.rightGrip, frame.yaw);
+      const model = modelSlot.instance;
       if (model) {
-        // A short closing/opening motion every four seconds, independent of speech.
-        const blinkAmount = Math.max(0, 1 - Math.abs((animationElapsedSeconds % 4) - 3.6) / 0.08);
         model.update({
           head: visual.head.position,
           headRotation: visual.head.rotation,
           mouthAmount,
-          blinkAmount,
+          blinkAmount: computeAvatarBlink(animationElapsedSeconds),
           leftHand: visual.leftHand.position,
           rightHand: visual.rightHand.position,
+          leftGrip,
+          rightGrip,
+          deltaSeconds: frame.deltaSeconds,
           visibility
         });
       }
@@ -423,12 +413,14 @@ export function createLocalAvatarController(input: {
         x: visual.leftHand.position.x,
         y: visual.leftHand.position.y,
         z: visual.leftHand.position.z,
+        orientation: leftGrip ? avatarOrientationFromQuaternion(leftGrip) : undefined,
         visible: handsVisible
       };
       snapshot.rightHand = {
         x: visual.rightHand.position.x,
         y: visual.rightHand.position.y,
         z: visual.rightHand.position.z,
+        orientation: rightGrip ? avatarOrientationFromQuaternion(rightGrip) : undefined,
         visible: handsVisible
       };
       snapshot.updatedAt = new Date().toISOString();
@@ -436,9 +428,7 @@ export function createLocalAvatarController(input: {
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      model?.dispose();
-      model = null;
-      input.models?.dispose();
+      modelSlot.clear();
       disposeSceneObject(visual.root);
     }
   };

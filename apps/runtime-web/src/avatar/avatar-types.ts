@@ -1,3 +1,5 @@
+import type { AvatarHandOrientation } from "./avatar-xr-hands.js";
+
 export type AvatarInputMode = "desktop" | "mobile" | "vr-controller" | "vr-hand";
 
 export type AvatarQualityProfile = "mobile-lite" | "desktop-standard" | "xr";
@@ -97,7 +99,7 @@ export interface LocalAvatarSnapshotV1 {
   fallbackReason: string | null;
   root: { x: number; y: number; z: number; yaw: number };
   head: { x: number; y: number; z: number; yaw: number; pitch: number };
-  leftHand: { x: number; y: number; z: number; visible: boolean };
-  rightHand: { x: number; y: number; z: number; visible: boolean };
+  leftHand: { x: number; y: number; z: number; visible: boolean; orientation?: AvatarHandOrientation };
+  rightHand: { x: number; y: number; z: number; visible: boolean; orientation?: AvatarHandOrientation };
   updatedAt: string;
 }

@@ -174,6 +174,7 @@ import { resolveXrViewerPose } from "./input/xr-viewer.js";
 import { resolveAvatarXrInput } from "./avatar/avatar-xr-input.js";
 import { setAvatarSandboxStatus } from "./avatar/avatar-sandbox.js";
 import { resetAvatarSession, startAvatarSandboxSession, startLocalAvatarSession } from "./avatar/avatar-session.js";
+import type { AvatarRoomAssets } from "./avatar/avatar-model-slot.js";
 import type { LocalAvatarController } from "./avatar/avatar-controller.js";
 import type { LocalAvatarSnapshotV1 } from "./avatar/avatar-types.js";
 import { createAvatarRegistry } from "./avatar/avatar-registry.js";
@@ -779,6 +780,9 @@ let spatialAudioFallbackReason: string | null = null;
 let syntheticXrState: {
   rightController: { x: number; y: number; z: number };
   rightGrip: { x: number; y: number; z: number } | null;
+  leftGrip?: { x: number; y: number; z: number } | null;
+  leftGripOrientation?: import("./avatar/avatar-xr-hands.js").AvatarHandOrientation;
+  rightGripOrientation?: import("./avatar/avatar-xr-hands.js").AvatarHandOrientation;
   rayDirection: { x: number; y: number; z: number };
   axes: { moveX: number; moveY: number; turnX: number; turnY: number };
   triggerPressed: boolean;
@@ -795,6 +799,7 @@ const sceneSwitches = createSceneSwitchRuntime({
 let sceneSoundsRequested = false;
 let avatarSandboxRegistry: ReturnType<typeof createAvatarRegistry> | null = null;
 let localAvatarController: LocalAvatarController | null = null;
+let avatarRoomAssets: AvatarRoomAssets | null = null;
 let localAvatarBoot: AbortController | null = null;
 let localBodyMesh: THREE.Mesh | null = null;
 let localHeadMesh: THREE.Mesh | null = null;
@@ -2695,11 +2700,7 @@ function getInteractionFrameInput(frameContext: RuntimeFrameContext, options: { 
 
 function createFrameLocalAvatarHandFrame(frameContext: RuntimeFrameContext): LocalAvatarHandFrameResult | null {
   if (avatarVrMockEnabled && syntheticXrState) {
-    return createSyntheticLocalAvatarHandFrame({
-      rightController: syntheticXrState.rightController,
-      rightGrip: syntheticXrState.rightGrip,
-      rayDirection: syntheticXrState.rayDirection
-    });
+    return createSyntheticLocalAvatarHandFrame(syntheticXrState);
   }
 
   if (frameContext.source !== "xr" || !renderer.xr.isPresenting) {
@@ -5319,9 +5320,8 @@ const mediaSurfaceTestControls = createMediaSurfaceTestControls({
   },
   setSyntheticXrState: (state) => {
     syntheticXrState = state ? {
-      rightController: state.rightController,
-      rightGrip: state.rightGrip ?? state.rightController,
-      rayDirection: state.rayDirection,
+      ...state,
+      rightGrip: state.rightGrip === undefined ? state.rightController : state.rightGrip,
       axes: {
         moveX: state.axes?.moveX ?? 0,
         moveY: state.axes?.moveY ?? 0,
@@ -6417,6 +6417,7 @@ function updateLocalAvatar(delta: number, frameContext: RuntimeFrameContext): vo
   const headWorldPosition = new THREE.Vector3();
   camera.getWorldPosition(headWorldPosition);
   const handTargets = getLocalAvatarHandTargets(frameContext);
+  const grip = getFrameLocalAvatarHandFrame(frameContext)?.worldGripOrientations;
   const lipsyncState = {
     mouthAmount: localAvatarController.diagnostics.mouthAmount,
     speakingActive: localAvatarController.diagnostics.speakingActive,
@@ -6467,6 +6468,8 @@ function updateLocalAvatar(delta: number, frameContext: RuntimeFrameContext): vo
     headPitch,
     leftHand: handTargets.leftHand,
     rightHand: handTargets.rightHand,
+    leftGrip: grip?.left,
+    rightGrip: grip?.right,
     moveX: lastAvatarMove.x,
     moveZ: lastAvatarMove.z,
     turnRate: lastAvatarTurnRate,
@@ -6595,10 +6598,13 @@ async function bootLocalAvatarPresetSession(input: {
   });
   if (boot.signal.aborted) {
     localAvatarSession.controller?.dispose();
+    localAvatarSession.assets?.models.dispose();
     return;
   }
   localAvatarBoot = null;
   localAvatarController = localAvatarSession.controller;
+  avatarRoomAssets = localAvatarSession.assets;
+  remoteAvatarRuntime.setAssets(avatarRoomAssets);
   debugState.avatarDebug = localAvatarSession.diagnostics;
   debugState.avatarSnapshot = localAvatarSession.controller?.snapshot ?? null;
   debugState.avatarTransportPreview = null;
@@ -6626,6 +6632,9 @@ function disposeLocalAvatarSession(): void {
   localAvatarBoot = null;
   localAvatarController?.dispose();
   localAvatarController = null;
+  remoteAvatarRuntime.setAssets(null);
+  avatarRoomAssets?.models.dispose();
+  avatarRoomAssets = null;
 }
 
 function sampleRuntimeFrameContext(deltaSeconds: number, nowMs: number): RuntimeFrameContext {

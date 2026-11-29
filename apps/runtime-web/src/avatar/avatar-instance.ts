@@ -16,17 +16,102 @@ export interface RiggedAvatarInstance {
     blinkAmount: number;
     leftHand: AvatarPosePoint;
     rightHand: AvatarPosePoint;
+    leftGrip?: THREE.Quaternion | null;
+    rightGrip?: THREE.Quaternion | null;
+    deltaSeconds?: number;
+    seated?: boolean;
     visibility: AvatarSelfVisibility;
   }): void;
+  bodyExtent: { minY: number; maxY: number };
+  getMouthAmount(): number;
+  getWristRotations(): { left: THREE.QuaternionTuple | null; right: THREE.QuaternionTuple | null };
   dispose(): void;
 }
 
 const RIG_FORWARD = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
 const NEUTRAL_HEAD_HEIGHT = 1.6;
 
+export function computeAvatarBlink(elapsedSeconds: number): number {
+  return Math.max(0, 1 - Math.abs((elapsedSeconds % 4) - 3.6) / 0.08);
+}
+
 function findBone(root: THREE.Object3D, name: string): THREE.Bone | undefined {
   const node = root.getObjectByName(name);
   return node instanceof THREE.Bone ? node : undefined;
+}
+
+function createWristDriver(group: THREE.Group, wrist: THREE.Bone) {
+  const elbow = wrist.parent!;
+  const shoulder = elbow.parent!;
+  const wristRestPosition = wrist.position.clone();
+  const wristRestRotation = wrist.quaternion.clone();
+  const elbowRestRotation = elbow.quaternion.clone();
+  const shoulderRestRotation = shoulder.quaternion.clone();
+  const wristRestInGroup = wrist.getWorldQuaternion(new THREE.Quaternion()).normalize();
+  const target = new THREE.Vector3();
+  const origin = new THREE.Vector3();
+  const elbowPosition = new THREE.Vector3();
+  const wristPosition = new THREE.Vector3();
+  const upperDirection = new THREE.Vector3();
+  const lowerDirection = new THREE.Vector3();
+  const axis = new THREE.Vector3();
+  const bend = new THREE.Vector3();
+  const rotation = new THREE.Quaternion();
+  const groupRotation = new THREE.Quaternion();
+  const gripRotation = new THREE.Quaternion();
+  const jointWorldRotation = new THREE.Quaternion();
+  let reachWeight = 0;
+
+  return (point: AvatarPosePoint, grip: THREE.Quaternion | null | undefined, handsOnly: boolean, blend: number) => {
+    wrist.position.copy(wristRestPosition);
+    shoulder.quaternion.copy(shoulderRestRotation);
+    elbow.quaternion.copy(elbowRestRotation);
+    gripRotation.slerp(grip ?? rotation.identity(), blend);
+    reachWeight = THREE.MathUtils.lerp(reachWeight, Number(Boolean(grip)), blend);
+
+    target.set(point.x, point.y, point.z);
+    group.localToWorld(target);
+    if (handsOnly) {
+      wrist.position.copy(elbow.worldToLocal(target));
+    } else if (reachWeight > 0.001 && shoulder instanceof THREE.Bone && elbow instanceof THREE.Bone) {
+      // Solve shoulder/elbow before the wrist so the sleeve follows the palm. Keep the authored
+      // elbow bend plane and clamp an unreachable grip to the arm's physical reach.
+      shoulder.getWorldPosition(origin);
+      elbow.getWorldPosition(elbowPosition);
+      wrist.getWorldPosition(wristPosition);
+      upperDirection.subVectors(elbowPosition, origin);
+      lowerDirection.subVectors(wristPosition, elbowPosition);
+      const upperLength = upperDirection.length();
+      const lowerLength = lowerDirection.length();
+      axis.copy(wristPosition).lerp(target, reachWeight).sub(origin);
+      if (axis.lengthSq() > 1e-8 && upperLength > 0.001 && lowerLength > 0.001) {
+        const distance = THREE.MathUtils.clamp(axis.length(), Math.abs(upperLength - lowerLength) + 0.001,
+          upperLength + lowerLength - 0.001);
+        axis.normalize();
+        bend.copy(upperDirection).addScaledVector(axis, -upperDirection.dot(axis));
+        if (bend.lengthSq() < 1e-8) bend.set(0, -1, 0).addScaledVector(axis, axis.y);
+        if (bend.lengthSq() < 1e-8) bend.set(1, 0, 0);
+        bend.normalize();
+        const along = (distance * distance + upperLength * upperLength - lowerLength * lowerLength) / (2 * distance);
+        bend.multiplyScalar(Math.sqrt(Math.max(0, upperLength * upperLength - along * along)));
+        bend.addScaledVector(axis, along);
+        lowerDirection.copy(axis).multiplyScalar(distance).sub(bend).normalize();
+        rotation.setFromUnitVectors(upperDirection.normalize(), bend.normalize());
+        shoulder.getWorldQuaternion(jointWorldRotation).premultiply(rotation);
+        shoulder.quaternion.copy(shoulder.parent!.getWorldQuaternion(rotation).invert().multiply(jointWorldRotation).normalize());
+        upperDirection.copy(wrist.getWorldPosition(wristPosition)).sub(elbow.getWorldPosition(elbowPosition)).normalize();
+        rotation.setFromUnitVectors(upperDirection, lowerDirection);
+        elbow.getWorldQuaternion(jointWorldRotation).premultiply(rotation);
+        elbow.quaternion.copy(shoulder.getWorldQuaternion(rotation).invert().multiply(jointWorldRotation).normalize());
+      }
+    }
+
+    // Grip is relative to the avatar root. Apply its delta to the authored palm basis, then
+    // express the resulting orientation in the posed forearm's local coordinates.
+    group.getWorldQuaternion(groupRotation).multiply(gripRotation).multiply(wristRestInGroup);
+    wrist.quaternion.copy(elbow.getWorldQuaternion(rotation).invert().multiply(groupRotation).normalize());
+    if (!handsOnly && reachWeight <= 0.001 && !grip) wrist.quaternion.copy(wristRestRotation);
+  };
 }
 
 export function createRiggedAvatarInstance(source: THREE.Object3D): RiggedAvatarInstance {
@@ -46,6 +131,7 @@ export function createRiggedAvatarInstance(source: THREE.Object3D): RiggedAvatar
     if (!(node instanceof THREE.Mesh)) return;
     meshes.push(node);
     if (node instanceof THREE.SkinnedMesh) {
+      node.frustumCulled = false; // Head and wrist motion can leave the authored bounds.
       const sourceSkeleton = sourceSkeletons[skinnedMeshIndex++]!;
       // The clone has the same traversal order. Preserve shared skinning within this instance.
       const existing = skeletons.get(sourceSkeleton);
@@ -81,6 +167,9 @@ export function createRiggedAvatarInstance(source: THREE.Object3D): RiggedAvatar
   const rotation = new THREE.Quaternion();
   const headDelta = new THREE.Quaternion();
   const headOffsetY = headBase.y - NEUTRAL_HEAD_HEIGHT;
+  const chest = findBone(rig, "chest");
+  const chestParent = chest?.parent;
+  const chestBase = chest?.getWorldPosition(new THREE.Vector3());
   const leftWrist = findBone(rig, "handleft");
   const rightWrist = findBone(rig, "handright");
   const leftPalm = leftWrist && rig.getObjectByName("Palmleft");
@@ -92,22 +181,20 @@ export function createRiggedAvatarInstance(source: THREE.Object3D): RiggedAvatar
       node.frustumCulled = false; // A tracked wrist can move outside the authored mesh bounds.
     });
   }
-  const leftWristRest = leftWrist?.position.clone();
-  const rightWristRest = rightWrist?.position.clone();
-
-  function moveWrist(bone: THREE.Bone | undefined, rest: THREE.Vector3 | undefined,
-    target: AvatarPosePoint, handsOnly: boolean): void {
-    if (!bone?.parent || !rest) return;
-    if (!handsOnly) {
-      bone.position.copy(rest);
-      return;
-    }
-    position.set(target.x, target.y, target.z);
-    bone.position.copy(bone.parent.worldToLocal(group.localToWorld(position)));
-  }
+  const moveLeftWrist = leftWrist?.parent?.parent && createWristDriver(group, leftWrist);
+  const moveRightWrist = rightWrist?.parent?.parent && createWristDriver(group, rightWrist);
+  const bodyExtent = { minY: new THREE.Box3().setFromObject(group).min.y, maxY: headBase.y };
 
   return {
     group,
+    bodyExtent,
+    getMouthAmount: () => mouth[0]!.weights[mouth[0]!.index]!,
+    getWristRotations() {
+      group.getWorldQuaternion(parentRotation).invert();
+      const readWrist = (wrist: THREE.Bone | undefined) =>
+        wrist?.getWorldQuaternion(rotation).premultiply(parentRotation).normalize().toArray() ?? null;
+      return { left: readWrist(leftWrist), right: readWrist(rightWrist) };
+    },
     hasLeftPalm: Boolean(leftPalm),
     hasRightPalm: Boolean(rightPalm),
     update(input) {
@@ -115,6 +202,13 @@ export function createRiggedAvatarInstance(source: THREE.Object3D): RiggedAvatar
       group.visible = input.visibility !== "hidden";
       for (const mesh of meshes) {
         mesh.visible = !handsOnly || palms.has(mesh);
+      }
+      if (chest && chestParent && chestBase) {
+        // The waist stays on the seat while the chest follows the tracked head height.
+        // The mesh blends from the fixed spine to the chest; no scaling of the face or hands.
+        position.copy(chestBase);
+        if (input.seated) position.y += THREE.MathUtils.clamp(input.head.y - NEUTRAL_HEAD_HEIGHT, -0.14, 0.28);
+        chest.position.copy(chestParent.worldToLocal(group.localToWorld(position)));
       }
       position.set(input.head.x + headBase.x, input.head.y + headOffsetY, input.head.z + headBase.z);
       head.position.copy(headParent.worldToLocal(group.localToWorld(position)));
@@ -125,8 +219,9 @@ export function createRiggedAvatarInstance(source: THREE.Object3D): RiggedAvatar
       head.quaternion.multiplyQuaternions(parentRotation, rotation);
       for (const { weights, index } of blink) weights[index] = input.blinkAmount;
       for (const { weights, index } of mouth) weights[index] = input.mouthAmount;
-      moveWrist(leftWrist, leftWristRest, input.leftHand, handsOnly && Boolean(leftPalm));
-      moveWrist(rightWrist, rightWristRest, input.rightHand, handsOnly && Boolean(rightPalm));
+      const blend = input.deltaSeconds === undefined ? 1 : 1 - Math.exp(-18 * Math.max(0, input.deltaSeconds));
+      moveLeftWrist?.(input.leftHand, input.leftGrip, handsOnly && Boolean(leftPalm), blend);
+      moveRightWrist?.(input.rightHand, input.rightGrip, handsOnly && Boolean(rightPalm), blend);
     },
     dispose() {
       group.removeFromParent();

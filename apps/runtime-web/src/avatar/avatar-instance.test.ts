@@ -58,6 +58,26 @@ test("North instances share GLB resources but own bones, facial expressions and 
     const wristWorld = a.group.getObjectByName(boneName)!.getWorldPosition(new THREE.Vector3());
     assert.ok(a.group.worldToLocal(wristWorld).distanceTo(new THREE.Vector3(target.x, target.y, target.z)) < 1e-5);
   }
+  const wristA = a.group.getObjectByName("handleft")!;
+  const wristB = b.group.getObjectByName("handleft")!;
+  const restWorld = wristB.getWorldQuaternion(new THREE.Quaternion()).normalize();
+  const grip = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+  const reachable = { x: -0.33, y: 1.13, z: -0.2 };
+  const fullPose = { head, headRotation, leftHand: reachable, rightHand, mouthAmount: 0.75, blinkAmount: 1, visibility: "full-body" } as const;
+  a.update({ ...fullPose, leftGrip: grip });
+  const targetWorld = a.group.localToWorld(new THREE.Vector3(reachable.x, reachable.y, reachable.z));
+  assert.ok(wristA.getWorldPosition(new THREE.Vector3()).distanceTo(targetWorld) < 1e-5);
+  const expectedWristWorld = a.group.quaternion.clone().multiply(grip).multiply(restWorld);
+  const rotatedWrist = wristA.getWorldQuaternion(new THREE.Quaternion()).normalize();
+  assert.ok(rotatedWrist.angleTo(expectedWristWorld) < 1e-6);
+  assert.ok(wristB.getWorldQuaternion(new THREE.Quaternion()).normalize().angleTo(restWorld) < 1e-6);
+
+  a.update({ ...fullPose, deltaSeconds: 1 / 60 });
+  const fadingWrist = wristA.getWorldQuaternion(new THREE.Quaternion());
+  const neutralWrist = a.group.quaternion.clone().multiply(restWorld);
+  assert.ok(fadingWrist.angleTo(neutralWrist) > 0.5 && fadingWrist.angleTo(rotatedWrist) > 0.1);
+  for (let tick = 0; tick < 60; tick++) a.update({ ...fullPose, deltaSeconds: 1 / 60 });
+  assert.ok(wristA.getWorldQuaternion(new THREE.Quaternion()).normalize().angleTo(neutralWrist) < 1e-6);
 
   let sharedDisposals = 0;
   faceA.geometry.addEventListener("dispose", () => { sharedDisposals++; });

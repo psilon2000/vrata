@@ -74,6 +74,9 @@ export interface RuntimeTestApi {
   setSyntheticXrState: (state: {
     rightController: { x: number; y: number; z: number };
     rightGrip?: { x: number; y: number; z: number } | null;
+    leftGrip?: { x: number; y: number; z: number } | null;
+    leftGripOrientation?: import("../avatar/avatar-xr-hands.js").AvatarHandOrientation;
+    rightGripOrientation?: import("../avatar/avatar-xr-hands.js").AvatarHandOrientation;
     rayDirection: { x: number; y: number; z: number };
     axes?: { moveX?: number; moveY?: number; turnX?: number; turnY?: number };
     triggerPressed?: boolean;

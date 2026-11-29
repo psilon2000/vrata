@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as THREE from "three";
 
 import { serializeCompactPoseFrame, serializeReliableAvatarState } from "./avatar-snapshot-codec.js";
+import { LEFT_GRIP_TRACKED, RIGHT_GRIP_TRACKED, readWorldGrip, rootRelativeGrip } from "./avatar-grip.js";
 import type { LocalAvatarSnapshotV1 } from "./avatar-types.js";
 
 function createSnapshot(): LocalAvatarSnapshotV1 {
@@ -105,6 +107,27 @@ test("serializeCompactPoseFrame carries head pitch as a quaternion without movin
   assert.equal(frame.head.qy, 0);
   assert.equal(frame.head.qz, 0);
   assert.equal(Number(frame.head.qw.toFixed(3)), Number(Math.cos(0.25).toFixed(3)));
+});
+
+test("both grips round-trip independently across a turned avatar root, preserving a tracked identity", () => {
+  const snapshot = createSnapshot();
+  snapshot.root.yaw = -Math.PI * 0.75;
+  const leftWorld = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3, -0.5, 0.9));
+  const rightWorld = new THREE.Quaternion();
+  snapshot.leftHand.orientation = rootRelativeGrip(leftWorld, snapshot.root.yaw)!;
+  snapshot.rightHand.orientation = rootRelativeGrip(rightWorld, snapshot.root.yaw)!;
+
+  const frame = serializeCompactPoseFrame({ seq: 1, sentAtMs: 100, snapshot });
+  assert.equal(frame.flags & (LEFT_GRIP_TRACKED | RIGHT_GRIP_TRACKED), LEFT_GRIP_TRACKED | RIGHT_GRIP_TRACKED);
+  assert.ok(readWorldGrip(frame, "leftHand")!.angleTo(leftWorld) < 1e-6);
+  assert.ok(readWorldGrip(frame, "rightHand")!.angleTo(rightWorld) < 1e-6);
+
+  delete snapshot.leftHand.orientation;
+  const lossFrame = serializeCompactPoseFrame({ seq: 2, sentAtMs: 150, snapshot });
+  assert.equal(readWorldGrip(lossFrame, "leftHand"), null);
+  assert.ok(readWorldGrip(lossFrame, "rightHand"));
+  assert.equal(readWorldGrip({ ...frame, flags: 0 }, "rightHand"), null);
+  assert.equal(readWorldGrip({ ...frame, rightHand: { ...frame.rightHand, qw: NaN } }, "rightHand"), null);
 });
 
 test("serializeCompactPoseFrame encodes fallback and hidden hands into flags", () => {

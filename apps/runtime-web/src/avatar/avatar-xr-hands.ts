@@ -20,6 +20,7 @@ export interface AvatarHandPose {
 }
 
 export interface XrSpatialLike {
+  visible?: boolean;
   getWorldPosition(target: THREE.Vector3): THREE.Vector3;
   getWorldQuaternion?(target: THREE.Quaternion): THREE.Quaternion;
 }
@@ -65,11 +66,12 @@ export interface LocalAvatarHandFrameResult {
   controllerWorldHands: AvatarHandTargets;
   worldHandPoses: AvatarHandPoses;
   controllerWorldHandPoses: AvatarHandPoses;
+  worldGripOrientations: { left: AvatarHandOrientation | null; right: AvatarHandOrientation | null };
 }
 
 interface RawHandPose {
   position: THREE.Vector3;
-  orientation: THREE.Quaternion;
+  orientation: THREE.Quaternion | null;
   sourceIndex: number;
 }
 
@@ -93,7 +95,7 @@ function avatarTargetFromVector(input: THREE.Vector3): AvatarHandTarget {
   };
 }
 
-function avatarOrientationFromQuaternion(input: THREE.Quaternion): AvatarHandOrientation {
+export function avatarOrientationFromQuaternion(input: THREE.Quaternion): AvatarHandOrientation {
   return {
     x: input.x,
     y: input.y,
@@ -111,16 +113,14 @@ function isQuaternionLike(value: { x?: number; y?: number; z?: number; w?: numbe
 }
 
 function readWorldPose(anchor: XrSpatialLike | null | undefined, sourceIndex: number): RawHandPose | null {
-  if (!anchor) {
+  if (!anchor || anchor.visible === false) {
     return null;
   }
   const worldPosition = new THREE.Vector3();
   anchor.getWorldPosition(worldPosition);
-  const worldOrientation = new THREE.Quaternion();
-  anchor.getWorldQuaternion?.(worldOrientation);
   return {
     position: worldPosition,
-    orientation: worldOrientation.normalize(),
+    orientation: anchor.getWorldQuaternion?.(new THREE.Quaternion()).normalize() ?? null,
     sourceIndex
   };
 }
@@ -139,7 +139,7 @@ function readPoseTarget(frame: XrFrameLike | null | undefined, referenceSpace: u
     position: new THREE.Vector3(position.x, position.y, position.z),
     orientation: isQuaternionLike(orientation)
       ? new THREE.Quaternion(orientation.x, orientation.y, orientation.z, orientation.w).normalize()
-      : new THREE.Quaternion(),
+      : null,
     sourceIndex
   };
 }
@@ -165,7 +165,7 @@ function createAvatarHandPose(input: {
   const offset = input.playerOffset ?? { x: 0, y: 0, z: 0 };
   const yaw = input.playerYaw ?? 0;
   const position = applyPlayerTransform(input.raw.position.clone(), yaw, offset);
-  const orientation = applyPlayerYaw(input.raw.orientation.clone(), yaw);
+  const orientation = input.raw.orientation ? applyPlayerYaw(input.raw.orientation, yaw) : new THREE.Quaternion();
   return {
     position: avatarTargetFromVector(position),
     orientation: avatarOrientationFromQuaternion(orientation),
@@ -193,8 +193,13 @@ function createRawPoseDebug(input: {
     if (source.handedness !== "left" && source.handedness !== "right") {
       continue;
     }
-    const grip = readPoseTarget(input.xrFrame, input.referenceSpace, source.gripSpace, index) ?? readWorldPose(input.grips[index], index);
-    const controller = readPoseTarget(input.xrFrame, input.referenceSpace, source.targetRaySpace, index) ?? readWorldPose(input.controllers[index], index);
+    // An explicit missing pose on an XR frame means tracking was lost, even if Three's
+    // cached anchor is still visible until its next update.
+    const grip = input.xrFrame && input.referenceSpace && source.gripSpace
+      ? readPoseTarget(input.xrFrame, input.referenceSpace, source.gripSpace, index)
+      : readWorldPose(input.grips[index], index);
+    const controller = readPoseTarget(input.xrFrame, input.referenceSpace, source.targetRaySpace, index)
+      ?? readWorldPose(input.controllers[index], index);
     const resolved = grip ?? controller;
     if (source.handedness === "left") {
       result.leftGrip = grip;
@@ -279,35 +284,46 @@ export function resolveLocalAvatarHandTargets(input: {
 export function createSyntheticLocalAvatarHandFrame(input: {
   rightController: AvatarHandTarget;
   rightGrip?: AvatarHandTarget | null;
+  leftGrip?: AvatarHandTarget | null;
+  leftGripOrientation?: AvatarHandOrientation;
+  rightGripOrientation?: AvatarHandOrientation;
   rayDirection: AvatarHandTarget;
 }): LocalAvatarHandFrameResult {
   const direction = new THREE.Vector3(input.rayDirection.x, input.rayDirection.y, input.rayDirection.z);
   const orientation = direction.lengthSq() > 0
     ? new THREE.Quaternion().setFromUnitVectors(LOCAL_FORWARD, direction.normalize()).normalize()
     : new THREE.Quaternion();
-  const createPose = (position: AvatarHandTarget): AvatarHandPose => ({
+  const rayOrientation = avatarOrientationFromQuaternion(orientation);
+  const createPose = (position: AvatarHandTarget, handOrientation = rayOrientation): AvatarHandPose => ({
     position: { ...position },
-    orientation: avatarOrientationFromQuaternion(orientation),
+    orientation: handOrientation,
     sourceIndex: 0
   });
   const rightGrip = input.rightGrip ?? null;
   const rightController = input.rightController;
   const rightResolved = rightGrip ?? rightController;
-  const worldHandPoses = { leftHand: null, rightHand: createPose(rightResolved) };
+  const worldHandPoses = {
+    leftHand: input.leftGrip ? createPose(input.leftGrip, input.leftGripOrientation) : null,
+    rightHand: createPose(rightResolved, input.rightGripOrientation)
+  };
   const controllerWorldHandPoses = { leftHand: null, rightHand: createPose(rightController) };
   return {
     debug: {
-      leftGrip: null,
+      leftGrip: input.leftGrip ?? null,
       rightGrip: rightGrip ? { ...rightGrip } : null,
       leftController: null,
       rightController: { ...rightController },
-      leftResolved: null,
+      leftResolved: input.leftGrip ?? null,
       rightResolved: { ...rightResolved }
     },
     worldHands: targetsFromPoses(worldHandPoses),
     controllerWorldHands: targetsFromPoses(controllerWorldHandPoses),
     worldHandPoses,
-    controllerWorldHandPoses
+    controllerWorldHandPoses,
+    worldGripOrientations: {
+      left: input.leftGrip ? input.leftGripOrientation ?? null : null,
+      right: rightGrip ? input.rightGripOrientation ?? null : null
+    }
   };
 }
 
@@ -340,6 +356,10 @@ export function resolveLocalAvatarHandFrame(input: {
     worldHands: targetsFromPoses(worldHandPoses),
     controllerWorldHands: targetsFromPoses(controllerWorldHandPoses),
     worldHandPoses,
-    controllerWorldHandPoses
+    controllerWorldHandPoses,
+    worldGripOrientations: {
+      left: input.presenting && rawDebug.leftGrip?.orientation ? worldHandPoses.leftHand!.orientation : null,
+      right: input.presenting && rawDebug.rightGrip?.orientation ? worldHandPoses.rightHand!.orientation : null
+    }
   };
 }
