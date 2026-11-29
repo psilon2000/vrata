@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { PDFDocument, rgb } from "pdf-lib";
 import type { RuntimeTestApi } from "../../apps/runtime-web/src/testing/runtime-test-api";
 import { completeGuestEntry } from "./guest-entry";
-import { chooseMeetingPanel, meetingRequest } from "./meeting-tools-acceptance";
+import { chooseMeetingPanel, confirmPersonAction, meetingRequest, personAction } from "./meeting-tools-acceptance";
 import { startReferenceTemplateFixture } from "./reference-template-fixture";
 import { createLegacyStagingRoom, enterStagingRoomAsHost, releaseLegacyStagingRoom, stagingInvitation } from "./staging-legacy-room";
 
@@ -230,7 +230,7 @@ test("room controls: two physical document screens and same-file rebind after st
         await expect(presenter.locator("#document-upload-button")).toBeDisabled();
         await expect(presenter.locator("#host-controls")).toHaveCount(1);
         await expect(presenter.locator("#host-controls")).toHaveAttribute("hidden", "");
-        await expect(presenter.locator("#grant-presenter")).toBeDisabled();
+        await expect(presenter.locator('[data-host-action="grant-presenter"]')).toHaveCount(0);
 
         await chooseMeetingPanel(host, "present", false);
         const pdf = await upload(host, path, hostId, { name: "main-screen.pdf", mimeType: "application/pdf", buffer: await makePdf() });
@@ -239,11 +239,11 @@ test("room controls: two physical document screens and same-file rebind after st
         await host.locator("#presentation-next").click();
 
         await chooseMeetingPanel(host, "people", false);
-        await host.locator("#host-participant-select").selectOption(presenterId);
+        await expect(personAction(host, presenterId, "grant-presenter")).toBeEnabled();
         const grant = host.waitForResponse(response => response.request().method() === "POST"
           && new URL(response.url()).pathname === `/api/rooms/${roomId}/presenters/${encodeURIComponent(presenterId)}/grant`);
         void grant.catch(() => undefined);
-        await host.locator("#grant-presenter").click();
+        await confirmPersonAction(host, presenterId, "grant-presenter");
         expect((await grant).status()).toBe(200);
         await expect.poll(() => role(presenter), { timeout: 20_000 }).toBe("presenter");
         await expect(presenter.locator("#document-upload-button")).toBeEnabled();

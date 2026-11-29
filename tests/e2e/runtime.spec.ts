@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Page, type Route } from "@pl
 import { writeFile } from "node:fs/promises";
 import { PDFDocument, rgb } from "pdf-lib";
 import { inlineSceneBundleUrl } from "./scene-bundle-fixtures.js";
-import { openMeetingPanel } from "./meeting-tools-acceptance.js";
+import { confirmPersonAction, openMeetingPanel, openPersonCard, personAction } from "./meeting-tools-acceptance.js";
 
 test.describe.configure({ mode: "serial" });
 
@@ -322,11 +322,17 @@ test("persistent notes panel autosaves markdown and reloads safely", async ({ pa
     timeout: 10000
   }).toBeGreaterThanOrEqual(3);
 
+  await page.locator("#notes-history-label").click();
   const oldestVersionId = await page.locator("#notes-version-select option").nth(2).getAttribute("value");
   expect(oldestVersionId).toBeTruthy();
   await page.selectOption("#notes-version-select", oldestVersionId!);
-  page.once("dialog", (dialog) => dialog.accept());
+  const acceptedRestore = page.waitForEvent("dialog").then(async dialog => {
+    const message = dialog.message();
+    await dialog.accept();
+    return message;
+  });
   await page.click("#notes-restore-version");
+  expect(await acceptedRestore).toContain("Audience: My private note");
   await expect(page.locator("#notes-status")).toContainText("Notes version restored", { timeout: 10000 });
   await expect(page.locator("#notes-editor")).toHaveValue(note, { timeout: 10000 });
 
@@ -459,12 +465,8 @@ test("room documents library uploads downloads selects and deletes PDF", async (
 
     const memberParticipantId = await memberPage.evaluate(() => (window as Window & { __VRATA_DEBUG__?: { participantId?: string } }).__VRATA_DEBUG__?.participantId ?? "");
     expect(memberParticipantId).not.toBe("");
-    await expect.poll(async () => page.locator("#host-participant-select").evaluate((select) => Array.from((select as HTMLSelectElement).options).map((option) => option.value)), {
-      timeout: 10000
-    }).toContain(memberParticipantId);
     await openMeetingPanel(page, "people");
-    await page.locator("#host-participant-select").selectOption(memberParticipantId);
-    await clickEnabledDomButton(page, "#grant-presenter");
+    await confirmPersonAction(page, memberParticipantId, "grant-presenter");
     await expect(memberPage.locator("#presentation-next")).toBeEnabled({ timeout: 10000 });
     await clickEnabledDomButton(memberPage, "#presentation-next");
     await expect(memberPage.locator("#presentation-page-label")).toHaveText("Page 2 / 2", { timeout: 10000 });
@@ -474,7 +476,7 @@ test("room documents library uploads downloads selects and deletes PDF", async (
       return `${debug?.pdfPresentation?.renderState}:${debug?.pdfPresentation?.page}`;
     }), { timeout: 30000 }).toBe("ready:2");
     await expect(memberPage.locator("#presentation-prev")).toBeEnabled();
-    await clickEnabledDomButton(page, "#revoke-presenter");
+    await confirmPersonAction(page, memberParticipantId, "revoke-presenter");
     await expect(memberPage.locator("#presentation-prev")).toBeDisabled({ timeout: 10000 });
   } finally {
     await memberPage.close();
@@ -904,7 +906,7 @@ test("host controls lock room and remove guest", async ({ page, browser, request
 
   await page.goto(`${e2eRoomLink(hostInvite.inviteLink)}&name=Host`);
   await expect(page.locator("#status-line")).toContainText("Joined as", { timeout: 30000 });
-  await openMeetingPanel(page, "people");
+  await openMeetingPanel(page, "room");
   await expect(page.locator("#host-controls")).toBeVisible({ timeout: 30000 });
   await expect(page.locator("#lock-room")).toBeEnabled();
 
@@ -917,14 +919,21 @@ test("host controls lock room and remove guest", async ({ page, browser, request
     const guestParticipantId = await guestPage.evaluate(() => (window as Window & { __VRATA_DEBUG__?: { participantId?: string } }).__VRATA_DEBUG__?.participantId ?? "");
     expect(guestParticipantId).not.toBe("");
 
-    await expect.poll(async () => page.locator("#host-participant-select").evaluate((select) => Array.from((select as HTMLSelectElement).options).map((option) => option.value)), {
-      timeout: 30000,
-      intervals: [500, 1000]
-    }).toContain(guestParticipantId);
-    await page.locator("#host-participant-select").selectOption(guestParticipantId);
-    await page.locator("#remove-participant").click();
+    await guestPage.route("**/notes/private", route => route.request().method() === "PUT"
+      ? route.fulfill({ status: 503 }) : route.continue());
+    await openMeetingPanel(guestPage, "notes");
+    const guestEditor = guestPage.locator("#notes-editor");
+    await guestEditor.fill("Private copy before removal");
+    await expect(guestPage.locator("#notes-status")).toContainText("Notes save failed");
+    await openMeetingPanel(page, "people");
+    await confirmPersonAction(page, guestParticipantId, "remove-participant", 30_000);
     await expect(guestPage.locator("#status-line")).toContainText("Access denied: removed by host", { timeout: 30000 });
+    await expect(guestEditor).toHaveValue("");
+    const guestDraft = guestPage.locator("#room-access-ended #session-upgrade-draft-private");
+    await expect(guestDraft).toBeVisible();
+    await expect(guestDraft).toHaveValue("Private copy before removal");
 
+    await openMeetingPanel(page, "room");
     await page.locator("#lock-room").click();
     await expect(page.locator("#host-controls-status")).toContainText("Room locked");
     const lockedInvite = await createRoomInvite(request, room.roomId, false, "guest");
@@ -937,6 +946,16 @@ test("host controls lock room and remove guest", async ({ page, browser, request
     const unlockedInvite = await createRoomInvite(request, room.roomId, false, "guest");
     await lockedPage.goto(`${e2eRoomLink(unlockedInvite.inviteLink)}&name=UnlockedGuest`);
     await expect(lockedPage.locator("#status-line")).toContainText("Joined as", { timeout: 30000 });
+    await page.locator("#end-session").click();
+    await expect(page.locator("#host-action-question")).toContainText("Everyone in this room will be disconnected");
+    await expect(page.locator("#host-action-cancel")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#end-session")).toBeFocused();
+    await expect(lockedPage.locator("#status-line")).toContainText("Joined as");
+    await page.locator("#end-session").click();
+    await page.locator("#host-action-confirm").click();
+    await expect(lockedPage.locator("#status-line")).toContainText(/meeting has ended|session ended/i, { timeout: 30_000 });
+    await expect(lockedPage.locator("#room-access-ended-title")).toBeVisible();
   } finally {
     await lockedContext.close();
     await guestContext.close();
@@ -952,7 +971,6 @@ test("host controls grant and revoke presenter role", async ({ page, browser, re
   await page.goto(`${e2eRoomLink(hostInvite.inviteLink)}&name=Host&sharemock=1&debug=1`);
   await expect(page.locator("#status-line")).toContainText("Joined as", { timeout: 30000 });
   await openMeetingPanel(page, "people");
-  await expect(page.locator("#host-controls")).toBeVisible({ timeout: 30000 });
   await expect(page.locator("#presenter-line")).toContainText("Presenter: none");
 
   const memberContext = await browser.newContext();
@@ -965,13 +983,8 @@ test("host controls grant and revoke presenter role", async ({ page, browser, re
     const memberParticipantId = await memberPage.evaluate(() => (window as Window & { __VRATA_DEBUG__?: { participantId?: string } }).__VRATA_DEBUG__?.participantId ?? "");
     expect(memberParticipantId).not.toBe("");
 
-    await expect.poll(async () => page.locator("#host-participant-select").evaluate((select) => Array.from((select as HTMLSelectElement).options).map((option) => option.value)), {
-      timeout: 30000,
-      intervals: [500, 1000]
-    }).toContain(memberParticipantId);
-    await page.locator("#host-participant-select").selectOption(memberParticipantId);
-    await expect(page.locator("#grant-presenter")).toBeEnabled();
-    await page.locator("#grant-presenter").click();
+    await expect(personAction(page, memberParticipantId, "grant-presenter")).toBeEnabled({ timeout: 30_000 });
+    await confirmPersonAction(page, memberParticipantId, "grant-presenter");
     await expect(page.locator("#presenter-line")).toContainText("Member", { timeout: 30000 });
     await expect(memberPage.locator("#presenter-line")).toContainText("Member", { timeout: 30000 });
     await expect.poll(async () => memberPage.evaluate(() => (window as Window & { __VRATA_DEBUG__?: { access?: { role?: string; canManageRoomSession?: boolean; canStartScreenShare?: boolean } } }).__VRATA_DEBUG__?.access), {
@@ -983,8 +996,8 @@ test("host controls grant and revoke presenter role", async ({ page, browser, re
     await expect(memberPage.locator("#start-share")).toBeVisible({ timeout: 30000 });
     await expect(memberPage.locator("#start-share")).toBeEnabled();
 
-    await expect(page.locator("#revoke-presenter")).toBeEnabled();
-    await page.locator("#revoke-presenter").click();
+    await expect(personAction(page, memberParticipantId, "revoke-presenter")).toBeEnabled();
+    await confirmPersonAction(page, memberParticipantId, "revoke-presenter");
     await expect(memberPage.locator("#presenter-line")).toContainText("Presenter: none", { timeout: 30000 });
     await expect.poll(async () => memberPage.evaluate(() => (window as Window & { __VRATA_DEBUG__?: { access?: { role?: string; canStartScreenShare?: boolean } } }).__VRATA_DEBUG__?.access), {
       timeout: 30000,
@@ -994,6 +1007,56 @@ test("host controls grant and revoke presenter role", async ({ page, browser, re
   } finally {
     await memberContext.close();
   }
+});
+
+test("an open participant confirmation expires on departure and on host-rights loss", async ({ page, browser, request }) => {
+  test.setTimeout(120_000);
+  const room = await createPrivateRoom(request, `Stale participant confirmation ${Date.now()}`);
+  const hostInvite = await createRoomInvite(request, room.roomId, false, "host");
+  const memberInvite = await createRoomInvite(request, room.roomId, false, "member");
+  const context = await browser.newContext();
+  const member = await context.newPage();
+  const memberLink = `${e2eRoomLink(memberInvite.inviteLink)}&name=Participant`;
+  const dialog = page.locator("#host-action-dialog");
+  const focused = page.locator("#meeting-panel-heading");
+  let removalRequests = 0;
+  page.on("request", item => {
+    if (item.method() === "POST" && new URL(item.url()).pathname.endsWith("/remove")) removalRequests++;
+  });
+  try {
+    await page.goto(`${e2eRoomLink(hostInvite.inviteLink)}&name=Host`);
+    await member.goto(memberLink);
+    const originalHostId = await page.evaluate(() => (window as any).__VRATA_DEBUG__?.participantId as string);
+    const memberId = await member.evaluate(() => (window as any).__VRATA_DEBUG__?.participantId as string);
+    await openMeetingPanel(page, "people");
+    const remove = personAction(page, memberId, "remove-participant");
+    await openPersonCard(page, memberId, 30_000);
+    await remove.click({ timeout: 30_000 });
+    await expect(page.locator("#host-action-cancel")).toBeFocused();
+    await member.locator("#leave-space").click();
+    await expect(dialog).toBeHidden({ timeout: 20_000 });
+    await expect(focused).toBeFocused();
+    await member.goto(memberLink);
+    await expect(remove).toBeEnabled({ timeout: 30_000 });
+    expect(await member.evaluate(() => (window as any).__VRATA_DEBUG__?.participantId)).toBe(memberId);
+    await page.locator("#host-action-confirm").evaluate((button: HTMLButtonElement) => button.click());
+    expect(removalRequests).toBe(0);
+    await openPersonCard(page, memberId);
+    await remove.click();
+    const transferred = await request.post(`/api/rooms/${room.roomId}/host/transfer`, {
+      headers: { "x-vrata-admin-token": "test-admin-token" }, data: { participantId: memberId }
+    });
+    expect(transferred.status()).toBe(200);
+    await expect(dialog).toBeHidden();
+    await expect(focused).toBeFocused();
+    await expect(remove).toHaveCount(0);
+    await page.locator("#host-action-confirm").evaluate((button: HTMLButtonElement) => button.click());
+    expect(removalRequests).toBe(0);
+    await expect(member.locator("#status-line")).toContainText("Joined as");
+    await openMeetingPanel(member, "people");
+    await confirmPersonAction(member, originalHostId, "transfer-host");
+    await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role)).toBe("host");
+  } finally { await context.close(); }
 });
 
 test("mobile room panel can close and scroll while personal controls stay reachable", async ({ page }) => {

@@ -12,7 +12,9 @@ export class NotesElement {
   hidden = false;
   selected = false;
   children: NotesElement[] = [];
+  attributes = new Map<string, string>();
   constructor(readonly tagName: string) {}
+  setAttribute(name: string, value: string): void { this.attributes.set(name, value); }
   append(...children: NotesElement[]): void { this.children.push(...children); }
   replaceChildren(...children: NotesElement[]): void {
     this.children = children;

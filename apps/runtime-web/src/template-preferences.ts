@@ -15,7 +15,6 @@ export function createRoomTemplatePreferences(roomId: string, storage: {
   // chose in this room while its template was unknown: that choice stays with the room and does not become the shared one.
   const key = (name: string) => settings || readKey(`vrata.${name}.${roomId}`) !== null ? `vrata.${name}.${roomId}` : `vrata.${name}`;
   const read = (name: string) => readKey(key(name));
-  const templateSettings = () => settings === "unavailable" ? undefined : settings;
   return {
     setTemplate(value?: PrejoinTemplateSettings) {
       settings = value;
@@ -33,8 +32,7 @@ export function createRoomTemplatePreferences(roomId: string, storage: {
       storage.write(key("audio.joinMuted"), String(value));
     },
     notesScope(): "private" | "shared" {
-      const stored = read("notes.scope");
-      return stored === null ? templateSettings()?.notes.defaultScope ?? "shared" : stored === "private" ? "private" : "shared";
+      return read("notes.scope") === "shared" ? "shared" : "private";
     },
     setNotesScope(value: "private" | "shared") { storage.write(key("notes.scope"), value); }
   };

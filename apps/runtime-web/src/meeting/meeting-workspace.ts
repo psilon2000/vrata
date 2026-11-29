@@ -161,6 +161,7 @@ export function createMeetingWorkspace(document: Document, handOffSceneInput: Ha
     if (!viewport) return;
     shell.style.setProperty("--meeting-viewport-top", `${viewport.offsetTop}px`);
     shell.style.setProperty("--meeting-viewport-bottom", `${Math.max(0, view.innerHeight - viewport.height - viewport.offsetTop)}px`);
+    shell.toggleAttribute("data-low-viewport", viewport.height < 420);
   }
 
   function resizeViewport() {

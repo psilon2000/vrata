@@ -2,18 +2,25 @@ import type {
   grantRoomPresenter, removeRoomParticipant, revokeRoomPresenter,
   runRoomSessionControlAction, transferRoomHost, transferRoomOwner
 } from "./index.js";
+import { t, type MessageKey } from "./i18n/i18n.js";
+import type { HostAction } from "./meeting/meeting-people.js";
 import type { HostControlElements, HostControlsContext, createHostControlsRuntime } from "./host-controls-runtime.js";
 
 type HostControlsRuntime = ReturnType<typeof createHostControlsRuntime>;
 
-export interface HostControlBindingsContext extends Pick<HostControlElements,
-  "hostParticipantSelect" | "lockRoomButton" | "unlockRoomButton" | "endSessionButton" |
-  "removeParticipantButton" | "transferHostButton" | "transferOwnerButton" | "grantPresenterButton" | "revokePresenterButton"
->, Pick<HostControlsRuntime, "renderHostControls" | "runHostControlAction" | "canManageHostControls" | "authorityRevision" | "participantLabel"> {
+export interface HostControlBindingsContext extends Pick<HostControlElements, "lockRoomButton" | "unlockRoomButton" | "endSessionButton">,
+  Pick<HostControlsRuntime, "commandSnapshot" | "runHostControlAction" | "participantLabel"> {
   apiBaseUrl: string;
   roomId: string;
   readonly roomStateAccessToken: string;
-  debugState: Pick<HostControlsContext["debugState"], "hostControls" | "personalRoom">;
+  debugState: Pick<HostControlsContext["debugState"], "hostControls">;
+  dialog: HTMLDialogElement;
+  question: HTMLElement;
+  cancelButton: HTMLButtonElement;
+  confirmButton: HTMLButtonElement;
+  restoreFocus: (initiator: HTMLElement | null) => void;
+  findAction: (action: HostAction, target: string) => HTMLElement | null;
+  announceInvalidation: () => void;
   runRoomSessionControlAction: typeof runRoomSessionControlAction;
   removeRoomParticipant: typeof removeRoomParticipant;
   transferRoomHost: typeof transferRoomHost;
@@ -22,89 +29,94 @@ export interface HostControlBindingsContext extends Pick<HostControlElements,
   revokeRoomPresenter: typeof revokeRoomPresenter;
 }
 
-export function bindHostControls(context: HostControlBindingsContext): void {
-  const {
-    apiBaseUrl, roomId, debugState, hostParticipantSelect,
-    lockRoomButton, unlockRoomButton, endSessionButton, removeParticipantButton,
-    transferHostButton, grantPresenterButton, revokePresenterButton,
-    renderHostControls, runHostControlAction, runRoomSessionControlAction,
-    removeRoomParticipant, transferRoomHost, transferRoomOwner, canManageHostControls, authorityRevision, participantLabel, grantRoomPresenter, revokeRoomPresenter
-  } = context;
+type PendingAction = {
+  action: HostAction;
+  target: string | null;
+  initiator: HTMLElement;
+  snapshot: NonNullable<ReturnType<HostControlsRuntime["commandSnapshot"]>>;
+};
 
-  lockRoomButton.addEventListener("click", () => {
-    void runHostControlAction(
-      () => runRoomSessionControlAction(apiBaseUrl, roomId, context.roomStateAccessToken, "lock"),
-      "Room locked"
-    );
-  });
+export function bindHostControls(context: HostControlBindingsContext) {
+  const { apiBaseUrl, roomId, dialog, question, cancelButton, confirmButton, commandSnapshot, participantLabel, runHostControlAction } = context;
+  const commands = {
+    "remove-participant": context.removeRoomParticipant,
+    "transfer-host": context.transferRoomHost,
+    "grant-presenter": context.grantRoomPresenter,
+    "revoke-presenter": context.revokeRoomPresenter
+  };
+  // One page admission owns this confirmation. Main invalidates it on leaving or suspending the page.
+  let pending: PendingAction | null = null;
 
-  unlockRoomButton.addEventListener("click", () => {
-    void runHostControlAction(
-      () => runRoomSessionControlAction(apiBaseUrl, roomId, context.roomStateAccessToken, "unlock"),
-      "Room unlocked"
-    );
-  });
-
-  endSessionButton.addEventListener("click", () => {
-    void runHostControlAction(
-      () => runRoomSessionControlAction(apiBaseUrl, roomId, context.roomStateAccessToken, "end"),
-      "Session ended"
-    );
-  });
-
-  hostParticipantSelect.addEventListener("change", () => {
-    debugState.hostControls.selectedParticipantId = hostParticipantSelect.value || null;
-    renderHostControls();
-  });
-
-  removeParticipantButton.addEventListener("click", () => {
-    const targetParticipantId = hostParticipantSelect.value;
-    if (!targetParticipantId) {
-      return;
+  function close(restore: boolean) {
+    const request = pending;
+    pending = null;
+    if (dialog.open) dialog.close();
+    if (request && restore) {
+      context.restoreFocus(request.target === null ? request.initiator : context.findAction(request.action, request.target));
     }
-    void runHostControlAction(
-      () => removeRoomParticipant(apiBaseUrl, roomId, context.roomStateAccessToken, targetParticipantId),
-      `Removed ${participantLabel(targetParticipantId)}`
-    );
-  });
+  }
 
-  transferHostButton.addEventListener("click", () => {
-    const targetParticipantId = hostParticipantSelect.value;
-    if (!targetParticipantId) {
-      return;
+  function isCurrent(request: PendingAction) {
+    return commandSnapshot(request.action, request.target)?.key === request.snapshot.key;
+  }
+
+  function sync() {
+    if (!pending) return;
+    if (!isCurrent(pending)) {
+      close(false);
+      context.restoreFocus(null);
+      context.announceInvalidation();
     }
-    void runHostControlAction(
-      () => transferRoomHost(apiBaseUrl, roomId, context.roomStateAccessToken, targetParticipantId),
-      `Transferred host to ${participantLabel(targetParticipantId)}`
-    );
-  });
+  }
 
-  context.transferOwnerButton.addEventListener("click", () => {
-    const target = hostParticipantSelect.value, revision = authorityRevision();
-    if (!target || revision === null || !canManageHostControls() || !context.debugState.personalRoom.isOwner) return;
-    void runHostControlAction(() => transferRoomOwner(apiBaseUrl, roomId, context.roomStateAccessToken, target, revision),
-      `Transferred ownership to ${participantLabel(target)}`);
-  });
+  function send(request: PendingAction) {
+    const { action, target, snapshot } = request;
+    const name = target === null ? "" : participantLabel(target);
+    const status = { key: `people.success.${action}` as const, params: { name } };
+    context.debugState.hostControls.selectedParticipantId = target;
+    void runHostControlAction(() => {
+      const token = context.roomStateAccessToken;
+      if (action === "end" || action === "lock" || action === "unlock") {
+        const { runRoomSessionControlAction } = context;
+        return runRoomSessionControlAction(apiBaseUrl, roomId, token, action);
+      }
+      if (!target) throw new Error("missing_host_action_target");
+      if (action === "transfer-owner") {
+        const { transferRoomOwner } = context;
+        return transferRoomOwner(apiBaseUrl, roomId, token, target, snapshot.authorityRevision!);
+      }
+      const command = commands[action];
+      return command(apiBaseUrl, roomId, token, target);
+    }, status);
+  }
 
-  grantPresenterButton.addEventListener("click", () => {
-    const targetParticipantId = hostParticipantSelect.value;
-    if (!targetParticipantId) {
-      return;
-    }
-    void runHostControlAction(
-      () => grantRoomPresenter(apiBaseUrl, roomId, context.roomStateAccessToken, targetParticipantId),
-      `Granted presenter to ${participantLabel(targetParticipantId)}`
-    );
-  });
+  function request(action: HostAction, target: string | null, initiator: HTMLElement) {
+    if (pending || dialog.ownerDocument.querySelector("dialog:modal")) return;
+    const snapshot = commandSnapshot(action, target);
+    if (!snapshot) return;
+    const command = { action, target, initiator, snapshot };
+    if (action === "lock" || action === "unlock") { send(command); return; }
+    const oldPresenter = snapshot.presenterId;
+    const key: MessageKey = action === "grant-presenter" && oldPresenter
+      ? "people.question.replace-presenter" : `people.question.${action}`;
+    question.textContent = t(key, { name: target === null ? "" : participantLabel(target), previous: oldPresenter ? participantLabel(oldPresenter) : "" });
+    confirmButton.textContent = t(`people.action.${action}`);
+    pending = command;
+    dialog.showModal();
+    cancelButton.focus();
+  }
 
-  revokePresenterButton.addEventListener("click", () => {
-    const targetParticipantId = hostParticipantSelect.value;
-    if (!targetParticipantId) {
-      return;
-    }
-    void runHostControlAction(
-      () => revokeRoomPresenter(apiBaseUrl, roomId, context.roomStateAccessToken, targetParticipantId),
-      `Revoked presenter from ${participantLabel(targetParticipantId)}`
-    );
+  context.lockRoomButton.addEventListener("click", event => request("lock", null, event.currentTarget as HTMLElement));
+  context.unlockRoomButton.addEventListener("click", event => request("unlock", null, event.currentTarget as HTMLElement));
+  context.endSessionButton.addEventListener("click", event => request("end", null, event.currentTarget as HTMLElement));
+  cancelButton.addEventListener("click", () => close(true));
+  dialog.addEventListener("cancel", event => { event.preventDefault(); close(true); });
+  confirmButton.addEventListener("click", () => {
+    const command = pending;
+    if (!command) return;
+    if (!isCurrent(command)) { sync(); return; }
+    close(true);
+    send(command);
   });
+  return { request, sync, invalidate: () => close(false) };
 }

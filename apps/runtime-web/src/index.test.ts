@@ -1,8 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { describeManifest, fetchMediaToken, planVoiceSession, fetchRuntimeSpaces, fetchStateToken, formatSpaceOptions, listPresence, resolveCurrentSpace, resolveJoinMode, transferRoomOwner } from "./index.js";
+import { describeManifest, fetchMediaToken, planVoiceSession, fetchRuntimeSpaces, fetchStateToken, formatSpaceOptions, listPresence, resolveCurrentSpace, resolveJoinMode, RuntimeAccessError, transferRoomOwner } from "./index.js";
 import { MediaTokenRequestError, planBaseMedia } from "./media/media-token-error.js";
+
+test("only a first v2 admission without proof offers recovery alongside the invitation refusal", async t => {
+  let reason = "invite_required";
+  t.mock.method(globalThis, "fetch", async () => Response.json({ error: "identity_required", reason }, { status: 403 }));
+  const v2 = { participantId: "requested-id", displayName: "Name", requestedRole: null, identityProtocolVersion: 2 as const };
+  for (const [access, expected] of [
+    [v2, true],
+    [{ ...v2, identityCredential: "current-proof" }, false],
+    [{ ...v2, inviteToken: "invitation" }, false],
+    [{ ...v2, waitingCredential: "waiting-proof" }, false],
+    [{ ...v2, identityProtocolVersion: undefined }, false]
+  ] as const) {
+    await assert.rejects(fetchStateToken("https://example.test", "room", access),
+      (error: unknown) => error instanceof RuntimeAccessError && error.initialIdentityRequired === expected);
+  }
+  for (reason of ["grant_required", "room_locked", "participant_removed"]) {
+    await assert.rejects(fetchStateToken("https://example.test", "room", v2),
+      (error: unknown) => error instanceof RuntimeAccessError && !error.initialIdentityRequired);
+  }
+});
 
 test("optional base share refusal makes one real mic-only HTTP request with unchanged proof and no state renewal", async () => {
   const previous = globalThis.fetch, sent: boolean[] = []; let renewals = 0;

@@ -2,6 +2,29 @@ import { expect, type Page } from "@playwright/test";
 import { observeMeetingPanelPoll } from "./functional-diagnostics";
 
 export type MeetingSection = "audio" | "present" | "board" | "notes" | "people" | "room";
+export type ParticipantAction = "grant-presenter" | "revoke-presenter" | "remove-participant" | "transfer-host" | "transfer-owner";
+
+export function personCard(page: Page, participantId: string) {
+  return page.locator(`#meeting-people-list [data-participant-id=${JSON.stringify(participantId)}]`);
+}
+
+export function personAction(page: Page, participantId: string, action: ParticipantAction) {
+  return personCard(page, participantId).locator(`[data-host-action="${action}"]`);
+}
+
+export async function openPersonCard(page: Page, participantId: string, timeout = 15_000) {
+  const card = personCard(page, participantId).locator("details");
+  if (await card.getAttribute("open", { timeout }) === null) await card.locator("summary").press("Enter", { timeout });
+}
+
+export async function confirmPersonAction(page: Page, participantId: string, action: ParticipantAction, timeout = 15_000) {
+  await openPersonCard(page, participantId, timeout);
+  const button = personAction(page, participantId, action);
+  await expect(button).toBeVisible({ timeout });
+  await button.press("Enter", { timeout });
+  await expect(page.locator("#host-action-cancel")).toBeFocused();
+  await page.locator("#host-action-confirm").press("Enter", { timeout });
+}
 
 /** Transport failures must not copy authenticated request headers into reports. */
 export async function meetingRequest<T>(operation: () => Promise<T>): Promise<T> {

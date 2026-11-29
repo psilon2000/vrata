@@ -298,9 +298,12 @@ export async function fetchStateToken(apiBaseUrl: string, roomId: string, access
   });
 
   if ([202, 403, 401, 409, 410, 423, 426, 429].includes(response.status)) {
-    const payload = await response.json().catch(() => ({})) as { reason?: string; accessRequestId?: string; requestId?: string; waitingCredential?: string };
+    const payload = await response.json().catch(() => ({})) as { error?: string; reason?: string; accessRequestId?: string; requestId?: string; waitingCredential?: string };
     if (payload.reason) {
-      throw new RuntimeAccessError(response.status, payload.reason, payload.accessRequestId, payload.requestId, payload.waitingCredential);
+      const initialIdentityRequired = response.status === 403 && payload.error === "identity_required" && payload.reason === "invite_required"
+        && accessRequest.identityProtocolVersion === 2 && accessRequest.identityCredential == null
+        && accessRequest.waitingCredential == null && accessRequest.inviteToken == null;
+      throw new RuntimeAccessError(response.status, payload.reason, payload.accessRequestId, payload.requestId, payload.waitingCredential, initialIdentityRequired);
     }
   }
 
@@ -454,7 +457,8 @@ export class RuntimeAccessError extends Error {
   readonly requestId?: string;
   readonly waitingCredential?: string;
 
-  constructor(status: number, reason: string, accessRequestId?: string, requestId?: string, waitingCredential?: string) {
+  constructor(status: number, reason: string, accessRequestId?: string, requestId?: string, waitingCredential?: string,
+    readonly initialIdentityRequired = false) {
     super(`room_access_denied:${reason}:${status}`);
     this.name = "RuntimeAccessError";
     this.status = status;

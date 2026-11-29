@@ -1,7 +1,7 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { startReferenceTemplateFixture } from "./reference-template-fixture";
-import { chooseMeetingPanel as choosePanel } from "./meeting-tools-acceptance";
+import { chooseMeetingPanel as choosePanel, openMeetingPanel, personAction } from "./meeting-tools-acceptance";
 import { admitInvitation } from "./staging-identity";
 
 test.use({ trace: "off", screenshot: "off", video: "off", actionTimeout: 30_000 });
@@ -153,17 +153,25 @@ test("personal departures preserve the newest note and never open a cancelled pe
 for (const mobile of [false, true]) {
   // Roles differ only in permission texts; the Android viewport keeps one touch pass on the host.
   for (const role of (mobile ? ["host"] : ["host", "member", "guest"]) as ("host" | "member" | "guest")[]) test(`meeting tools ${mobile ? "Android viewport" : "desktop"}: ${role} finds tools without capture or implicit surface changes`, async ({ browser, request }) => {
-    test.setTimeout(180_000);
+    // The guest pass loads the reference scene twice to verify actual persistence.
+    test.setTimeout(role === "guest" ? 240_000 : 180_000);
     let context: BrowserContext | undefined;
     try {
+      // Two software WebGL loads in the guest pass; the assertions use CSS pixels, not the drawing buffer.
       context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 720 },
-        hasTouch: mobile, isMobile: mobile, deviceScaleFactor: 0.5 });
+        hasTouch: mobile, isMobile: mobile, deviceScaleFactor: role === "guest" ? 0.25 : 0.5 });
       const page = await context.newPage(), headers = { "x-vrata-admin-token": fixture.adminToken };
       const created = await request.post(`${fixture.origin}/api/rooms`, { headers, data: { tenantId: "demo-tenant", templateId: "meeting-room-basic", name: "Owned tools navigation" } });
       expect(created.status()).toBe(201); const room = await created.json();
       const invitation = await request.post(`${fixture.origin}/api/rooms/${room.roomId}/invites`, { headers, data: { role, expiresInSeconds: 600 } });
       expect(invitation.status()).toBe(201);
-      const issued = await enter(page, (await invitation.json()).inviteLink, `Tools ${role}`);
+      const { inviteLink } = await invitation.json();
+      const sharedText = "Prior shared decision";
+      if (role === "guest") {
+        const seeded = await request.put(`${fixture.origin}/api/rooms/${room.roomId}/notes/shared`, { headers, data: { content: sharedText } });
+        expect(seeded.status()).toBe(201);
+      }
+      const issued = await enter(page, inviteLink, `Tools ${role}`);
       expect(issued.access.role).toBe(role);
       await expect(page.getByRole("navigation", { name: "Meeting tools" })).toBeVisible({ visible: !mobile });
       await expect(page.locator("#meeting-work-panel")).toBeHidden();
@@ -215,6 +223,34 @@ for (const mobile of [false, true]) {
         await page.keyboard.up("w");
         expect(await page.evaluate(() => ({ ...(window as any).__VRATA_DEBUG__.localPose.root }))).toEqual(before);
         await expect(page.locator("#notes-editor")).toHaveValue("WASD keyboard notes stay in the editorw");
+        if (mobile) {
+          const editor = page.locator("#notes-editor");
+          for (const [width, height, visualHeight] of [[390, 844, 330], [320, 640, 320], [844, 390, 240]]) {
+            await page.setViewportSize({ width, height });
+            await editor.focus();
+            await page.evaluate(visibleHeight => {
+              Object.defineProperty(visualViewport!, "height", { configurable: true, value: visibleHeight });
+              visualViewport!.dispatchEvent(new Event("resize"));
+            }, visualHeight);
+            const geometry = await page.evaluate(visibleHeight => {
+              const editor = document.getElementById("notes-editor")!.getBoundingClientRect();
+              const scroller = document.getElementById("meeting-panel-scroll")!.getBoundingClientRect();
+              const personal = [...document.querySelectorAll(".meeting-personal button")].map(button => button.getBoundingClientRect());
+              return { fits: personal.every(box => box.width >= 48 && box.height >= 48 && box.bottom <= visibleHeight + 1 && box.right <= innerWidth),
+                editorVisible: Math.min(scroller.bottom, editor.bottom) > Math.max(scroller.top, editor.top),
+                noOverflow: document.getElementById("meeting-panel-scroll")!.scrollWidth <= scroller.width + 1,
+                reducedScene: getComputedStyle(document.querySelector(".meeting-identity")!).display === "none" };
+            }, visualHeight);
+            expect(geometry).toEqual({ fits: true, editorVisible: true, noOverflow: true, reducedScene: true });
+            await expect(editor).toBeFocused();
+            await expect(editor).toHaveValue("WASD keyboard notes stay in the editorw");
+          }
+          await page.evaluate(() => {
+            Reflect.deleteProperty(visualViewport!, "height");
+            visualViewport!.dispatchEvent(new Event("resize"));
+          });
+          await page.setViewportSize({ width: 390, height: 844 });
+        }
         await choosePanel(page, "board", mobile);
         await page.locator("#meeting-use-board-surface").click();
         await expect(page.locator("#start-whiteboard")).toBeEnabled(); await page.locator("#start-whiteboard").click();
@@ -227,9 +263,40 @@ for (const mobile of [false, true]) {
         await expect(page.locator("#meeting-present-status")).toContainText("Host or Presenter");
         await expect(page.locator("#document-upload-button")).toHaveAttribute("aria-describedby", /meeting-why-document-upload-button/);
         if (role === "guest") {
+          const editor = page.locator("#notes-editor");
+          const scope = page.locator("#notes-scope-select");
+          const privateText = "Only this guest can read this";
           await choosePanel(page, "notes", mobile);
-          await expect(page.locator("#notes-editor")).toBeDisabled();
-          await expect(page.locator("#meeting-notes-status")).toContainText("View only");
+          await expect(scope).toHaveValue("private");
+          await expect(editor).toBeEnabled();
+          await expect(page.locator("#notes-audience")).toContainText("Other participants");
+          await editor.fill(privateText);
+          await expect(page.locator("#notes-status")).toHaveText("Notes saved");
+          await expect(page.locator("#notes-history-label")).toContainText("My private note");
+          await expect(page.locator("#notes-export-json")).toHaveText("Export JSON: My private note");
+          await enter(page, inviteLink, `Tools ${role}`);
+          await openMeetingPanel(page, "notes");
+          await expect(editor).toHaveValue(privateText);
+          await scope.selectOption("shared");
+          await expect(editor).toHaveValue(sharedText);
+          await expect(editor).toBeDisabled();
+          await expect(page.locator("#notes-status")).toHaveText("Notes read-only");
+          await expect(page.locator("#notes-restore-version")).toBeDisabled();
+          await expect(page.locator("#notes-history-label")).toHaveText("History and export: Shared room note");
+          await choosePanel(page, "room", false);
+          await page.locator("#language-select").selectOption("ru");
+          await expect(page.locator("#room-recovery-panel summary")).toHaveText("Восстановить доступ к комнате");
+          await expect(page.locator("#debug-panel, #xr-debug-panel, #avatar-sandbox-panel")).toHaveCount(3);
+          await expect(page.locator("#debug-panel")).toBeHidden();
+          await expect(page.locator("#xr-debug-panel")).toBeHidden();
+          // The same panel also holds the ordinary Self Avatar selector when the room allows it.
+          await expect(page.getByLabel("Avatar Sandbox", { exact: true })).toBeHidden();
+          await expect(page.locator("#room-plugin-author")).toBeHidden();
+          await choosePanel(page, "notes", false);
+          await expect(page.locator("#notes-status")).toHaveText("Заметка только для чтения");
+          await expect(page.locator("#notes-history-label")).toHaveText("История и экспорт: Общая заметка комнаты");
+          await choosePanel(page, "room", false);
+          await page.locator("#language-select").selectOption("en");
         }
       }
       // A normal API-admitted colleague uses the same merged presence source as
@@ -237,6 +304,19 @@ for (const mobile of [false, true]) {
       const otherInvite = await request.post(`${fixture.origin}/api/rooms/${room.roomId}/invites`, { headers, data: { role: "member", expiresInSeconds: 600 } });
       expect(otherInvite.status()).toBe(201);
       const other = await admitInvitation(fixture.origin, room.roomId, (await otherInvite.json()).inviteToken, "Colleague"), peerId = other.participantId;
+      if (role === "guest") {
+        const notesPath = `${fixture.origin}/api/rooms/${room.roomId}/notes`;
+        const options = { headers: { authorization: `Bearer ${other.token}` } };
+        const shared = await request.get(`${notesPath}/shared`, options);
+        const personal = await request.get(`${notesPath}/private`, options);
+        const guestId = await page.evaluate(() => (window as any).__VRATA_DEBUG__.participantId as string);
+        const privateAsOther = await request.get(`${notesPath}/private?participantId=${encodeURIComponent(guestId)}`, options);
+        expect(shared.status()).toBe(200);
+        expect((await shared.json()).note.content).toBe(sharedText);
+        expect(personal.status()).toBe(200);
+        expect((await personal.json()).note.content).toBe("");
+        expect(privateAsOther.status()).toBe(403);
+      }
       const unsafeName = "<img src=x>";
       expect((await request.put(`${fixture.origin}/api/rooms/${room.roomId}/presence/${peerId}`, {
         headers: { authorization: `Bearer ${other.token}` }, data: { participantId: peerId, displayName: unsafeName, mode: "desktop",
@@ -248,6 +328,10 @@ for (const mobile of [false, true]) {
       await expect(page.locator("#meeting-people-list bdi").filter({ hasText: unsafeName })).toHaveText(unsafeName, { timeout: 10_000 });
       await expect(page.locator("#meeting-people-list img")).toHaveCount(0);
       expect(await page.locator("#meeting-people-list").textContent()).not.toContain(peerId);
+      if (role === "host") {
+        // HTTP-only presence still has the original actions while this host is connected to WebSocket.
+        await expect(personAction(page, peerId, "grant-presenter")).toBeEnabled();
+      }
       const vrButton = page.locator(".vr-button");
       if (await vrButton.count()) expect(await vrButton.evaluate(button => button.parentElement?.id)).toBe("meeting-scene-actions");
       await expect(page.locator("#scene canvas")).toHaveAttribute("tabindex", "0");

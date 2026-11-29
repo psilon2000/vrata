@@ -261,7 +261,6 @@ async function runDelayedResponseScenario(meeting: Meeting, diagnostic: { phase:
     })).status()).toBe(200);
     return admission;
   };
-  await admitPeer();
   const actor = { authorization: `Bearer ${host.issued.token}` };
   let release!: () => void, seen!: () => void, settle!: () => void, heldStatus = 0;
   let hold = new Promise<void>(resolve => { release = resolve; }), received = new Promise<void>(resolve => { seen = resolve; });
@@ -285,6 +284,7 @@ async function runDelayedResponseScenario(meeting: Meeting, diagnostic: { phase:
     diagnostic.phase = "transfer-host-retain-presenter";
     // Hand Host over first: floor 2 never makes the Host its own Presenter. The new Host,
     // readmitted with its current role, then grants the former Host the Presenter slot.
+    await admitPeer();
     expect((await meeting.request.post(`${meeting.origin}/api/rooms/${meeting.roomId}/host/transfer`, { headers: actor, data: { participantId: peerId } })).status()).toBe(200);
     const newHost = await admitPeer(); expect(newHost.access.role).toBe("host");
     expect((await meeting.request.post(`${meeting.origin}/api/rooms/${meeting.roomId}/presenters/${host.participantId}/grant`,
@@ -325,7 +325,9 @@ async function runDelayedResponseScenario(meeting: Meeting, diagnostic: { phase:
     await page.locator("#document-download-button").click(); await received; expect(heldStatus).toBe(200);
     await expect(page.locator("#document-operation-progress")).toBeVisible();
     diagnostic.phase = "end-session";
-    await chooseMeetingPanel(page, "people", false); await page.locator("#end-session").click();
+    await chooseMeetingPanel(page, "room", false); await page.locator("#end-session").click();
+    await expect(page.locator("#host-action-cancel")).toBeFocused();
+    await page.locator("#host-action-confirm").click();
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.issueCode), { timeout: 20_000 }).toBe("room_access_denied");
     release(); await settled;
     await page.evaluate(() => new Promise<void>(resolve => setTimeout(resolve, 0)));

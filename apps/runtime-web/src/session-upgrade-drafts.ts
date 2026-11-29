@@ -9,29 +9,33 @@ type TabStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 // These are editable-text copies in the same tab, never automatically published.
 export function createSessionUpgradeStorage(storage: () => TabStorage, roomId: string, buildId: string) {
   const prefix = `vrata.session-upgrade.${encodeURIComponent(roomId)}`;
-  const draftKey = `${prefix}.drafts`;
   const reloadKey = `${prefix}.reload`;
-  function readDrafts(): SessionNoteDraft[] {
+  const scopes = ["private", "shared"] as const;
+  const key = (participantId: string, scope: SessionNoteDraft["scope"]) =>
+    `vrata.note-draft.v2:${encodeURIComponent(roomId)}:${encodeURIComponent(participantId)}:${scope}`;
+  function readDraft(participantId: string, scope: SessionNoteDraft["scope"]): SessionNoteDraft[] {
     try {
-      const value: unknown = JSON.parse(storage().getItem(draftKey) ?? "[]");
-      if (!Array.isArray(value) || value.length > 2) return [];
-      return value.filter((draft): draft is SessionNoteDraft => Boolean(draft)
-        && (draft.scope === "shared" || draft.scope === "private")
-        && typeof draft.content === "string" && draft.content.length <= 20_000);
+      const content = storage().getItem(key(participantId, scope));
+      return content !== null && content.length <= 20_000 ? [{ scope, content }] : [];
     } catch { return []; }
   }
   return {
-    readDrafts,
-    saveDraft(draft: SessionNoteDraft): boolean {
+    readDrafts(participantId: string): SessionNoteDraft[] {
+      return scopes.flatMap(scope => readDraft(participantId, scope));
+    },
+    saveDraft(participantId: string, draft: SessionNoteDraft): boolean {
       if (draft.content.length > 20_000) return false;
       try {
-        const drafts = readDrafts().filter(item => item.scope !== draft.scope);
-        storage().setItem(draftKey, JSON.stringify([...drafts, draft]));
+        storage().setItem(key(participantId, draft.scope), draft.content);
         return true;
       } catch { return false; }
     },
-    discardDrafts(): boolean {
-      try { storage().removeItem(draftKey); return true; } catch { return false; }
+    discardDraft(participantId: string, draft: SessionNoteDraft): boolean {
+      try {
+        const storageArea = storage(), draftKey = key(participantId, draft.scope);
+        if (storageArea.getItem(draftKey) === draft.content) storageArea.removeItem(draftKey);
+        return true;
+      } catch { return false; }
     },
     alreadyReloaded(): boolean {
       try { return storage().getItem(reloadKey) === buildId; } catch { return false; }

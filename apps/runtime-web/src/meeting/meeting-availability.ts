@@ -13,7 +13,6 @@ export interface MeetingAvailabilityContext {
   documentSelected: boolean;
   documentDisplayable: boolean;
   canManagePeople: boolean;
-  participantSelected: boolean;
   selectedSurfaceId: string;
   localParticipantId: string;
   physicalSurfaceIds: ReadonlySet<string>;
@@ -37,11 +36,7 @@ const actions = {
   "clear-whiteboard": { permission: "whiteboard.clear", realtime: true, active: "whiteboard" },
   "stop-whiteboard": { permission: "surface.stop-object", realtime: true, active: "whiteboard" },
   "start-markdown-board": { permission: "surface.create-object", realtime: true, empty: "markdown-board" },
-  "notes-editor": { permission: "notes.edit", feature: "notes" },
-  "grant-presenter": { feature: "hostControls", manager: true, participant: true },
-  "revoke-presenter": { feature: "hostControls", manager: true, participant: true },
-  "remove-participant": { feature: "hostControls", manager: true, participant: true },
-  "transfer-host": { feature: "hostControls", manager: true, participant: true }
+  "notes-editor": { permission: "notes.view", feature: "notes" }
 } as const;
 export type MeetingAction = keyof typeof actions;
 export const MEETING_ACTIONS = Object.freeze(Object.keys(actions) as MeetingAction[]);
@@ -50,7 +45,7 @@ type Definition = {
   feature?: keyof MeetingAvailabilityContext["features"];
   capability?: keyof MeetingAvailabilityContext["capabilities"];
   joined?: boolean; document?: "any" | "display"; realtime?: boolean;
-  empty?: string; active?: string; own?: boolean; manager?: boolean; participant?: boolean;
+  empty?: string; active?: string; own?: boolean;
 };
 
 /** The existing action producer owns hidden/disabled. This is an explanation, never a permission grant. */
@@ -60,7 +55,6 @@ export function meetingActionReason(action: MeetingAction, producer: { disabled:
   if (!context.admitted) return t("meeting.reason.join");
   const definition: Definition = actions[action];
   if (definition.feature && !context.features[definition.feature]) return t("meeting.reason.disabled");
-  if (definition.manager && !context.canManagePeople) return t("meeting.reason.manager");
   if (definition.permission && !hasRoomPermission(context.permissions, definition.permission)) {
     if (action === "notes-editor") return t("meeting.reason.notesView");
     if (action === "draw-whiteboard") return t("meeting.reason.boardView");
@@ -68,6 +62,7 @@ export function meetingActionReason(action: MeetingAction, producer: { disabled:
     if (action === "document-delete-button") return t("meeting.reason.delete");
     return t("meeting.reason.present");
   }
+  if (action === "notes-editor") return null; // The editor explains loading and read-only scope itself.
   if (definition.capability && !context.capabilities[definition.capability]) {
     return t(definition.capability === "screenCapture" ? "meeting.reason.screenCapture"
       : definition.capability === "speakerSelection" ? "meeting.reason.speakerSelection" : "meeting.reason.microphone");
@@ -88,7 +83,6 @@ export function meetingActionReason(action: MeetingAction, producer: { disabled:
     if (definition.active && object?.type !== definition.active) return t(definition.active === "whiteboard" ? "meeting.reason.noBoard" : "meeting.reason.noShare");
     if (definition.own && object?.ownerParticipantId !== context.localParticipantId) return t("meeting.reason.noOwnShare");
   }
-  if (definition.participant && !context.participantSelected) return t("meeting.reason.participant");
   if ((definition.feature === "audio" || definition.joined) && context.audioBusy) return t("meeting.reason.audioBusy");
   return t("meeting.reason.busy");
 }

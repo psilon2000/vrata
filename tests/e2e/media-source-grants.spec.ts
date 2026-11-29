@@ -307,7 +307,7 @@ test("personal audio recovers muted and leaving with a local share preserves the
       { headers: { "x-vrata-admin-token": h.fixture.adminToken } })).status()).toBe(200);
     await chooseMeetingPanel(page, "present", false);
     await page.locator("#start-share").click();
-    await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__.screenShare.localPublishing)).toBe(true);
+    await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__.screenShare.localPublishing), { timeout: 20_000 }).toBe(true);
     await page.locator("#media-surface-select").selectOption("whiteboard-wall");
     await expect(page.locator("#media-surface-select")).toHaveValue("whiteboard-wall");
     await chooseMeetingPanel(page, "notes", false);

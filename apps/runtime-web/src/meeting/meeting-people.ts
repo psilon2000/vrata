@@ -2,6 +2,10 @@ import { isRoomRole, type RoomRole } from "@vrata/shared-types";
 import type { AuthoritySlots } from "../participant-authority.js";
 import { t } from "../i18n/i18n.js";
 
+export const participantActions = ["grant-presenter", "revoke-presenter", "remove-participant", "transfer-host", "transfer-owner"] as const;
+export type ParticipantAction = typeof participantActions[number];
+export type HostAction = ParticipantAction | "lock" | "unlock" | "end";
+
 export interface MeetingPersonInput {
   participantId: string;
   displayName?: string;

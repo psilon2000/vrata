@@ -1,7 +1,7 @@
 import { expect, type APIRequestContext, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { PDFDocument, rgb } from "pdf-lib";
 import { installFunctionalFrameBudget } from "./functional-frame-budget";
-import { chooseMeetingPanel, meetingRequest } from "./meeting-tools-acceptance";
+import { chooseMeetingPanel, confirmPersonAction, meetingRequest } from "./meeting-tools-acceptance";
 import { createDocumentMeeting } from "./document-meeting-scenarios";
 import { finalizeFunctionalDiagnostics, observeFunctionalClient, writeFunctionalDiagnostics, type FunctionalObservation } from "./functional-diagnostics";
 
@@ -159,24 +159,24 @@ export async function toolOrchestrationScenario(input: Input, options: { consent
     await host.page.evaluate(() => { const track = (window as any).__toolCapture.streams.at(-1).getVideoTracks()[0]; track.stop(); track.dispatchEvent(new Event("ended")); });
     await expect.poll(async () => (await active(guest.page))?.type ?? null, { timeout: 30_000 }).toBeNull();
     phase = "presenter-revoke";
-    await chooseMeetingPanel(host.page, "people", false); await host.page.locator("#host-participant-select").selectOption(member.participantId); await host.page.locator("#grant-presenter").click();
+    await chooseMeetingPanel(host.page, "people", false); await confirmPersonAction(host.page, member.participantId, "grant-presenter");
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role), { timeout: 20_000 }).toBe("presenter");
     await chooseMeetingPanel(member.page, "present", false); await member.page.locator("#start-share").click();
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.screenShare?.localPublishing), { timeout: 60_000 }).toBe(true);
-    await host.page.locator("#revoke-presenter").click();
+    await confirmPersonAction(host.page, member.participantId, "revoke-presenter");
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role), { timeout: 20_000 }).toBe("member");
     await expect.poll(async () => (await active(guest.page))?.type ?? null, { timeout: 30_000 }).toBeNull();
     await expect.poll(() => member.page.evaluate(() => (window as any).__toolCapture.streams.every((stream: MediaStream) => stream.getTracks().every(track => track.readyState === "ended"))), { timeout: 20_000 }).toBe(true);
     phase = "late-picker-after-regrant";
-    await host.page.locator("#grant-presenter").click();
+    await confirmPersonAction(host.page, member.participantId, "grant-presenter");
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role), { timeout: 20_000 }).toBe("presenter");
     await member.page.evaluate(() => { (window as any).__toolCapture.mode = "hold"; });
     const beforeCapture = await member.page.evaluate(() => (window as any).__toolCapture.calls.length);
     await member.page.locator("#start-share").click();
     await expect.poll(() => member.page.evaluate(() => (window as any).__toolCapture.calls.length)).toBe(beforeCapture + 1);
-    await host.page.locator("#revoke-presenter").click();
+    await confirmPersonAction(host.page, member.participantId, "revoke-presenter");
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role), { timeout: 20_000 }).toBe("member");
-    await host.page.locator("#grant-presenter").click();
+    await confirmPersonAction(host.page, member.participantId, "grant-presenter");
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role), { timeout: 20_000 }).toBe("presenter");
     await member.page.evaluate(() => (window as any).__toolCapture.release());
     await expect(member.page.locator("#meeting-transition-status")).toContainText("pending action was cancelled");

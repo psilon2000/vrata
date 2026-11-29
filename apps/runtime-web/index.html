@@ -29,6 +29,14 @@
         <button id="meeting-departure-copy-confirmed" type="button" hidden></button>
       </div>
     </dialog>
+    <dialog id="host-action-dialog" class="meeting-replace-dialog" aria-labelledby="host-action-title" aria-describedby="host-action-question">
+      <h2 id="host-action-title" data-i18n="people.confirmTitle">Confirm meeting action</h2>
+      <p id="host-action-question"></p>
+      <div class="controls compact-controls">
+        <button id="host-action-cancel" type="button" data-i18n="people.cancel" autofocus>Cancel</button>
+        <button id="host-action-confirm" type="button"></button>
+      </div>
+    </dialog>
     <dialog id="session-upgrade-dialog" aria-labelledby="session-upgrade-title" aria-describedby="session-upgrade-message">
       <h1 id="session-upgrade-title" tabindex="-1" data-i18n="upgrade.title">Update required to rejoin this room</h1>
       <p id="session-upgrade-message"></p>
@@ -68,6 +76,8 @@
           <div class="brand">Vrata</div>
           <h1 id="room-access-ended-title" data-room-access-ended-title>This room has ended</h1>
           <p class="guest-onboarding-copy" data-room-access-ended-message></p>
+          <div id="room-access-recovery"></div>
+          <div id="room-access-drafts"></div>
           <div class="guest-onboarding-actions">
             <a id="room-access-ended-back" class="button-link" hidden data-i18n="ended.back">Back to Vrata</a>
           </div>
@@ -138,7 +148,7 @@
             <div id="branding-line"></div>
             <div id="room-state-line"></div>
             <div id="report-line" hidden></div>
-            <a id="diagnostics-link" class="diagnostics-link" href="/diagnostics?roomId=demo-room" target="_blank" rel="noreferrer">Connectivity diagnostics</a>
+            <a id="diagnostics-link" class="diagnostics-link" href="/diagnostics?roomId=demo-room" target="_blank" rel="noreferrer" data-i18n="room.diagnostics">Connectivity diagnostics</a>
             <div id="guest-access-line"></div>
             <div id="compatibility-status" class="audio-device-status">Checking compatibility...</div>
             <label for="language-select" data-i18n="language.label">Language</label>
@@ -148,15 +158,15 @@
             </select>
           </div>
           <section id="room-plugin-statuses" class="attributions-panel" aria-labelledby="room-plugin-statuses-title" hidden>
-            <div id="room-plugin-statuses-title" class="attributions-title">Room behaviors</div>
+            <div id="room-plugin-statuses-title" class="attributions-title" data-i18n="room.behaviors">Room behaviors</div>
             <div id="room-plugin-status-list" role="status" aria-live="polite"></div>
             <label id="room-plugin-seat-choice" class="room-plugin-seat-choice" hidden>
               <input id="room-plugin-seat-choice-input" type="checkbox" checked />
-              Let room behaviors seat me automatically when I enter
+              <span data-i18n="room.autoSeat">Let room behaviors seat me automatically when I enter</span>
             </label>
           </section>
           <div id="scene-attributions" class="attributions-panel" hidden>
-            <div class="attributions-title">Scene credits</div>
+            <div class="attributions-title" data-i18n="room.credits">Scene credits</div>
             <ul id="scene-attributions-list"></ul>
           </div>
           <div class="space-picker">
@@ -168,18 +178,18 @@
             <div id="space-select-status" class="space-select-status">Loading spaces...</div>
           </div>
           <details id="room-recovery-panel" class="room-recovery-panel">
-            <summary>Recover room access</summary>
-            <label for="room-recovery-credential">Administrator recovery code</label>
+            <summary data-i18n="people.recovery">Recover room access</summary>
+            <label for="room-recovery-credential" data-i18n="people.recoveryCode">Administrator recovery code</label>
             <input id="room-recovery-credential" type="password" autocomplete="off" spellcheck="false" />
-            <button id="room-recovery-submit" type="button">Restore access</button>
+            <button id="room-recovery-submit" type="button" data-i18n="people.recoverySubmit">Restore access</button>
             <p id="room-recovery-status" role="status"></p>
           </details>
           <section id="room-plugin-author" class="host-controls-panel room-plugin-author" aria-labelledby="room-plugin-author-title" hidden>
-            <div id="room-plugin-author-title" class="host-controls-title">Room behaviors</div>
-            <p class="audio-device-status">Packages run in an isolated sandbox without network or page access. Enable only a version whose permissions you accept for this room.</p>
-            <label for="room-plugin-upload-input">Plugin package (.vrata-plugin.json, up to 1 MiB)</label>
+            <div id="room-plugin-author-title" class="host-controls-title" data-i18n="room.behaviors">Room behaviors</div>
+            <p class="audio-device-status" data-i18n="room.pluginHint">Packages run in an isolated sandbox without network or page access. Enable only a version whose permissions you accept for this room.</p>
+            <label for="room-plugin-upload-input" data-i18n="room.pluginPackage">Plugin package (.vrata-plugin.json, up to 1 MiB)</label>
             <input id="room-plugin-upload-input" type="file" accept=".json,application/json,application/octet-stream" />
-            <button id="room-plugin-upload-button" type="button" disabled>Upload package</button>
+            <button id="room-plugin-upload-button" type="button" disabled data-i18n="room.pluginUpload">Upload package</button>
             <p id="room-plugin-author-message" class="meeting-tool-status" role="status" aria-live="polite"></p>
             <div id="room-plugin-author-list"></div>
           </section>
@@ -200,41 +210,52 @@
             <div data-i18n="help.panel">To move with the keyboard, return to the scene</div>
             <div data-i18n="help.vr">VR: left stick move, right stick snap turn, B or Y - menu</div>
           </div>
+          <section id="host-controls" class="host-controls-panel" aria-labelledby="host-controls-title" hidden>
+            <h3 id="host-controls-title" class="host-controls-title" data-i18n="people.manage">Manage meeting</h3>
+            <p id="host-controls-status" class="audio-device-status" role="status"></p>
+            <div class="controls compact-controls">
+              <button id="lock-room" type="button" disabled data-i18n="people.action.lock">Lock entry</button>
+              <button id="unlock-room" type="button" disabled data-i18n="people.action.unlock">Unlock entry</button>
+              <button id="end-session" type="button" disabled data-i18n="people.action.end">End for everyone</button>
+            </div>
+            <p class="audio-device-status" data-i18n="people.lockHint">Locking entry prevents new joins. People already here can stay.</p>
+          </section>
           </section>
           <section id="meeting-notes" class="meeting-panel" aria-labelledby="meeting-panel-heading" hidden>
-          <section id="session-upgrade-drafts" hidden aria-labelledby="session-upgrade-drafts-title">
-              <h2 id="session-upgrade-drafts-title">Local note drafts</h2>
-              <p id="session-upgrade-draft-status" role="status"></p>
-              <div id="session-upgrade-draft-list"></div>
-              <button id="session-upgrade-discard-drafts" type="button">Discard local drafts</button>
-          </section>
             <p id="meeting-notes-status" class="meeting-tool-status"></p>
           <div id="notes-panel" class="notes-panel">
             <label for="notes-scope-select" data-i18n="nav.notesScope">Scope</label>
             <select id="notes-scope-select">
-              <option value="shared" data-i18n="nav.notesShared">Shared room note</option>
               <option value="private" data-i18n="nav.notesPrivate">My private note</option>
+              <option value="shared" data-i18n="nav.notesShared">Shared room note</option>
             </select>
-            <textarea id="notes-editor" rows="7" maxlength="20000" placeholder="Write Markdown or plain text notes..." data-i18n-placeholder="nav.notesPlaceholder" aria-label="Note text" data-i18n-aria-label="nav.notesEditor"></textarea>
+            <p id="notes-audience" class="audio-device-status"></p>
+            <textarea id="notes-editor" rows="7" maxlength="20000" placeholder="Write Markdown or plain text notes..." data-i18n-placeholder="nav.notesPlaceholder" aria-label="Note text" data-i18n-aria-label="nav.notesEditor" aria-describedby="notes-audience" disabled></textarea>
             <div class="notes-actions">
-              <button id="notes-retry-save" type="button" hidden>Retry save</button>
+              <button id="notes-retry-save" type="button" hidden data-i18n="notes.retry">Retry save</button>
               <div id="notes-status" class="audio-device-status" role="status" aria-live="polite">Notes loading...</div>
             </div>
-            <div class="notes-history">
-              <label for="notes-version-select" data-i18n="nav.notesHistory">History</label>
-              <select id="notes-version-select" disabled>
+            <details class="notes-history">
+              <summary id="notes-history-label">History and export</summary>
+              <select id="notes-version-select" aria-labelledby="notes-history-label" disabled>
                 <option value="">No versions</option>
               </select>
               <div class="notes-actions compact-controls">
-                <button id="notes-restore-version" type="button" disabled data-i18n="nav.notesRestore">Restore version</button>
-                <button id="notes-export-markdown" type="button" disabled data-i18n="nav.notesExportMd">Export Markdown</button>
-                <button id="notes-export-json" type="button" disabled data-i18n="nav.notesExportJson">Export JSON</button>
-                <button id="notes-export-room-json" type="button" disabled data-i18n="nav.notesExportRoom">Export room JSON</button>
+                <button id="notes-restore-version" type="button" disabled>Restore version</button>
+                <button id="notes-export-markdown" type="button" disabled>Export Markdown</button>
+                <button id="notes-export-json" type="button" disabled>Export JSON</button>
+                <button id="notes-export-room-json" type="button" disabled data-i18n="notes.archive">Export room archive (shared and my private notes)</button>
               </div>
-            </div>
+            </details>
             <div class="notes-preview-title" data-i18n="nav.notesPreview">Preview</div>
             <div id="notes-preview" class="notes-preview"></div>
           </div>
+          <section id="session-upgrade-drafts" hidden aria-labelledby="session-upgrade-drafts-title">
+            <h3 id="session-upgrade-drafts-title" data-i18n="notes.drafts">Recover local note drafts</h3>
+            <p id="session-upgrade-draft-status" role="status"></p>
+            <div id="session-upgrade-draft-list"></div>
+            <button id="session-upgrade-discard-drafts" type="button" data-i18n="notes.discardDrafts">Discard local drafts</button>
+          </section>
           </section>
           <section id="meeting-present" class="meeting-panel" aria-labelledby="meeting-panel-heading" hidden>
             <p id="meeting-present-status" class="meeting-tool-status"></p>
@@ -372,32 +393,14 @@
             <ul id="meeting-people-list" class="meeting-people-list" aria-label="Participants" data-i18n-aria-label="nav.people"></ul>
             <div id="presenter-line">Presenter: none</div>
             <div id="remote-mic-status" class="audio-device-status">Remote microphones idle</div>
-          <div id="host-controls" class="host-controls-panel" hidden>
-            <div class="host-controls-title">Host Controls</div>
-            <div id="host-controls-status" class="audio-device-status">Host controls idle</div>
-            <div class="controls compact-controls">
-              <button id="lock-room" disabled>Lock Room</button>
-              <button id="unlock-room" disabled>Unlock Room</button>
-              <button id="end-session" disabled>End Session</button>
-            </div>
-            <label for="host-participant-select">Participant</label>
-            <select id="host-participant-select" disabled>
-              <option value="">No participants</option>
-            </select>
-            <div class="controls compact-controls">
-              <button id="remove-participant" disabled>Remove</button>
-              <button id="transfer-host" disabled>Transfer Host</button>
-              <button id="transfer-owner" hidden disabled>Transfer Ownership</button>
-              <button id="grant-presenter" disabled title="Allow the selected participant to show documents and share their screen">Give presenting access</button>
-              <button id="revoke-presenter" disabled title="Stop screen sharing and take back control; the shared PDF can stay visible">Take back presenting access</button>
-            </div>
-          </div>
+            <p id="host-people-status" class="audio-device-status" role="status"></p>
           </section>
             </div>
             <p id="meeting-transition-status" class="meeting-tool-status" role="status" aria-live="polite" aria-busy="false"></p>
             <a id="meeting-to-scene" href="#scene" data-i18n="nav.toScene">Go to the scene</a>
           </div>
         </div>
+        <p id="meeting-notes-warning" role="status" hidden></p>
         <div class="meeting-personal" role="group" aria-label="Personal controls" data-i18n-aria-label="nav.personal">
           <button id="join-audio" type="button" aria-describedby="local-audio-status" disabled>Connect audio</button>
           <button id="meeting-nav-audio" type="button" aria-controls="meeting-audio" aria-expanded="false"><span class="meeting-label-wide" data-i18n="nav.audioSettings">Audio settings</span><span class="meeting-compact-only" data-i18n="nav.audio">Audio</span></button>

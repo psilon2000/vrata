@@ -2,6 +2,7 @@ import { hasRoomPermission } from "@vrata/shared-types";
 import type * as RuntimeApi from "./index.js";
 import { nextNotesSaveState, parseSafeMarkdown, type NotesSaveState } from "./notes.js";
 import type { createRuntimeDebugState } from "./runtime-debug-state.js";
+import { t, renderText, type LocalizedText, type MessageKey } from "./i18n/i18n.js";
 
 export interface NotesRuntimeState {
   activeNotesScope: RuntimeApi.RuntimeNoteScope;
@@ -61,6 +62,8 @@ export interface NotesRuntimeContext {
   readonly roomStateAccessToken: string;
   isSessionBlocked?: () => boolean;
   preserveDraft?: (draft: { scope: RuntimeApi.RuntimeNoteScope; content: string }) => boolean;
+  savedDraft?: (draft: NoteDraft) => void;
+  audienceUi?: { audience: HTMLElement; history: HTMLElement; warning: HTMLElement };
   readonly runtimeFlags: { notesEnabled: boolean };
   debugState: {
     access: Pick<ReturnType<typeof createRuntimeDebugState>["access"], "permissions">;
@@ -105,6 +108,26 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
   let saveUnconfirmed = false;
   let autosavePaused = false;
   let autosaveDeferred = false;
+  let status: LocalizedText = { key: "notes.loading" };
+  const unsavedFailures = new Set<NoteDraft["scope"]>();
+  const scopeLabel = (scope: NoteDraft["scope"]) => t(scope === "private" ? "nav.notesPrivate" : "nav.notesShared");
+
+  function showStatus(message: MessageKey, params?: LocalizedText["params"]) {
+    status = { key: message, params };
+    setStatusText(renderText(status));
+  }
+
+  function setStatusText(message: string) {
+    if (notesStatusEl.textContent !== message) notesStatusEl.textContent = message;
+  }
+
+  function renderWarning() {
+    const warning = context.audienceUi?.warning;
+    if (!warning) return;
+    const message = [...unsavedFailures].map(scope => t("notes.notSaved", { scope: scopeLabel(scope) })).join(" ");
+    if (warning.textContent !== message) warning.textContent = message;
+    warning.hidden = !message;
+  }
 
   function currentDraft(): NoteDraft {
     return { scope: editorScope ?? state.activeNotesScope, content: notesEditor.value };
@@ -136,22 +159,30 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
     if (changingScope || !canViewNotes()) return false;
     changingScope = true;
     notesScopeSelect.disabled = true;
+    notesScopeSelect.value = state.activeNotesScope;
     const currentGeneration = generation;
     try {
       // Settle edits under the editor's original scope before loading another.
       // A denied save leaves the original editor available for draft recovery.
       if (state.notesAutosaveTimer !== null) window.clearTimeout(state.notesAutosaveTimer);
       state.notesAutosaveTimer = null;
-      if (getUnsavedNote()) await saveActiveNote();
+      if (getUnsavedNote() && canEditNotes()) await saveActiveNote();
       if (currentGeneration !== generation || !canViewNotes()) return false;
       const unsaved = getUnsavedNote();
       if (unsaved && !context.preserveDraft?.(unsaved)) {
-        setNotesSaveState("save_failed", "Cannot switch notes: copy unsaved changes or retry saving first.", "unsaved_scope_changes");
+        setNotesSaveState("save_failed", "notes.switchFailed", "unsaved_scope_changes");
         return false;
       }
       cancelPendingNotes();
       state.activeNotesScope = scope;
+      notesScopeSelect.value = scope;
       state.notesVersions = [];
+      notesEditor.value = "";
+      editorScope = null;
+      state.notesLastSavedContent = "";
+      state.notesLastUpdatedAt = null;
+      saveUnconfirmed = false;
+      notesPreviewEl.replaceChildren();
       await loadActiveNote();
       return editorScope === scope && state.activeNotesScope === scope;
     } finally {
@@ -167,6 +198,24 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
     state.notesSaveSeq++;
     if (state.notesAutosaveTimer !== null) window.clearTimeout(state.notesAutosaveTimer);
     state.notesAutosaveTimer = null;
+    state.notesHistoryLoading = false;
+    state.notesExportInFlight = false;
+  }
+
+  function clearNotesSession(): void {
+    cancelPendingNotes();
+    saving = null;
+    editorScope = null;
+    saveUnconfirmed = false;
+    unsavedFailures.clear();
+    notesEditor.value = "";
+    notesPreviewEl.replaceChildren();
+    Object.assign(state, { notesSaveState: "idle", notesLastSavedContent: "", notesLastUpdatedAt: null, notesVersions: [] });
+    debugState.notes.contentLength = 0;
+    debugState.notes.updatedAt = null;
+    notesRetrySaveButton.hidden = true;
+    showStatus("notes.loading");
+    syncNotesAccessUi();
   }
 
   function canViewNotes(): boolean {
@@ -178,9 +227,9 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
     return state.activeNotesScope === "private" || hasRoomPermission(debugState.access.permissions, "notes.edit");
   }
 
-  function setNotesSaveState(event: Parameters<typeof nextNotesSaveState>[1], message?: string, errorCode: string | null = null): void {
+  function setNotesSaveState(event: Parameters<typeof nextNotesSaveState>[1], message: MessageKey, errorCode: string | null = null): void {
     state.notesSaveState = nextNotesSaveState(state.notesSaveState, event);
-    notesStatusEl.textContent = message ?? notesStatusEl.textContent;
+    showStatus(message);
     notesRetrySaveButton.hidden = state.notesSaveState !== "failed";
     debugState.notes = {
       enabled: context.runtimeFlags.notesEnabled,
@@ -232,7 +281,8 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
 
     if (children.length === 0) {
       const placeholder = document.createElement("p");
-      placeholder.textContent = "No notes yet.";
+      placeholder.setAttribute("data-i18n", "notes.empty");
+      placeholder.textContent = t("notes.empty");
       children.push(placeholder);
     }
     notesPreviewEl.replaceChildren(...children);
@@ -247,11 +297,12 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
         ? state.notesVersions.map((version, index) => {
           const option = document.createElement("option");
           option.value = version.versionId;
-          option.textContent = `${index === 0 ? "Current" : `Version ${state.notesVersions.length - index}`} - ${version.action} - ${new Date(version.createdAt).toLocaleString()}`;
+          const action = { restore: "notes.restored", save: "notes.changed", delete: "notes.deleted" } as const;
+          option.textContent = `${t(index === 0 ? "notes.current" : "notes.version", { number: state.notesVersions.length - index })} - ${t(action[version.action] ?? "notes.changed")} - ${new Date(version.createdAt).toLocaleString()}`;
           option.selected = version.versionId === selectedVersionId;
           return option;
         })
-        : [new Option("No versions", "")])
+        : [new Option(t("notes.noVersions"), "")])
     );
     if (selectedVersionId && state.notesVersions.some((version) => version.versionId === selectedVersionId)) {
       notesVersionSelect.value = selectedVersionId;
@@ -267,14 +318,25 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
 
   function syncNotesAccessUi(): void {
     const visible = context.runtimeFlags.notesEnabled && canViewNotes();
-    notesPanelEl.hidden = !visible;
-    notesEditor.disabled = !visible || !canEditNotes() || state.notesSaveState === "loading";
-    notesScopeSelect.disabled = changingScope || !visible || state.notesSaveState === "loading";
-    if (!visible) {
-      notesStatusEl.textContent = context.runtimeFlags.notesEnabled ? "Notes permission required" : "Notes disabled";
-    } else if (!canEditNotes()) {
-      notesStatusEl.textContent = "Notes read-only";
+    const draft = getUnsavedNote();
+    if (!canEditNotes() && draft && !context.isSessionBlocked?.() && !unsavedFailures.has(draft.scope)) {
+      unsavedFailures.add(draft.scope);
+      context.preserveDraft?.(draft);
     }
+    notesPanelEl.hidden = !visible;
+    notesEditor.disabled = !visible || !canEditNotes() || state.notesSaveState === "loading" || editorScope === null;
+    notesScopeSelect.disabled = changingScope || !visible || state.notesSaveState === "loading";
+    setStatusText(!visible ? t(context.runtimeFlags.notesEnabled ? "notes.permission" : "notes.disabled")
+      : !canEditNotes() && state.notesSaveState !== "failed" ? t("notes.readOnly") : renderText(status));
+    if (context.audienceUi) {
+      const scope = scopeLabel(state.activeNotesScope);
+      context.audienceUi.audience.textContent = t(state.activeNotesScope === "private" ? "notes.privateAudience" : "notes.sharedAudience");
+      context.audienceUi.history.textContent = t("notes.history", { scope });
+      notesRestoreVersionButton.textContent = t("notes.restore", { scope });
+      notesExportMarkdownButton.textContent = t("notes.export", { scope, format: "Markdown" });
+      notesExportJsonButton.textContent = t("notes.export", { scope, format: "JSON" });
+    }
+    renderWarning();
     debugState.notes.enabled = context.runtimeFlags.notesEnabled;
     debugState.notes.canEdit = canEditNotes();
     renderNotesHistoryUi();
@@ -292,25 +354,31 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
     }
     const loadSeq = ++state.notesLoadSeq;
     const loadingScope = state.activeNotesScope;
-    setNotesSaveState("load", "Notes loading...");
+    setNotesSaveState("load", "notes.loading");
     syncNotesAccessUi();
     try {
       const note = await fetchRoomNote(apiBaseUrl, roomId, state.activeNotesScope, context.roomStateAccessToken);
-      if (loadSeq !== state.notesLoadSeq) return;
+      if (loadSeq !== state.notesLoadSeq || loadingScope !== state.activeNotesScope) return;
+      if (!canViewNotes()) {
+        state.notesVersions = [];
+        state.notesSaveState = "idle";
+        syncNotesAccessUi();
+        return;
+      }
       notesEditor.value = note.content;
       editorScope = loadingScope;
       saveUnconfirmed = false;
       state.notesLastSavedContent = note.content;
       state.notesLastUpdatedAt = note.updatedAt;
-      setNotesSaveState("load_ok", note.updatedAt ? "Notes saved" : "Notes ready");
+      setNotesSaveState("load_ok", note.updatedAt ? "notes.saved" : "notes.ready");
       renderNotesPreview();
-      await loadActiveNoteVersions();
       syncNotesAccessUi();
+      await loadActiveNoteVersions();
     } catch (error) {
       if (loadSeq !== state.notesLoadSeq) return;
       const code = notesErrorCode(error);
       console.warn("notes_load_failed", error);
-      setNotesSaveState("save_failed", "Notes unavailable", code);
+      setNotesSaveState("save_failed", "notes.unavailable", code);
       syncNotesAccessUi();
     }
   }
@@ -326,7 +394,7 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
     renderNotesHistoryUi();
     try {
       const versions = await listRoomNoteVersions(apiBaseUrl, roomId, state.activeNotesScope, context.roomStateAccessToken);
-      if (currentGeneration !== generation) return;
+      if (currentGeneration !== generation || !canViewNotes()) return;
       state.notesVersions = versions;
     } catch (error) {
       if (currentGeneration !== generation) return;
@@ -348,7 +416,7 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
     if (state.notesAutosaveTimer !== null) {
       window.clearTimeout(state.notesAutosaveTimer);
     }
-    setNotesSaveState("edit", "Notes pending save");
+    setNotesSaveState("edit", "notes.pending");
     renderNotesPreview();
     if (autosavePaused) {
       autosaveDeferred = true;
@@ -361,6 +429,10 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
   }
 
   async function saveActiveNote(): Promise<void> {
+    if (editorScope === null && !getUnsavedNote() && state.notesSaveState === "failed") {
+      await loadActiveNote();
+      return;
+    }
     await saveDraft(currentDraft(), generation);
   }
 
@@ -382,9 +454,9 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
       syncNotesAccessUi();
       return;
     }
-    const { scope: savingScope, content } = draft;
+    const { content } = draft;
     if (!saveUnconfirmed && content === state.notesLastSavedContent) {
-      setNotesSaveState("save_ok", state.notesLastUpdatedAt ? "Notes saved" : "Notes ready");
+      setNotesSaveState("save_ok", state.notesLastUpdatedAt ? "notes.saved" : "notes.ready");
       return;
     }
     const finished = publishNote(draft);
@@ -399,7 +471,7 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
 
   async function publishNote({ scope: savingScope, content }: NoteDraft): Promise<void> {
     const saveSeq = ++state.notesSaveSeq;
-    setNotesSaveState("save_start", "Saving notes...");
+    setNotesSaveState("save_start", "notes.saving");
     try {
       const note = await saveRoomNote(apiBaseUrl, roomId, savingScope, context.roomStateAccessToken, content);
       if (saveSeq !== state.notesSaveSeq) return;
@@ -408,18 +480,26 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
       editorScope = savingScope;
       state.notesLastSavedContent = content;
       state.notesLastUpdatedAt = note.updatedAt;
+      if (matchesDraft(currentDraft(), { scope: savingScope, content })) {
+        unsavedFailures.delete(savingScope);
+        renderWarning();
+      }
+      context.savedDraft?.({ scope: savingScope, content });
       void loadActiveNoteVersions();
       if (notesEditor.value !== content) {
         scheduleNotesAutosave();
       } else {
-        setNotesSaveState("save_ok", "Notes saved");
+        setNotesSaveState("save_ok", "notes.saved");
       }
     } catch (error) {
       if (saveSeq !== state.notesSaveSeq) return;
       saveUnconfirmed = true;
+      if (!context.isSessionBlocked?.()) context.preserveDraft?.(currentDraft());
+      unsavedFailures.add(savingScope);
+      renderWarning();
       const code = notesErrorCode(error);
       console.warn("notes_save_failed", error);
-      setNotesSaveState("save_failed", "Notes save failed; retry available", code);
+      setNotesSaveState("save_failed", "notes.saveFailed", code);
     }
   }
 
@@ -429,57 +509,47 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
     if (!versionId || !canEditNotes()) return;
     const selected = state.notesVersions.find((version) => version.versionId === versionId);
     if (!selected) return;
-    if (!window.confirm(`Restore notes version from ${new Date(selected.createdAt).toLocaleString()}?`)) return;
+    if (!window.confirm(t("notes.restoreQuestion", { scope: scopeLabel(state.activeNotesScope), date: new Date(selected.createdAt).toLocaleString() }))) return;
     try {
-      setNotesSaveState("save_start", "Restoring notes version...");
+      setNotesSaveState("save_start", "notes.restoring");
       const note = await restoreRoomNoteVersion(apiBaseUrl, roomId, state.activeNotesScope, context.roomStateAccessToken, versionId);
-      if (currentGeneration !== generation) return;
+      if (currentGeneration !== generation || !canViewNotes()) return;
       notesEditor.value = note.content;
       state.notesLastSavedContent = note.content;
       state.notesLastUpdatedAt = note.updatedAt;
       renderNotesPreview();
-      setNotesSaveState("save_ok", "Notes version restored");
+      setNotesSaveState("save_ok", "notes.restoreDone");
       await loadActiveNoteVersions();
     } catch (error) {
       if (currentGeneration !== generation) return;
       console.warn("notes_restore_failed", error);
-      setNotesSaveState("save_failed", "Notes restore failed", notesErrorCode(error));
+      setNotesSaveState("save_failed", "notes.restoreFailed", notesErrorCode(error));
     }
   }
 
-  async function exportActiveNote(format: "markdown" | "json"): Promise<void> {
-    if (!canViewNotes()) return;
+  async function exportNotes(format: "markdown" | "json" | "archive"): Promise<void> {
+    if (!canViewNotes() || state.notesExportInFlight) return;
+    const currentGeneration = generation, scope = state.activeNotesScope;
+    const current = () => currentGeneration === generation && canViewNotes();
     state.notesExportInFlight = true;
     renderNotesHistoryUi();
     try {
-      notesStatusEl.textContent = `Exporting notes ${format}...`;
-      const download = await exportRoomNote(apiBaseUrl, roomId, state.activeNotesScope, context.roomStateAccessToken, format);
+      if (!unsavedFailures.size) showStatus("notes.exporting");
+      const download = format === "archive"
+        ? await exportRoomNotesArchive(apiBaseUrl, roomId, context.roomStateAccessToken, "json")
+        : await exportRoomNote(apiBaseUrl, roomId, scope, context.roomStateAccessToken, format);
+      if (!current()) return;
       downloadBlob(download.blob, download.filename);
-      notesStatusEl.textContent = `Notes exported: ${download.filename}`;
+      if (!unsavedFailures.size) showStatus(format === "archive" ? "notes.archiveDone" : "notes.exportDone", { filename: download.filename });
     } catch (error) {
+      if (!current()) return;
       console.warn("notes_export_failed", error);
-      setNotesSaveState("save_failed", "Notes export failed", notesErrorCode(error));
+      setNotesSaveState("save_failed", "notes.exportFailed", notesErrorCode(error));
     } finally {
-      state.notesExportInFlight = false;
-      renderNotesHistoryUi();
-    }
-  }
-
-  async function exportRoomNotesJson(): Promise<void> {
-    if (!canViewNotes()) return;
-    state.notesExportInFlight = true;
-    renderNotesHistoryUi();
-    try {
-      notesStatusEl.textContent = "Exporting room notes JSON...";
-      const download = await exportRoomNotesArchive(apiBaseUrl, roomId, context.roomStateAccessToken, "json");
-      downloadBlob(download.blob, download.filename);
-      notesStatusEl.textContent = `Room notes exported: ${download.filename}`;
-    } catch (error) {
-      console.warn("room_notes_export_failed", error);
-      setNotesSaveState("save_failed", "Room notes export failed", notesErrorCode(error));
-    } finally {
-      state.notesExportInFlight = false;
-      renderNotesHistoryUi();
+      if (currentGeneration === generation) {
+        state.notesExportInFlight = false;
+        renderNotesHistoryUi();
+      }
     }
   }
 
@@ -488,6 +558,7 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
     getUnsavedNote,
     changeNotesScope,
     cancelPendingNotes,
+    clearNotesSession,
     syncNotesAccessUi,
     loadActiveNote,
     scheduleNotesAutosave,
@@ -495,7 +566,7 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
     saveDepartureNote,
     pauseNotesAutosave,
     restoreSelectedNoteVersion,
-    exportActiveNote,
-    exportRoomNotesJson
+    exportActiveNote: (format: "markdown" | "json") => exportNotes(format),
+    exportRoomNotesJson: () => exportNotes("archive")
   };
 }

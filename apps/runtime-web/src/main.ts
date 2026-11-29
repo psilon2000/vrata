@@ -484,12 +484,6 @@ const hostControlsStatusEl = mustElement<HTMLDivElement>("#host-controls-status"
 const lockRoomButton = mustElement<HTMLButtonElement>("#lock-room");
 const unlockRoomButton = mustElement<HTMLButtonElement>("#unlock-room");
 const endSessionButton = mustElement<HTMLButtonElement>("#end-session");
-const hostParticipantSelect = mustElement<HTMLSelectElement>("#host-participant-select");
-const removeParticipantButton = mustElement<HTMLButtonElement>("#remove-participant");
-const transferHostButton = mustElement<HTMLButtonElement>("#transfer-host");
-const transferOwnerButton = mustElement<HTMLButtonElement>("#transfer-owner");
-const grantPresenterButton = mustElement<HTMLButtonElement>("#grant-presenter");
-const revokePresenterButton = mustElement<HTMLButtonElement>("#revoke-presenter");
 const remoteBrowserControlEl = mustElement<HTMLDivElement>("#remote-browser-control");
 const remoteBrowserUrlInput = mustElement<HTMLInputElement>("#remote-browser-url");
 const openRemoteBrowserButton = mustElement<HTMLButtonElement>("#open-remote-browser");
@@ -1517,8 +1511,10 @@ let pbrRoomEnvironment: PbrRoomEnvironment | null = null;
 let availableSpaces: RuntimeSpaceOption[] = [];
 // Host controls can render before the plugin author session below is constructed.
 let roomPluginAuthorReady = false;
+let hostBindings: ReturnType<typeof bindHostControls> | undefined;
 const { renderHostControls, refreshSessionControl, runHostControlAction, canManageHostControls, authorityRevision,
-  observeAdmissionRevision, acceptRenewedAuthority, peopleAuthority, participantLabel, refreshDiagnostics } = createHostControlsRuntime({
+  observeAdmissionRevision, acceptRenewedAuthority, peopleAuthority, participantLabel, refreshDiagnostics,
+  commandSnapshot, participantCommands, offlinePresenter, beginFallbackPresence, observeRealtimePresence, resetCommandPresence } = createHostControlsRuntime({
   apiBaseUrl, roomId,
   get participantId() { return participantId; },
   get debugState() { return debugState; },
@@ -1526,14 +1522,15 @@ const { renderHostControls, refreshSessionControl, runHostControlAction, canMana
   get runtimeFlags() { return runtimeFlags; },
   get latestRealtimeParticipants() { return latestRealtimeParticipants; },
   get latestFallbackParticipants() { return latestFallbackParticipants; },
+  get controlsActive() { return !spaceLeaving && !roomPageSuspended && Boolean(roomStateAccessToken); },
   get sessionControlBlocked() { return sessionControlBlocked; },
   get activeIdentityProtocolVersion() { return activeIdentityProtocolVersion; },
-  hostControlsEl, hostControlsStatusEl, presenterLineEl, hostParticipantSelect,
-  lockRoomButton, unlockRoomButton, endSessionButton, removeParticipantButton,
-  transferHostButton, transferOwnerButton, grantPresenterButton, revokePresenterButton,
+  hostControlsEl, hostControlsStatusEl, presenterLineEl, lockRoomButton, unlockRoomButton, endSessionButton,
+  hostPeopleStatusEl: mustElement("#host-people-status"),
   fetchRoomSessionControl, applyAccessDebug, disableRuntimeForSessionBlock,
   applyAuthorityAccess: access => applyAccessDebug(access, roomStateAccessToken),
   onAuthorityChanged: () => {
+    hostBindings?.sync();
     roomStateRenewal.sync();
     meetingNavigation?.requestSync(); if (roomPluginAuthorReady) roomPluginAuthor.sync();
   },
@@ -1562,6 +1559,11 @@ const roomStateRenewal = createRoomStateRenewalCutover<RoomStateClient, MeetingT
 });
 let roomPageSuspended = false;
 let roomStateRefreshOnRestore: RoomStateClient | null = null;
+let admittedNotesCredential: string | null = null;
+const storedRoomIdentity = () => {
+  try { return sessionStorage.getItem(`vrata.identity.v2.${encodeURIComponent(roomId)}`); }
+  catch { return null; }
+};
 
 function roomStateAuthorityKey(): string | null {
   const revision = authorityRevision();
@@ -1855,6 +1857,7 @@ function replaceRoomStateSocket(previous: RoomStateClient | null): void {
   if (roomStateClient !== previous || !debugState.roomStateUrl || sessionControlBlocked || runtimeSessionGate.reason) return;
   roomStateRenewal.clear();
   roomStateConnected = false;
+  resetCommandPresence();
   debugState.roomStateConnected = false;
   mediaSurfaceCommands.rejectAll("room_state_reconnecting");
   roomStateClient = null;
@@ -1864,7 +1867,10 @@ function replaceRoomStateSocket(previous: RoomStateClient | null): void {
 
 function disableRuntimeForSessionBlock(reason: string): void {
   const message = describeSessionControlReason(reason);
+  const draft = getUnsavedNote();
+  if (draft) sessionUpgradeUi.preserveDraft(draft);
   showRoomEnded(reason);
+  if (!roomAccessEndedEl.hidden) sessionUpgradeUi.mountDrafts(mustElement("#room-access-drafts"));
   stopRoomSession("session_blocked", "room_session_blocked");
   setStatus(message);
   guestAccessLineEl.textContent = message;
@@ -1906,8 +1912,8 @@ function stopRoomSession(mediaReason: string, commandReason: string): void {
   passiveMediaRequired = false;
   if (livekitRoom) void disconnectMediaRoom(livekitRoom, mediaReason).catch(() => undefined);
   mediaSurfaceCommands.rejectAll(commandReason);
-  cancelPendingNotes();
-  syncNotesAccessUi();
+  clearNotesSession();
+  renderHostControls();
   invalidateDocumentLibrary();
   clearDocumentFeedback();
   renderDocumentsUi();
@@ -1941,8 +1947,9 @@ async function leaveSpace(destination?: string): Promise<void> {
   if (spaceLeaving || !roomEntered) return;
   spaceLeaving = true;
   meetingDeparture.invalidate();
-  cancelPendingNotes();
-  syncNotesAccessUi();
+  sessionUpgradeUi.endAdmission();
+  clearNotesSession();
+  hostBindings?.invalidate();
   cancelRoomAudio();
   mediaRoomConnection.invalidate();
   mediaSourceUpgrade.invalidate();
@@ -2000,14 +2007,30 @@ function offerVrEntryIfChosen(): void {
 
 const sessionControlPoller = createSessionControlPoller({ intervalMs: SESSION_CONTROL_REFRESH_INTERVAL_MS,
   refresh: () => refreshSessionControl() });
-window.addEventListener("pagehide", () => {
+window.addEventListener("pagehide", event => {
   roomPageSuspended = true;
+  hostBindings?.invalidate();
+  if (event.isTrusted && roomEntered) {
+    // The cached page can be painted before pageshow checks this tab's current admission.
+    if (event.persisted) document.documentElement.setAttribute("data-room-notes-suspended", "");
+    const draft = admittedNotesCredential ? getUnsavedNote() : null;
+    if (draft) sessionUpgradeUi.preserveDraft(draft);
+  }
   meetingDeparture.invalidate();
   if (debugState.personalRoom.openState === "opening") setPersonalRoomOpening(false);
   roomStateRefreshOnRestore = roomStateRenewal.clear();
   sessionControlPoller.stop(); roomPluginRuntime.stop();
 });
 window.addEventListener("pageshow", event => {
+  if (document.documentElement.hasAttribute("data-room-notes-suspended")) {
+    if (!admittedNotesCredential || storedRoomIdentity() !== admittedNotesCredential) {
+      clearNotesSession();
+      sessionUpgradeUi.endAdmission();
+      window.location.reload();
+      return;
+    }
+    document.documentElement.removeAttribute("data-room-notes-suspended");
+  }
   roomPageSuspended = false;
   if (event.persisted && !sessionControlBlocked && !runtimeSessionGate.reason) {
     openPersonalRoomButton.disabled = !runtimeFlags.personalRoomsEnabled;
@@ -2051,6 +2074,7 @@ function startIdentitySessionRenewal(expiresInSeconds: number): void {
           return;
         }
         roomIdentityTab.rememberIdentity(renewed.identityCredential);
+        admittedNotesCredential = renewed.identityCredential;
         const previousRole = debugState.access.role;
         const previousAuthority = roomStateAuthorityKey();
         const previousSocket = roomStateClient;
@@ -2520,6 +2544,7 @@ function handleRoomSnapshot(snapshot: RoomStateSnapshot): void {
   syncScreenShareLiveKitTracks();
   reconcileMediaRoomIdleDisconnect(livekitRoom, "room_media_objects_reconciled_idle");
   latestRealtimeParticipants = snapshot.participants;
+  observeRealtimePresence(snapshot.participants);
   applyMergedPresenceParticipants();
 }
 
@@ -3630,21 +3655,21 @@ function syncAudioControls(): void {
 
 function syncRemoteMicStatus(): void {
   if (debugState.remoteParticipants.length === 0) {
-    remoteMicStatusEl.textContent = "Remote microphones idle";
+    remoteMicStatusEl.textContent = t("people.microphonesIdle");
     return;
   }
   const status = debugState.remoteParticipants.map((participant) => {
     const label = participantLabel(participant.participantId);
     const state = !participant.audioJoined
-      ? "not joined"
+      ? "people.micNotJoined"
       : participant.muted
-        ? "muted"
+        ? "people.micMuted"
         : participant.speaking
-          ? "speaking"
-          : "live";
-    return `${label}: ${state}`;
+          ? "people.micSpeaking"
+          : "people.micLive";
+    return `${label}: ${t(state)}`;
   }).join(" · ");
-  remoteMicStatusEl.textContent = `Remote microphones: ${status}`;
+  remoteMicStatusEl.textContent = t("people.microphones", { status });
 }
 
 function applyDisplayTexture(texture: THREE.Texture | null): void {
@@ -4597,7 +4622,7 @@ const floorMaterial = floor.material as THREE.MeshStandardMaterial;
 
 const {
   canViewNotes,
-  cancelPendingNotes,
+  clearNotesSession,
   changeNotesScope,
   getUnsavedNote,
   syncNotesAccessUi,
@@ -4617,8 +4642,11 @@ const {
   downloadBlob,
   get runtimeFlags() { return runtimeFlags; },
   get roomStateAccessToken() { return roomStateAccessToken; },
-  isSessionBlocked: () => sessionControlBlocked || spaceLeaving,
+  isSessionBlocked: () => sessionControlBlocked || spaceLeaving || roomPageSuspended,
   preserveDraft: draft => sessionUpgradeUi.preserveDraft(draft),
+  savedDraft: draft => sessionUpgradeUi.savedDraft(draft),
+  audienceUi: { audience: mustElement("#notes-audience"), history: mustElement("#notes-history-label"),
+    warning: mustElement("#meeting-notes-warning") },
   elements: {
     notesPanelEl,
     notesScopeSelect,
@@ -5740,6 +5768,7 @@ function connectRoomStateWithRetry(roomStateUrl: string): void {
       console.error(error);
       const issue = classifyRoomStateError(error);
       roomStateConnected = false;
+      resetCommandPresence();
       debugState.roomStateConnected = false;
       roomStateRenewal.clear();
       meetingTools?.sync();
@@ -5762,6 +5791,7 @@ function connectRoomStateWithRetry(roomStateUrl: string): void {
       }
       const issue = getRuntimeIssue("room_state_failed");
       roomStateConnected = false;
+      resetCommandPresence();
       debugState.roomStateConnected = false;
       roomStateRenewal.clear();
       roomPluginRuntime.connectionChanged();
@@ -6868,8 +6898,10 @@ async function refreshPresence(): Promise<void> {
   apiPresenceRefreshInFlight = true;
   lastApiPresenceRefreshAtMs = nowMs;
   const apiFallbackRequired = !roomStateConnected;
+  const observeFallback = beginFallbackPresence();
   try {
     latestFallbackParticipants = await listPresence(apiBaseUrl, roomId, roomStateAccessToken);
+    observeFallback(latestFallbackParticipants);
     if (apiFallbackRequired) {
       latestRealtimeParticipants = [];
     }
@@ -7597,7 +7629,7 @@ async function requestPersonalRoom(): ReturnType<typeof openPersonalRoom> {
 roomRecoverySubmit.addEventListener("click", () => {
   if (roomRecoverySubmit.disabled) return;
   roomRecoverySubmit.disabled = true;
-  roomRecoveryStatus.textContent = "Verifying recovery code...";
+  roomRecoveryStatus.textContent = t("people.recoveryVerifying");
   void (async () => {
     // Never redeem a single-use proof unless the new room identity can survive
     // the required reload in this tab.
@@ -7614,7 +7646,7 @@ roomRecoverySubmit.addEventListener("click", () => {
     runtimeSessionGate.require("identity_recovery_required");
     window.location.reload();
   })().catch(() => {
-    roomRecoveryStatus.textContent = "Could not restore access. Ask the room administrator for a new code.";
+    roomRecoveryStatus.textContent = t("people.recoveryFailed");
   }).finally(() => { roomRecoverySubmit.disabled = false; });
 });
 
@@ -7690,12 +7722,16 @@ surfaceAudioCheckbox.addEventListener("change", () => {
   });
 });
 
-bindHostControls({
+hostBindings = bindHostControls({
   apiBaseUrl, roomId, debugState,
   get roomStateAccessToken() { return roomStateAccessToken; },
-  hostParticipantSelect, lockRoomButton, unlockRoomButton, endSessionButton,
-  removeParticipantButton, transferHostButton, transferOwnerButton, grantPresenterButton, revokePresenterButton,
-  renderHostControls, runHostControlAction, canManageHostControls, authorityRevision, participantLabel, runRoomSessionControlAction,
+  lockRoomButton, unlockRoomButton, endSessionButton, commandSnapshot,
+  dialog: mustElement<HTMLDialogElement>("#host-action-dialog"), question: mustElement("#host-action-question"),
+  cancelButton: mustElement<HTMLButtonElement>("#host-action-cancel"), confirmButton: mustElement<HTMLButtonElement>("#host-action-confirm"),
+  restoreFocus: initiator => meetingNavigation?.restoreFocus(initiator),
+  findAction: (action, target) => meetingNavigation?.findPersonAction(action, target) ?? null,
+  announceInvalidation: () => { mustElement("#meeting-announcement").textContent = t("people.actionInvalidated"); },
+  runHostControlAction, participantLabel, runRoomSessionControlAction,
   removeRoomParticipant, transferRoomHost, transferRoomOwner, grantRoomPresenter, revokeRoomPresenter
 });
 
@@ -8422,6 +8458,8 @@ async function main(): Promise<void> {
     try { sessionStorage.setItem("vrata.participantId", participantId); } catch { /* tab storage may be disabled */ }
   }
   activeIdentityProtocolVersion = boot.identityProtocolVersion ?? null;
+  admittedNotesCredential = boot.identityCredential ?? null;
+  sessionUpgradeUi.admit(boot.identityProtocolVersion === 2 ? participantId : null);
   startIdentitySessionRenewal(boot.access.expiresInSeconds);
   templatePreferences.setTemplate(boot.templateSettings);
   joinMutedPreference = templatePreferences.joinMuted();
@@ -8810,11 +8848,13 @@ const sessionUpgradeUi = mountSessionUpgradeUi({
       void renderer.xr.getSession()?.end().catch(() => undefined);
     }
   },
-  confirmDiscard: () => window.confirm("The browser could not retain your note draft. Copy or download it first. Update anyway?")
+  confirmDiscard: () => window.confirm(t("notes.updateWithoutDraft"))
 });
+onLocaleChange(() => { syncNotesAccessUi(); renderHostControls(); syncRemoteMicStatus(); });
 
 meetingNavigation = createMeetingNavigationRuntime({
-  document, selectSurface: selectMediaSurface, authority: peopleAuthority,
+  document, selectSurface: selectMediaSurface, authority: peopleAuthority, participantCommands, offlinePresenter,
+  requestHostAction: (action, target, button) => hostBindings?.request(action, target, button),
   handOffSceneInput(destination) {
     clearRuntimeKeyboardState(keyState);
     if (destination === "scene") {
@@ -8832,7 +8872,7 @@ meetingNavigation = createMeetingNavigationRuntime({
       screenCapture: shareMockEnabled || browserMediaCapabilities.screenShare.supported, speakerSelection: supportsAudioOutputSelection() },
     audioJoined: audioSessionJoined, audioBusy: audioActionInFlight || audioReconnecting || mediaRoomTransitionInFlight || audioDisabling,
     documentSelected: Boolean(selectedDocument()), documentDisplayable: ["pdf", "image", "video"].includes(selectedDocument()?.metadata?.kind ?? ""),
-    canManagePeople: canManageHostControls(), participantSelected: Boolean(hostParticipantSelect.value),
+    canManagePeople: canManageHostControls(),
     selectedSurfaceId: selectedMediaSurfaceId, localParticipantId: participantId,
     toolReasons: meetingToolReasons(),
     physicalSurfaceIds: new Set([...mediaSurfaceViews].filter(([, surface]) => surface.object.visible).map(([id]) => id)),
@@ -8848,7 +8888,11 @@ void main().catch((error: unknown) => {
       try { roomIdentityTab.rememberWaiting(error.waitingCredential); } catch { /* invalid proof is never stored */ }
     }
     const message = describeRoomAccessError(error);
-    showRoomEnded(error.reason);
+    if (error.initialIdentityRequired && !roomStateAccessToken) {
+      showRoomEnded("identity_invitation_required");
+      sessionUpgradeUi.mountRecovery(mustElement("#room-access-recovery"), true);
+      roomRecoveryCredential.focus();
+    } else showRoomEnded(error.reason);
     setStatus(message);
     guestAccessLineEl.textContent = error.accessRequestId
       ? t("access.request", { message, requestId: error.accessRequestId })

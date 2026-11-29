@@ -3,10 +3,13 @@ import { t, type MessageKey } from "./i18n/i18n.js";
 // Final access outcomes get a screen of their own instead of a status line under a frozen room.
 const ENDED: Record<string, { title: MessageKey; message: MessageKey }> = {
   room_closed: { title: "ended.roomClosedTitle", message: "ended.roomClosedMessage" },
+  session_ended: { title: "ended.roomClosedTitle", message: "access.sessionEnded" },
+  participant_removed: { title: "ended.removedTitle", message: "ended.removedMessage" },
   access_expired: { title: "ended.accessExpiredTitle", message: "ended.accessExpiredMessage" },
   grant_invalid: { title: "ended.grantInvalidTitle", message: "ended.grantInvalidMessage" },
   grant_revoked: { title: "ended.grantRevokedTitle", message: "ended.grantRevokedMessage" },
   grant_required: { title: "ended.grantRequiredTitle", message: "ended.grantRequiredMessage" },
+  identity_invitation_required: { title: "ended.grantRequiredTitle", message: "ended.invitationOrRecovery" },
   capacity_full: { title: "ended.capacityFullTitle", message: "ended.capacityFullMessage" }
 };
 

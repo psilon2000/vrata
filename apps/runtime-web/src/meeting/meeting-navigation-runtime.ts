@@ -1,7 +1,7 @@
 import { IMAGE_VIEWER_OBJECT_TYPE, PDF_PRESENTATION_OBJECT_TYPE, SCREEN_SHARE_OBJECT_TYPE, VIDEO_PLAYER_OBJECT_TYPE, WHITEBOARD_OBJECT_TYPE, type RoomTemplateSurface } from "@vrata/shared-types";
 import { MEETING_ACTIONS, meetingActionReason, type MeetingAction, type MeetingAvailabilityContext } from "./meeting-availability.js";
 import { currentLocale, onLocaleChange, t, type MessageKey } from "../i18n/i18n.js";
-import { buildMeetingPeople, meetingPersonRole, meetingRoleLabel, type MeetingPerson, type MeetingPersonInput, type MeetingPeopleAuthority } from "./meeting-people.js";
+import { buildMeetingPeople, meetingPersonRole, meetingRoleLabel, type MeetingPerson, type MeetingPersonInput, type MeetingPeopleAuthority, type HostAction, type ParticipantAction } from "./meeting-people.js";
 import { resolveMeetingSurfaceTarget } from "./meeting-surface-target.js";
 import { createMeetingWorkspace, isMeetingActionHidden, requireMeetingElement, type HandOffSceneInput } from "./meeting-workspace.js";
 
@@ -10,7 +10,7 @@ type Section = typeof sections[number];
 const actionSection = (action: MeetingAction): Section => action === "notes-editor" ? "notes"
   : ["join-audio", "leave-audio", "speaker-select"].includes(action) ? "audio"
     : ["start-whiteboard", "draw-whiteboard", "clear-whiteboard", "stop-whiteboard", "start-markdown-board"].includes(action) ? "board"
-      : ["grant-presenter", "revoke-presenter", "remove-participant", "transfer-host"].includes(action) ? "people" : "present";
+      : "present";
 
 const text = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
 const label = (value = "") => value.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 80) || t("nav.surfaceFallback");
@@ -26,6 +26,9 @@ export function createMeetingNavigationRuntime(input: {
   selectSurface: (surfaceId: string) => boolean;
   handOffSceneInput: HandOffSceneInput;
   authority?: () => MeetingPeopleAuthority;
+  participantCommands?: (target: string) => ParticipantAction[];
+  offlinePresenter?: () => MeetingPersonInput | null;
+  requestHostAction?: (action: ParticipantAction, target: string, initiator: HTMLElement) => void;
 }) {
   const document = input.document;
   const view = document.defaultView;
@@ -75,6 +78,9 @@ export function createMeetingNavigationRuntime(input: {
       text(reasonElements.get(id)!, reason ?? "");
       if (reason) reasons.get(actionSection(id))!.add(reason);
     }
+    if (!context.blocked && context.admitted && !context.canManagePeople) {
+      reasons.get("people")!.add(t(context.features.hostControls ? "meeting.reason.manager" : "meeting.reason.disabled"));
+    }
     for (const section of sections) text(statuses.get(section)!, [...reasons.get(section)!].join(" "));
     for (const section of ["present", "board"] as const) {
       const resolved = target(section, context), control = targets[section];
@@ -91,24 +97,65 @@ export function createMeetingNavigationRuntime(input: {
     const role = authority && meetingPersonRole({ participantId: context.localParticipantId }, context.localParticipantId, authority);
     selfRole.hidden = !context.admitted || context.blocked || !role;
     if (role) text(selfRole, meetingRoleLabel(role));
-    const normalized = buildMeetingPeople(context.blocked ? [] : people, context.localParticipantId, 64, authority);
-    const signature = JSON.stringify({ ...normalized, blocked: context.blocked, locale: currentLocale() });
+    const offline = context.canManagePeople ? input.offlinePresenter?.() : null;
+    // Management now lives in the cards, so give managers the entire accepted roster rather than the shorter viewer list.
+    const normalized = buildMeetingPeople(context.blocked ? [] : people, context.localParticipantId, context.canManagePeople ? 256 : 64, authority);
+    const cards = normalized.people.map(person => ({ ...person, offline: offline?.participantId === person.key,
+      commands: input.participantCommands?.(person.key) ?? [] }));
+    if (offline && !cards.some(person => person.key === offline.participantId)) {
+      cards.push({ key: offline.participantId, name: offline.displayName ?? t("nav.personFallback"), self: false,
+        role: "presenter", audio: "Not in audio", offline: true, commands: input.participantCommands?.(offline.participantId) ?? [] });
+    }
+    const signature = JSON.stringify({ cards, total: normalized.people.length, truncated: normalized.truncated, blocked: context.blocked, locale: currentLocale() });
     if (signature !== lastPeople) {
       lastPeople = signature;
-      const items = normalized.people.map(person => {
+      const focused = document.activeElement as HTMLElement | null;
+      const focusedTarget = focused?.closest<HTMLElement>("[data-participant-id]")?.dataset.participantId;
+      const focusedAction = focused?.dataset.hostAction as HostAction | undefined;
+      const focusedSummary = focused?.matches(".meeting-person-summary");
+      const expanded = new Set(Array.from(list.querySelectorAll<HTMLElement>("li:has(> details[open])"),
+        item => item.dataset.participantId));
+      const items = cards.map(person => {
         const item = document.createElement("li"), name = document.createElement("bdi");
+        item.dataset.participantId = person.key;
+        name.textContent = person.name;
+        const heading = document.createElement(person.commands.length ? "summary" : "div");
+        heading.className = "meeting-person-summary";
         if (person.role !== undefined) {
           const role = document.createElement("span"); role.className = "meeting-person-role"; role.textContent = `${meetingRoleLabel(person.role, person.owner)} — `;
-          item.append(role);
+          heading.append(role);
         }
-        name.textContent = person.name;
-        item.append(name, document.createTextNode(`${person.self ? t("nav.self") : ""} — ${t(audioLabels[person.audio])}`));
+        heading.append(name, document.createTextNode(`${person.self ? t("nav.self") : ""} — ${t(person.offline ? "people.offline" : audioLabels[person.audio])}`));
+        if (person.commands.length) {
+          const card = document.createElement("details");
+          card.open = expanded.has(person.key);
+          const controls = document.createElement("div");
+          controls.className = "meeting-person-actions";
+          for (const action of person.commands) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.dataset.hostAction = action;
+            button.textContent = t(`people.action.${action}`);
+            button.setAttribute("aria-label", t("people.namedAction", { action: button.textContent, name: person.name }));
+            button.addEventListener("click", () => input.requestHostAction?.(action, person.key, button));
+            controls.append(button);
+          }
+          card.append(heading, controls);
+          item.append(card);
+        } else item.append(heading);
         return item;
       });
       if (!items.length) { const item = document.createElement("li"); item.textContent = t(context.blocked ? "nav.peopleBlocked" : "nav.peopleWaiting"); items.push(item); }
       list.replaceChildren(...items);
+      if (focusedTarget && focusedAction) workspace.restoreFocus(findPersonAction(focusedAction, focusedTarget));
+      else if (focusedTarget && focusedSummary) workspace.restoreFocus(list.querySelector(
+        `[data-participant-id="${CSS.escape(focusedTarget)}"] summary`));
       text(count, t(normalized.truncated ? "nav.peopleLimited" : "nav.peopleCount", { count: normalized.people.length }));
     }
+  }
+
+  function findPersonAction(action: HostAction, target: string): HTMLElement | null {
+    return list.querySelector(`[data-participant-id="${CSS.escape(target)}"] [data-host-action="${action}"]`);
   }
 
   function requestSync(): void {
@@ -130,9 +177,6 @@ export function createMeetingNavigationRuntime(input: {
     targets[section].button.addEventListener("click", activate);
     listeners.push(() => targets[section].button.removeEventListener("click", activate));
   }
-  const onChange = () => requestSync();
-  document.getElementById("host-participant-select")?.addEventListener("change", onChange);
-  listeners.push(() => document.getElementById("host-participant-select")?.removeEventListener("change", onChange));
   // Only existing producers are observed. Our own hidden/aria/text updates cannot
   // recursively trigger the observer or create a frame-driven rendering loop.
   const observer = new MutationObserver(requestSync);
@@ -162,6 +206,7 @@ export function createMeetingNavigationRuntime(input: {
   return {
     requestSync,
     restoreFocus: workspace.restoreFocus,
+    findPersonAction,
     configureTemplate(surfaces: readonly RoomTemplateSurface[], preferred?: string) {
       templateSurfaces = surfaces.map(surface => ({ ...surface, allowedObjectTypes: [...surface.allowedObjectTypes] }));
       preferredPresentationSurfaceId = preferred; requestSync();

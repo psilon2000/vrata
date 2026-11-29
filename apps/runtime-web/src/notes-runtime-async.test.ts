@@ -104,20 +104,16 @@ test("a scope changed during loading cannot edit the previous scope's content", 
   assert.equal(h.state.notesSaveState, "loading");
   assert.equal(h.elements.notesEditor.disabled, true);
   assert.deepEqual(h.calls[0].args, ["https://example.test", "room", "shared", "token-1"]);
-  h.state.activeNotesScope = "private";
   h.controls.token = "token-2";
-  const versions = [version()];
-  h.handlers.listRoomNoteVersions = async () => versions;
-  pending.resolve(note("loaded"));
+  h.handlers.fetchRoomNote = async () => ({ ...note("Personal"), scope: "private" });
+  await h.runtime.changeNotesScope("private");
+  pending.resolve(note("Late shared text"));
   await run;
-  assert.equal(h.elements.notesEditor.value, "loaded");
-  assert.equal(h.state.notesLastSavedContent, "loaded");
-  assert.equal(h.state.notesLastUpdatedAt, note().updatedAt);
+  assert.equal(h.elements.notesEditor.value, "Personal");
+  assert.equal(h.state.notesLastSavedContent, "Personal");
   assert.equal(h.state.notesSaveState, "ready");
-  assert.equal(h.state.notesVersions, versions);
-  assert.equal(h.elements.notesStatusEl.textContent, "Notes read-only");
-  assert.equal(h.elements.notesEditor.disabled, true);
-  assert.deepEqual(h.calls[1].args, ["https://example.test", "room", "private", "token-2"]);
+  assert.equal(h.elements.notesEditor.disabled, false);
+  assert.deepEqual(h.calls.map(call => call.args.slice(2)), [["shared", "token-1"], ["private", "token-2"], ["private", "token-2"]]);
   assert.ok(h.calls.every((call) => call.receiver === undefined));
 });
 
@@ -332,7 +328,7 @@ test("restore applies server content, save state and history after confirmation"
   assert.equal(h.state.notesLastSavedContent, "restored");
   assert.equal(h.state.notesSaveState, "saved");
   assert.equal(h.elements.notesStatusEl.textContent, "Notes version restored");
-  assert.deepEqual(h.confirmations, [`Restore notes version from ${new Date(version().createdAt).toLocaleString()}?`]);
+  assert.deepEqual(h.confirmations, [`Restore the version from ${new Date(version().createdAt).toLocaleString()}? Audience: Shared room note.`]);
 });
 
 test("restore request failure leaves unsaved text in the editor", async (t) => {
@@ -383,6 +379,23 @@ for (const format of ["markdown", "json", "room-json"] as const) {
     assert.equal(h.elements.notesStatusEl.textContent, `${format === "room-json" ? "Room notes" : "Notes"} exported: ${download.filename}`);
   });
 }
+
+test("ending the note session removes editor and history and prevents a late export from downloading", async t => {
+  const h = notesHarness(t);
+  await h.runtime.loadActiveNote();
+  const pending = deferred<{ blob: Blob; filename: string }>();
+  h.handlers.exportRoomNote = () => pending.promise;
+  const exported = h.runtime.exportActiveNote("markdown");
+  h.context.isSessionBlocked = () => true;
+  h.runtime.clearNotesSession();
+  pending.resolve({ blob: new Blob(["Old author's note"]), filename: "old.md" });
+  await exported;
+  assert.equal(h.elements.notesEditor.value, "");
+  assert.equal(h.elements.notesPreviewEl.children.length, 0);
+  assert.equal(h.state.notesVersions.length, 0);
+  assert.equal(h.downloads.length, 0);
+  assert.equal(h.state.notesExportInFlight, false);
+});
 
 for (const source of ["note-request", "archive-request", "download"] as const) {
   test(`export failure from ${source} retains diagnostics and clears busy state`, async (t) => {

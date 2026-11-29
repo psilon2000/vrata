@@ -1,6 +1,6 @@
 import { expect, type APIRequestContext, type Browser, type BrowserContext, type Page, type Request as BrowserRequest, type Response as BrowserResponse } from "@playwright/test";
 import { PDFDocument, rgb } from "pdf-lib";
-import { chooseMeetingPanel, meetingRequest, installMeetingPerformanceObservation, readMeetingPerformance } from "./meeting-tools-acceptance";
+import { chooseMeetingPanel, confirmPersonAction, meetingRequest, installMeetingPerformanceObservation, personAction, readMeetingPerformance } from "./meeting-tools-acceptance";
 import { installFunctionalFrameBudget } from "./functional-frame-budget";
 
 export interface MeetingPresenter {
@@ -119,10 +119,9 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
     }
     for (const [index, actor] of [first, second].entries()) {
       mark(`grant-${index + 1}`);
-      await host.page.locator("#host-participant-select").selectOption(actor.participantId);
-      await expect(host.page.locator("#grant-presenter")).toBeEnabled({ timeout: 10_000 });
+      await expect(personAction(host.page, actor.participantId, "grant-presenter")).toBeEnabled({ timeout: 10_000 });
       const granted = host.page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === `${path}/presenters/${encodeURIComponent(actor.participantId)}/grant`);
-      void granted.catch(() => undefined); await host.page.locator("#grant-presenter").click(); expect((await granted).status()).toBe(200);
+      void granted.catch(() => undefined); await confirmPersonAction(host.page, actor.participantId, "grant-presenter"); expect((await granted).status()).toBe(200);
       await expectRole(actor, "presenter");
       await expect(host.page.locator("#meeting-people-list")).toContainText(`Presenter — ${names[index + 1]}`);
       await expect(host.page.locator("#presenter-line")).toContainText(names[index + 1]);
@@ -154,10 +153,9 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
       }
       mark(`presenting-hook-${index + 1}`); await hooks.presenting?.(actor, index, roomId, guest);
       mark(`revoke-${index + 1}`);
-      await host.page.locator("#host-participant-select").selectOption(actor.participantId);
-      await expect(host.page.locator("#revoke-presenter")).toBeEnabled({ timeout: 10_000 });
+      await expect(personAction(host.page, actor.participantId, "revoke-presenter")).toBeEnabled({ timeout: 10_000 });
       const revoked = host.page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === `${path}/presenters/${encodeURIComponent(actor.participantId)}/revoke`);
-      void revoked.catch(() => undefined); await host.page.locator("#revoke-presenter").click(); expect((await revoked).status()).toBe(200);
+      void revoked.catch(() => undefined); await confirmPersonAction(host.page, actor.participantId, "revoke-presenter"); expect((await revoked).status()).toBe(200);
       await expectRole(actor, "member"); await expect(actor.page.locator("#document-upload-button")).toBeDisabled();
       await expect(actor.page.locator("#start-share")).toBeDisabled();
       await expect(host.page.locator("#meeting-people-list")).not.toContainText(`Presenter — ${names[index + 1]}`);
@@ -220,8 +218,8 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
       return (await response.json()).items.some((person: { participantId: string }) => person.participantId === first.participantId);
     }, { timeout: 45_000 }).toBe(true);
     mark("regrant-after-reconnect");
-    await host.page.locator("#host-participant-select").selectOption(first.participantId);
-    await expect(host.page.locator("#grant-presenter")).toBeEnabled({ timeout: 10_000 });
+    const regrantButton = personAction(host.page, first.participantId, "grant-presenter");
+    await expect(regrantButton).toBeEnabled({ timeout: 10_000 });
     const regrantPath = `${path}/presenters/${encodeURIComponent(first.participantId)}/grant`;
     const regrantEvents: Array<{ event: string; seconds: number; status?: number }> = [];
     const observeRegrant = (event: string, status?: number) => regrantEvents.push({ event, seconds: Math.round((Date.now() - startedAt) / 1000), ...(status === undefined ? {} : { status }) });
@@ -237,17 +235,17 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
     const promotedView = nextSelfView(first, "presenter");
     let regrantResponse: BrowserResponse;
     try {
-      observeRegrant("click-start"); await host.page.locator("#grant-presenter").click({ timeout: 15_000 }); observeRegrant("click-finished");
+      observeRegrant("click-start"); await confirmPersonAction(host.page, first.participantId, "grant-presenter"); observeRegrant("click-finished");
       regrantResponse = await regranted; observeRegrant("response", regrantResponse.status());
       console.info("presenter_regrant_transport", JSON.stringify({ events: regrantEvents }));
     } catch (error) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const facts = host.page.evaluate(expectedParticipant => {
-        const debug = (window as any).__VRATA_DEBUG__, button = document.querySelector<HTMLButtonElement>("#grant-presenter");
+        const debug = (window as any).__VRATA_DEBUG__;
+        const button = document.querySelector<HTMLButtonElement>(`[data-participant-id="${CSS.escape(expectedParticipant)}"] [data-host-action="grant-presenter"]`);
         return { visibility: document.visibilityState, focused: document.hasFocus(), role: debug?.access?.role, connected: debug?.roomStateConnected,
           scene: debug?.sceneBundleState, issue: debug?.issueCode,
           grantDisabled: button?.disabled, grantVisible: Boolean(button?.getClientRects().length),
-          selectedMatches: (document.querySelector<HTMLSelectElement>("#host-participant-select")?.value ?? "") === expectedParticipant,
           hostVisible: debug?.hostControls?.visible, ended: debug?.hostControls?.ended,
           dialogs: [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")].map(dialog => dialog.id) };
       }, first.participantId).catch(() => ({ unavailable: true }));
@@ -282,8 +280,7 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
       throw error;
     }
     mark("remove-active-presenter");
-    await host.page.locator("#host-participant-select").selectOption(first.participantId);
-    await expect(host.page.locator("#remove-participant")).toBeEnabled({ timeout: 10_000 });
+    await expect(personAction(host.page, first.participantId, "remove-participant")).toBeEnabled({ timeout: 10_000 });
     const removed = host.page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === `${path}/participants/${encodeURIComponent(first.participantId)}/remove`);
     const blockedView = nextSelfView(first, "blocked");
     const terminalState = first.page.waitForFunction(() => {
@@ -291,7 +288,7 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
       return ["participant_removed", "identity_recovery_required"].includes(debug?.hostControls?.lastReason) && debug.roomStateConnected === false;
     }, null, { timeout: 60_000, polling: 100 });
     void terminalState.catch(() => undefined);
-    void removed.catch(() => undefined); await host.page.locator("#remove-participant").click(); expect((await removed).status()).toBe(200);
+    void removed.catch(() => undefined); await confirmPersonAction(host.page, first.participantId, "remove-participant"); expect((await removed).status()).toBe(200);
     // WS recovery can legitimately terminate polling before another self GET.
     await Promise.race([blockedView, terminalState]);
     const removedReason = first.issued.identityProtocolVersion === 2 ? "identity_recovery_required" : "participant_removed";

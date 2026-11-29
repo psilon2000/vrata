@@ -2,6 +2,7 @@ import * as THREE from "three";
 
 import type { RuntimeBootResult } from "./index.js";
 import type { SceneBundleAttribution } from "./scene-bundle.js";
+import { t } from "./i18n/i18n.js";
 
 export interface RoomShellElements {
   roomNameEl: HTMLDivElement;
@@ -49,18 +50,24 @@ export function renderSceneAttributions(input: {
 
   input.panelEl.hidden = false;
   input.listEl.replaceChildren(...input.attributions.map((attribution) => {
+    const document = input.listEl.ownerDocument;
     const item = document.createElement("li");
     const title = document.createElement("strong");
     title.textContent = attribution.title;
-    item.append(title, " by ");
-    item.append(createAttributionLink(attribution.author, attribution.authorUrl));
-    item.append(", ", createAttributionLink(attribution.license, attribution.licenseUrl), ". ");
-    item.append(createAttributionLink("Source", attribution.source));
+    item.append(title, " — ");
+    item.append(createAttributionLink(document, attribution.author, attribution.authorUrl));
+    item.append(", ", createAttributionLink(document, attribution.license, attribution.licenseUrl), ". ");
+    const source = createAttributionLink(document, t("room.creditsSource"), attribution.source);
+    source.setAttribute("data-i18n", "room.creditsSource");
+    item.append(source);
 
     if (attribution.changes) {
       const changes = document.createElement("div");
       changes.className = "attribution-changes";
-      changes.textContent = `Changes: ${attribution.changes}`;
+      const label = document.createElement("span");
+      label.setAttribute("data-i18n", "room.creditsChanges");
+      label.textContent = t("room.creditsChanges");
+      changes.append(label, ` ${attribution.changes}`);
       item.append(changes);
     }
 
@@ -68,9 +75,11 @@ export function renderSceneAttributions(input: {
   }));
 }
 
-function createAttributionLink(label: string, href?: string): HTMLElement | Text {
+function createAttributionLink(document: Document, label: string, href?: string): HTMLElement {
   if (!href || !isSafeAttributionHref(href)) {
-    return document.createTextNode(label);
+    const text = document.createElement("span");
+    text.textContent = label;
+    return text;
   }
   const link = document.createElement("a");
   link.href = href;

@@ -3,7 +3,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { bearer, createExternalAuthorProject, downloadPublicSdk, nativeMarker, pluginPath, privateHttp, sha256 } from "./plugin-author-scenarios";
 import { uploadThroughUi, chooseVersion, act } from "./plugin-author-ui";
 import { expectPluginStatus } from "./room-plugin-fixture";
-import { chooseMeetingPanel } from "./meeting-tools-acceptance";
+import { chooseMeetingPanel, confirmPersonAction, type ParticipantAction } from "./meeting-tools-acceptance";
 import type { RoomAuthorityCapture } from "./room-state-observation";
 import { cleanupAll } from "./test-cleanup";
 
@@ -122,15 +122,14 @@ export async function publicDemoPluginLifecycle(origin: string, roomId: string, 
 export async function publicDemoAuthorityChanges(origin: string, roomId: string, host: Actor, member: Actor,
   plugins: Awaited<ReturnType<typeof publicDemoPluginLifecycle>>, documentId: string) {
   const role = (actor: Actor, expected: string) => expect.poll(() => actor.page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role), { timeout: 30_000 }).toBe(expected);
-  const action = async (actor: Actor, target: Actor, selector: string, suffix: string) => {
+  const action = async (actor: Actor, target: Actor, command: ParticipantAction, suffix: string) => {
     await chooseMeetingPanel(actor.page, "people", false);
-    await actor.page.locator("#host-participant-select").selectOption(target.participantId);
     const response = actor.page.waitForResponse(response => response.request().method() === "POST"
       && new URL(response.url()).pathname === `/api/rooms/${roomId}/${suffix}`);
     void response.catch(() => undefined);
-    await actor.page.locator(selector).click(); expect((await response).status()).toBe(200);
+    await confirmPersonAction(actor.page, target.participantId, command); expect((await response).status()).toBe(200);
   };
-  await action(host, member, "#grant-presenter", `presenters/${member.participantId}/grant`);
+  await action(host, member, "grant-presenter", `presenters/${member.participantId}/grant`);
   await role(member, "presenter");
   await expect(member.page.locator("#document-upload-button")).toBeEnabled();
   await plugins.denyAuthor(member, host);
@@ -138,7 +137,7 @@ export async function publicDemoAuthorityChanges(origin: string, roomId: string,
   expect(Boolean(presenterSocket)).toBe(true);
   await member.page.evaluate(() => (window as any).__t16HoldSocket());
   try {
-    await action(host, member, "#revoke-presenter", `presenters/${member.participantId}/revoke`);
+    await action(host, member, "revoke-presenter", `presenters/${member.participantId}/revoke`);
     await role(member, "member");
     await expect(member.page.locator("#document-upload-button")).toBeDisabled();
     await deniedPrivilegedEffects(member, host, presenterSocket!);
@@ -147,7 +146,7 @@ export async function publicDemoAuthorityChanges(origin: string, roomId: string,
   expect(Boolean(hostSocket)).toBe(true);
   await host.page.evaluate(() => (window as any).__t16HoldSocket());
   try {
-    await action(host, member, "#transfer-host", "host/transfer");
+    await action(host, member, "transfer-host", "host/transfer");
     await role(host, "member"); await role(member, "host");
     await chooseMeetingPanel(member.page, "people", false);
     await chooseMeetingPanel(member.page, "room", false);
