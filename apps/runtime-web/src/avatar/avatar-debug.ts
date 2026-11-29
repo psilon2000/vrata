@@ -5,6 +5,8 @@ export interface AvatarDiagnostics {
   packFormat: string | null;
   presetCount: number;
   selectedAvatarId: string | null;
+  modelState: "procedural" | "loading" | "loaded" | "failed" | null;
+  modelError: string | null;
   inputMode: string | null;
   locomotionState: string | null;
   visibilityState: string | null;
@@ -30,6 +32,8 @@ export function createEmptyAvatarDiagnostics(): AvatarDiagnostics {
     packFormat: null,
     presetCount: 0,
     selectedAvatarId: null,
+    modelState: null,
+    modelError: null,
     inputMode: null,
     locomotionState: null,
     visibilityState: null,

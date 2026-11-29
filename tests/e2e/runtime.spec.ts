@@ -1338,6 +1338,7 @@ test("avatar-enabled room exposes local self-avatar diagnostics in normal room f
         avatarDebug?: {
           state?: string;
           selectedAvatarId?: string | null;
+          modelState?: string | null;
           visibilityState?: string | null;
           locomotionState?: string | null;
           animationState?: string | null;
@@ -1364,6 +1365,7 @@ test("avatar-enabled room exposes local self-avatar diagnostics in normal room f
     return {
       state: debug?.avatarDebug?.state ?? null,
       selectedAvatarId: debug?.avatarDebug?.selectedAvatarId ?? null,
+      modelState: debug?.avatarDebug?.modelState ?? null,
       visibilityState: debug?.avatarDebug?.visibilityState ?? null,
       locomotionMoving: locomotionState === "walk" || locomotionState === "backpedal",
       animationState: debug?.avatarDebug?.animationState ?? null,
@@ -1384,6 +1386,7 @@ test("avatar-enabled room exposes local self-avatar diagnostics in normal room f
   }).toEqual({
     state: "loaded",
     selectedAvatarId: "preset-01",
+    modelState: "loaded",
     visibilityState: "hands-only",
     locomotionMoving: true,
     animationState: "idle",
@@ -1911,6 +1914,7 @@ test("avatar-enabled room keeps mobile self avatar hands-only on mobile user age
 });
 
 test("avatar-enabled room lets user switch self-avatar preset in normal room flow", async ({ page, request }) => {
+  test.setTimeout(60_000);
   const createRoomResponse = await request.post("/api/rooms", {
     headers: {
       "x-vrata-admin-token": "test-admin-token"
@@ -1931,37 +1935,71 @@ test("avatar-enabled room lets user switch self-avatar preset in normal room flo
   expect(createRoomResponse.ok()).toBeTruthy();
   const room = (await createRoomResponse.json()) as { roomLink: string };
 
-  await page.goto(`${room.roomLink}?debug=1`);
-  await expect(page.locator("#avatar-sandbox-panel")).toBeVisible();
-  await page.selectOption("#avatar-preset-select", "preset-02");
+  let northRequests = 0;
+  let releaseNorth!: () => void;
+  const waitForSelection = new Promise<void>((resolve) => { releaseNorth = resolve; });
+  await page.route("**/assets/avatars/models/north.v1.glb", async (route) => {
+    northRequests++;
+    await waitForSelection;
+    await route.continue();
+  });
 
-  await expect.poll(async () => {
-    const debug = await page.evaluate(() => (window as Window & {
+  const readAvatar = () => page.evaluate(() => {
+    const debug = (window as Window & {
       __VRATA_DEBUG__?: {
         avatarDebug?: {
           state?: string;
           selectedAvatarId?: string | null;
+          modelState?: string | null;
         };
         avatarSnapshot?: {
           avatarId?: string | null;
         };
       };
-    }).__VRATA_DEBUG__);
+    }).__VRATA_DEBUG__;
     return {
       state: debug?.avatarDebug?.state ?? null,
       selectedAvatarId: debug?.avatarDebug?.selectedAvatarId ?? null,
+      modelState: debug?.avatarDebug?.modelState ?? null,
       snapshotAvatarId: debug?.avatarSnapshot?.avatarId ?? null
     };
-  }, {
-    timeout: 15000,
-    intervals: [1000, 2000, 3000]
-  }).toEqual({
-    state: "loaded",
-    selectedAvatarId: "preset-02",
-    snapshotAvatarId: "preset-02"
   });
 
+  try {
+    await page.goto(`${room.roomLink}?debug=1`);
+    await expect(page.locator("#avatar-sandbox-panel")).toBeVisible();
+    await expect.poll(() => northRequests).toBe(1);
+    await page.selectOption("#avatar-preset-select", "preset-02");
+    const northResponse = page.waitForResponse("**/assets/avatars/models/north.v1.glb");
+    releaseNorth();
+    expect((await northResponse).ok()).toBeTruthy();
+  } finally {
+    releaseNorth();
+  }
+
+  await expect.poll(readAvatar).toEqual({
+    state: "loaded",
+    selectedAvatarId: "preset-02",
+    modelState: "procedural",
+    snapshotAvatarId: "preset-02"
+  });
   await expect(page.locator("#avatar-sandbox-status")).toContainText("preset-02");
+
+  await page.selectOption("#avatar-preset-select", "preset-01");
+  await expect.poll(readAvatar).toEqual({
+    state: "loaded",
+    selectedAvatarId: "preset-01",
+    modelState: "loaded",
+    snapshotAvatarId: "preset-01"
+  });
+  expect(northRequests).toBe(1);
+
+  // Re-enter with a saved unpublished preset. The room doesn't request a model for it.
+  await page.selectOption("#avatar-preset-select", "preset-02");
+  await page.reload();
+  await expect(page.locator("#avatar-preset-select")).toHaveValue("preset-02", { timeout: 15_000 });
+  await expect.poll(readAvatar).toMatchObject({ selectedAvatarId: "preset-02", modelState: "procedural" });
+  expect(northRequests).toBe(1);
 });
 
 test("avatar runtime keeps baseline path by default and exposes experimental leg IK only via query override", async ({ page, request }) => {

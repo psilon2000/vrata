@@ -50,6 +50,7 @@ export interface AvatarCatalogPreset {
   avatarId: string;
   label: string;
   recipeId: string;
+  modelUrl?: string;
   thumbnailUrl?: string;
   validation: {
     triangleCount: number;
@@ -82,6 +83,7 @@ export interface RuntimeAvatarConfig {
 export interface LoadedAvatarPreset {
   preset: AvatarCatalogPreset;
   recipe: AvatarRecipeV1;
+  model?: { url: string; baseUrl?: string; packed: boolean };
 }
 
 export interface LocalAvatarSnapshotV1 {

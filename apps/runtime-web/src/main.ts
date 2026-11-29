@@ -795,6 +795,7 @@ const sceneSwitches = createSceneSwitchRuntime({
 let sceneSoundsRequested = false;
 let avatarSandboxRegistry: ReturnType<typeof createAvatarRegistry> | null = null;
 let localAvatarController: LocalAvatarController | null = null;
+let localAvatarBoot: AbortController | null = null;
 let localBodyMesh: THREE.Mesh | null = null;
 let localHeadMesh: THREE.Mesh | null = null;
 const seatingController = createSeatingController({ participantId });
@@ -1872,6 +1873,7 @@ function stopRoomSession(mediaReason: string, commandReason: string): void {
   try { roomPluginRuntime.stop(); if (roomPluginAuthorReady) roomPluginAuthor.stop(); } catch { /* Plugin cleanup must not prevent the core session block. */ }
   sessionControlPoller.stop();
   sessionControlBlocked = true;
+  disposeLocalAvatarSession();
   roomStateRenewal.clear();
   meetingTools?.invalidate();
   clearRoomStateReconnect();
@@ -1925,6 +1927,7 @@ async function leaveSpace(): Promise<void> {
   // be left: the way back works, there is just no session to stop.
   if (spaceLeaving || !roomEntered) return;
   spaceLeaving = true;
+  disposeLocalAvatarSession();
   // No presence is published from here on, so nothing re-creates it after the DELETE.
   runtimeBootReady = false;
   leaveSpaceButton.disabled = true;
@@ -6571,10 +6574,10 @@ function populateAvatarPresetSelect(input: {
 async function bootLocalAvatarPresetSession(input: {
   catalogUrl: string;
   preferredAvatarId?: string;
-  note?: string;
 }): Promise<void> {
-  localAvatarController?.dispose();
-  localAvatarController = null;
+  disposeLocalAvatarSession();
+  const boot = new AbortController();
+  localAvatarBoot = boot;
   populateAvatarPresetSelect({
     options: [],
     selectedAvatarId: null,
@@ -6587,8 +6590,14 @@ async function bootLocalAvatarPresetSession(input: {
     renderer,
     scene,
     storage: window.localStorage,
-    preferredAvatarId: input.preferredAvatarId
+    preferredAvatarId: input.preferredAvatarId,
+    signal: boot.signal
   });
+  if (boot.signal.aborted) {
+    localAvatarSession.controller?.dispose();
+    return;
+  }
+  localAvatarBoot = null;
   localAvatarController = localAvatarSession.controller;
   debugState.avatarDebug = localAvatarSession.diagnostics;
   debugState.avatarSnapshot = localAvatarSession.controller?.snapshot ?? null;
@@ -6601,14 +6610,22 @@ async function bootLocalAvatarPresetSession(input: {
     status: localAvatarSession.statusMessage,
     enabled: true,
     onChange: () => {
-      void bootLocalAvatarPresetSession({
-        catalogUrl: input.catalogUrl,
-        preferredAvatarId: avatarPresetSelect.value,
-        note: "local_avatar_preset_changed"
-      });
+      if (localAvatarController?.selectAvatar(avatarPresetSelect.value)) {
+        setAvatarSandboxStatus(avatarSandboxStatusEl, `Selected ${localAvatarController.selectedAvatarId}`);
+        debugState.avatarTransportPreview = null;
+        resetAvatarPoseTransportStats();
+        void reportDiagnostics("local_avatar_preset_changed");
+      }
     }
   });
-  await reportDiagnostics(input.note ?? localAvatarSession.note);
+  await reportDiagnostics(localAvatarSession.note);
+}
+
+function disposeLocalAvatarSession(): void {
+  localAvatarBoot?.abort();
+  localAvatarBoot = null;
+  localAvatarController?.dispose();
+  localAvatarController = null;
 }
 
 function sampleRuntimeFrameContext(deltaSeconds: number, nowMs: number): RuntimeFrameContext {
@@ -8086,7 +8103,7 @@ window.addEventListener("beforeunload", () => {
   for (const runtime of imageViewerRuntimes.values()) runtime.close();
   for (const runtime of videoPlayerRuntimes.values()) runtime.close();
   disconnectLocalAudioTrack();
-  localAvatarController?.dispose();
+  disposeLocalAvatarSession();
   clearRoomStateReconnect();
   roomStateClient?.close();
   for (const participantId of remoteAudioNodes.keys()) {
@@ -8417,8 +8434,7 @@ async function main(): Promise<void> {
     elements: avatarElements,
     sandboxEntryPoint: avatarCatalogUrl
   });
-  localAvatarController?.dispose();
-  localAvatarController = null;
+  disposeLocalAvatarSession();
   avatarPresetSelect.onchange = null;
   if (!avatarSandboxEnabled) {
     avatarSandboxPanel.hidden = true;

@@ -21,8 +21,9 @@ This document tracks publishability of runtime assets before Vrata can be releas
 | Path | Source / Provenance | Status | Required Action |
 | --- | --- | --- | --- |
 | `apps/runtime-web/public/assets/scenes/livadia-nicholas-office-v1` | Original procedural Vrata scene; has `LICENSES.md` | cleared | Keep in public release |
-| `apps/runtime-web/public/assets/avatars/catalog.v1.json` | Vrata avatar catalog metadata; no binary pack or thumbnails are present in the public tree | cleared | Keep in public release |
+| `apps/runtime-web/public/assets/avatars/catalog.v1.json` | Vrata avatar catalog metadata; binds North to its standalone GLB | cleared | Keep in public release |
 | `apps/runtime-web/public/assets/avatars/avatar-recipes.v1.json` | Vrata avatar recipe metadata authored for procedural/debug avatar flow | cleared | Keep in public release |
+| `apps/runtime-web/public/assets/avatars/models/north.v1.glb` | Original Vrata avatar; [editable source, export and provenance](design/avatar-fitting-room/north/README.md) | documented; public redistribution decision pending | Confirm before open-source redistribution |
 | `apps/runtime-web/public/assets/scenes/the-hall-v1` | Tiny inline GLTF fixture authored for Vrata e2e coverage; has `LICENSES.md` | cleared | Keep in public release |
 | `apps/runtime-web/public/assets/scenes/the-office-v1` | Tiny inline GLTF fixture authored for Vrata e2e coverage; has `LICENSES.md` | cleared | Keep in public release |
 | `apps/runtime-web/public/assets/scenes/sense-*` | Sense/research exports and SenseTower-derived scene assets | removed from public HEAD; not cleared | Kept only in private scene asset repositories or customer storage |

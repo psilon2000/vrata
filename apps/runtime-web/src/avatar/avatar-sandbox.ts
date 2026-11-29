@@ -44,8 +44,7 @@ export async function bootAvatarSandbox(input: {
 
   try {
     const loaded = await loadAvatarCatalog({
-      catalogUrl: input.catalogUrl,
-      renderer: input.renderer
+      catalogUrl: input.catalogUrl
     });
     const instances = loaded.presets.map((preset) => createProceduralAvatarInstance(preset));
     positionAvatarRing(instances);

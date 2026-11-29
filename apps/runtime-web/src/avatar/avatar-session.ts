@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { createLocalAvatarController, createFailedLocalAvatarDiagnostics, type AvatarSelectionStorage, type LocalAvatarController } from "./avatar-controller.js";
 import { createAvatarLoadingDiagnostics, type AvatarDiagnostics } from "./avatar-debug.js";
 import { resetAvatarSandbox, type AvatarFallbackElements } from "./avatar-fallback.js";
-import { loadAvatarCatalog } from "./avatar-loader.js";
+import { createAvatarModelLoader, loadAvatarCatalog } from "./avatar-loader.js";
 import { bootAvatarSandbox } from "./avatar-sandbox.js";
 import type { AvatarRegistry } from "./avatar-registry.js";
 
@@ -75,12 +75,14 @@ export async function startLocalAvatarSession(input: {
   scene: THREE.Scene;
   storage?: AvatarSelectionStorage;
   preferredAvatarId?: string;
+  signal?: AbortSignal;
 }): Promise<LocalAvatarSessionResult> {
   try {
     const loaded = await loadAvatarCatalog({
       catalogUrl: input.catalogUrl,
-      renderer: input.renderer
+      signal: input.signal
     });
+    input.signal?.throwIfAborted();
     const controller = createLocalAvatarController({
       presets: loaded.presets,
       diagnosticsInput: {
@@ -92,7 +94,8 @@ export async function startLocalAvatarSession(input: {
         sandboxEntryPoint: input.catalogUrl
       },
       storage: input.storage,
-      preferredAvatarId: input.preferredAvatarId
+      preferredAvatarId: input.preferredAvatarId,
+      models: createAvatarModelLoader({ renderer: input.renderer })
     });
     input.scene.add(controller.root);
     return {

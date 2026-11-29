@@ -10,8 +10,9 @@
       "avatarId": "preset-01",
       "label": "North",
       "recipeId": "preset-01",
+      "modelUrl": "models/north.v1.glb",
       "thumbnailUrl": "/assets/avatars/thumbs/preset-01.webp",
-      "validation": { "triangleCount": 11800, "materialCount": 1, "textureCount": 1, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
+      "validation": { "triangleCount": 14772, "materialCount": 2, "textureCount": 0, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
     },
     {
       "avatarId": "preset-02",

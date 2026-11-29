@@ -8,7 +8,7 @@ import { avatarPackBudgets as budgets } from "../../../../../packages/asset-pipe
 
 const runtimeRequire = createRequire(new URL("../../../../../apps/runtime-web/package.json", import.meta.url));
 const threeRoot = resolve(dirname(runtimeRequire.resolve("three")), "..");
-const glbPath = resolve(process.argv[2] ?? fileURLToPath(new URL("../release/north.glb", import.meta.url)));
+const glbPath = resolve(process.argv[2] ?? fileURLToPath(new URL("../../../../../apps/runtime-web/public/assets/avatars/models/north.v1.glb", import.meta.url)));
 const screenshotDir = process.argv[3];
 const glb = await readFile(glbPath);
 const html = await readFile(new URL("viewer.html", import.meta.url));

@@ -53,6 +53,9 @@ export function parseAvatarCatalog(input: unknown): AvatarCatalogV1 {
         avatarId: assertString(preset.avatarId, `invalid_avatar_preset_id:${index}`),
         label: assertString(preset.label, `invalid_avatar_preset_label:${index}`),
         recipeId: assertString(preset.recipeId, `invalid_avatar_preset_recipe_id:${index}`),
+        ...(preset.modelUrl === undefined ? {} : {
+          modelUrl: assertString(preset.modelUrl, `invalid_avatar_preset_model_url:${index}`)
+        }),
         thumbnailUrl: typeof preset.thumbnailUrl === "string" ? preset.thumbnailUrl : undefined,
         validation: {
           triangleCount: assertFiniteNumber(validation.triangleCount, `invalid_avatar_preset_triangles:${index}`),
