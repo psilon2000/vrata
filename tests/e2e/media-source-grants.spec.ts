@@ -48,7 +48,11 @@ async function observer(page: Page, origin: string, token: string) {
   await page.addScriptTag({ path: resolve("apps/runtime-web/node_modules/livekit-client/dist/livekit-client.umd.js") });
   expect(await page.evaluate(async input => {
     const L = (window as any).LivekitClient, room = new L.Room(), audio = new AudioContext(); await audio.resume();
-    const state = { room, frames: 0, samples: new Map<string, AnalyserNode>(), audioTracks: new Map<string, any>() }; (window as any).__sourceObserver = state;
+    const state = { room, frames: 0, screenPublicationsSeen: 0, samples: new Map<string, AnalyserNode>(), audioTracks: new Map<string, any>() };
+    (window as any).__sourceObserver = state;
+    room.on(L.RoomEvent.TrackPublished, (publication: any) => {
+      if (publication.source === "screen_share" || publication.source === "screen_share_audio") state.screenPublicationsSeen++;
+    });
     room.on(L.RoomEvent.TrackSubscribed, (track: any) => {
       const element = track.attach(); element.autoplay = true; document.body.append(element); void element.play().catch(() => undefined);
       if (track.kind === "video") {
@@ -767,7 +771,7 @@ test("v2 overlapping source classes play one remote microphone without self echo
   }
 });
 
-for (const mode of ["host", "promotion-live", "promotion-muted", "promotion-denied", "promotion-revoked", "promotion-pinned-selection"] as const) {
+for (const mode of ["host", "promotion-live", "promotion-muted", "promotion-denied", "promotion-revoked", "promotion-selection-changed"] as const) {
   test(`main runtime scoped media: ${mode}`, async ({ page, browser, request }) => {
     test.setTimeout(180_000); const h = await roomFixture(request), receiver = await browser.newPage();
     let requests = 0, captureBeforeUpgrade = false;
@@ -829,12 +833,14 @@ for (const mode of ["host", "promotion-live", "promotion-muted", "promotion-deni
           else await route.continue();
         });
       }
-      if (mode === "promotion-revoked" || mode === "promotion-pinned-selection") await page.evaluate(() => { (window as any).__sourceCapture.hold = true; });
+      const selectionChanged = mode === "promotion-selection-changed";
+      const holdCapture = mode === "promotion-revoked" || selectionChanged;
+      if (holdCapture) await page.evaluate(() => { (window as any).__sourceCapture.hold = true; });
       await openMeetingPanel(page, "present");
       await page.locator("#start-share").click();
-      if (mode === "promotion-revoked" || mode === "promotion-pinned-selection") {
+      if (holdCapture) {
         await expect.poll(() => page.evaluate(() => (window as any).__sourceCapture.starts), { timeout: 10_000 }).toBe(1);
-        if (mode === "promotion-pinned-selection") await page.locator("#media-surface-select").selectOption("whiteboard-wall");
+        if (selectionChanged) await page.locator("#media-surface-select").selectOption("whiteboard-wall");
         else {
           expect((await request.post(`${h.fixture.origin}/api/rooms/${h.roomId}/presenters/${participantId}/revoke`,
             { headers: { "x-vrata-admin-token": h.fixture.adminToken } })).status()).toBe(200);
@@ -843,22 +849,36 @@ for (const mode of ["host", "promotion-live", "promotion-muted", "promotion-deni
         await expect(page.locator("#start-share")).toBeDisabled();
         await page.evaluate(() => { (window as any).__sourceCapture.release(); });
       }
-      if (mode === "promotion-denied" || mode === "promotion-revoked") {
+      if (mode === "promotion-denied" || holdCapture) {
         await expect.poll(() => page.evaluate(() => (window as any).__sourceCapture.streams.length > 0
           && (window as any).__sourceCapture.streams.every((stream: MediaStream) => stream.getTracks().every(track => track.readyState === "ended"))), { timeout: 20_000 }).toBe(true);
-        expect((await h.service.getParticipant(`vrata-${h.roomId}`, participantId)).sid === before.sid).toBe(true);
+        const after = await h.service.getParticipant(`vrata-${h.roomId}`, participantId);
+        expect(after.sid).toBe(before.sid);
         await expect.poll(() => signal(receiver, "microphone"), { timeout: 20_000 }).toBe(true);
+        if (selectionChanged) {
+          await expect(page.locator("#meeting-transition-status")).toContainText("pending action was cancelled");
+          await expect(page.locator("#media-surface-select")).toHaveValue("whiteboard-wall");
+          expect(await page.evaluate(() => {
+            const debug = (window as any).__VRATA_DEBUG__;
+            return {
+              publishing: debug.screenShare.localPublishing,
+              hasScreenShare: debug.mediaObjects.objects.some((object: any) => object.type === "screen-share")
+            };
+          })).toEqual({ publishing: false, hasScreenShare: false });
+          const microphoneSid = before.tracks.find((track: any) => track.source === 2)?.sid;
+          expect(microphoneSid).toBeTruthy();
+          expect(after.tracks.find((track: any) => track.source === 2)?.sid).toBe(microphoneSid);
+          expect(await receiver.evaluate(() => {
+            const { frames, screenPublicationsSeen } = (window as any).__sourceObserver;
+            return { frames, screenPublicationsSeen };
+          })).toEqual({ frames: 0, screenPublicationsSeen: 0 });
+        }
       } else {
         await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__.screenShare.localPublishing), { timeout: 30_000 }).toBe(true);
         await expect.poll(() => receiver.evaluate(() => (window as any).__sourceObserver.frames), { timeout: 20_000 }).toBeGreaterThan(2);
         await expect.poll(() => signal(receiver, "screen_share_audio"), { timeout: 20_000 }).toBe(true);
-        if (mode === "promotion-pinned-selection") {
-          await expect(page.locator("#media-surface-select")).toHaveValue("whiteboard-wall");
-          expect(await page.evaluate(() => {
-            const debug = (window as any).__VRATA_DEBUG__;
-            const object = debug.mediaObjects.objects.find((object: any) => object.type === "screen-share");
-            return { surface: object?.surfaceId, selected: debug.mediaObjects.selectedSurfaceId, audio: debug.screenShare.mediaAudioEnabled };
-          })).toEqual({ surface: "debug-main", selected: "whiteboard-wall", audio: true });
+        if (mode === "promotion-live") {
+          await expect.poll(() => receiver.evaluate(() => (window as any).__sourceObserver.screenPublicationsSeen)).toBeGreaterThan(0);
         }
         const after = await h.service.getParticipant(`vrata-${h.roomId}`, participantId);
         expect(after.sid === before.sid).toBe(mode === "host");
@@ -870,8 +890,9 @@ for (const mode of ["host", "promotion-live", "promotion-muted", "promotion-deni
         }
         await expect.poll(() => signal(receiver, "microphone"), { timeout: 20_000 }).toBe(true);
       }
-      expect(requests - initialRequests).toBe(mode === "host" || mode === "promotion-revoked" ? 0 : 1);
-      if (mode !== "host" && mode !== "promotion-revoked") expect(captureBeforeUpgrade).toBe(true);
+      const expectsPromotion = mode !== "host" && !holdCapture;
+      expect(requests - initialRequests).toBe(expectsPromotion ? 1 : 0);
+      if (expectsPromotion) expect(captureBeforeUpgrade).toBe(true);
     } catch (error) {
       const state = await page.evaluate(() => {
         const debug = (window as any).__VRATA_DEBUG__, query = new URL(location.href).searchParams;

@@ -121,7 +121,7 @@ export async function toolOrchestrationScenario(input: Input, options: { consent
       // physical mouse/touch accuracy remains a separate device acceptance gate.
       expect(await page.evaluate(() => (window as any).__VRATA_TEST__.sendDebugSurfaceInput({ surfaceId: "whiteboard-wall", kind: "click", u: .3, v: .4 }))).toBe(true);
     }
-    await expect.poll(async () => (await active(guest.page, "whiteboard-wall"))?.state?.strokes?.length).toBe(2);
+    await expect.poll(async () => (await active(guest.page, "whiteboard-wall"))?.state?.strokes?.length, { timeout: 30_000 }).toBe(2);
     expect(await guest.page.evaluate(() => (window as any).__VRATA_TEST__.sendDebugSurfaceInput({ surfaceId: "whiteboard-wall", kind: "click", u: .5, v: .6 }))).toBe(false);
     expect((await active(guest.page)).objectId).toBe(originalPdf);
     phase = "capture-cancel";
@@ -169,8 +169,16 @@ export async function toolOrchestrationScenario(input: Input, options: { consent
     phase = "presenter-revoke";
     await chooseMeetingPanel(host.page, "people", false); await confirmPersonAction(host.page, member.participantId, "grant-presenter");
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role), { timeout: 20_000 }).toBe("presenter");
-    await chooseMeetingPanel(member.page, "present", false); await member.page.locator("#start-share").click();
+    await chooseMeetingPanel(member.page, "present", false);
+    await expect(member.page.locator("#media-surface-select")).toHaveValue("whiteboard-wall");
+    await expect(member.page.locator("#start-share")).toBeDisabled();
+    await member.page.locator("#media-surface-select").selectOption("debug-main");
+    await expect(member.page.locator("#start-share")).toBeEnabled();
+    await member.page.locator("#start-share").click();
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.screenShare?.localPublishing), { timeout: 60_000 }).toBe(true);
+    await expect.poll(() => active(guest.page), { timeout: 30_000 })
+      .toMatchObject({ type: "screen-share", ownerParticipantId: member.participantId });
+    await expect.poll(() => guest.page.evaluate(() => (window as any).__VRATA_DEBUG__?.screenShare?.remoteSubscribedTrackCount), { timeout: 30_000 }).toBe(1);
     await confirmPersonAction(host.page, member.participantId, "revoke-presenter");
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role), { timeout: 20_000 }).toBe("member");
     await expect.poll(async () => (await active(guest.page))?.type ?? null, { timeout: 30_000 }).toBeNull();
@@ -292,15 +300,19 @@ export async function unsupportedCaptureAttemptScenario(input: Input) {
     });
     await chooseMeetingPanel(page, "present", false); await page.locator("#start-share").click();
     await expect(page.locator("#meeting-transition-status")).toContainText("Screen capture was cancelled");
-    await expect(page.locator("#start-share")).toBeEnabled(); await expect(page.locator("#start-share")).toHaveText("Start Share");
+    await expect(page.locator("#start-share")).toBeEnabled();
+    await expect(page.locator("#start-share")).toHaveText("Share my screen on Meeting display");
     expect(await page.evaluate(() => (window as any).__VRATA_DEBUG__.mediaCapabilities.screenShare.supported)).toBe(true);
     await page.evaluate(() => { (window as any).__unsupportedCapture.mode = "unsupported"; });
     await page.locator("#start-share").click();
     await expect(page.locator("#start-share")).toHaveText("Share Unsupported"); await expect(page.locator("#start-share")).toBeDisabled();
     await expect(page.locator("#meeting-present-status")).toContainText("Screen sharing is unsupported on this device");
-    await chooseMeetingPanel(page, "board", false); await page.locator("#start-whiteboard").click();
+    await chooseMeetingPanel(page, "board", false);
+    await page.locator("#meeting-use-board-surface").click();
+    await page.locator("#start-whiteboard").click();
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.mediaObjects?.surfaces?.find((surface: any) => surface.surfaceId === "whiteboard-wall")?.activeObjectType)).toBe("whiteboard");
     await chooseMeetingPanel(page, "present", false);
+    await page.locator("#media-surface-select").selectOption("debug-main");
     await expect(page.locator("#start-share")).toBeDisabled();
     await expect(page.locator("#start-share")).toHaveAttribute("title", /capture unavailable in this browser environment/);
     expect(await page.evaluate(() => {
