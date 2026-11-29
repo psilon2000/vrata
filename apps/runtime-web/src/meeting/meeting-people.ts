@@ -1,5 +1,6 @@
 import { isRoomRole, type RoomRole } from "@vrata/shared-types";
 import type { AuthoritySlots } from "../participant-authority.js";
+import { t } from "../i18n/i18n.js";
 
 export interface MeetingPersonInput {
   participantId: string;
@@ -46,8 +47,8 @@ export function meetingPersonRole(person: MeetingPersonInput, localParticipantId
 }
 
 export function meetingRoleLabel(role: RoomRole | null | undefined, owner = false): string {
-  const title = role ? role[0].toUpperCase() + role.slice(1) : "Updating role";
-  return owner ? `${title}, Owner` : title;
+  const title = t(role ? `nav.role.${role}` : "nav.role.pending");
+  return owner ? t("nav.role.owner", { role: title }) : title;
 }
 
 /** Display names are untrusted plain text, not role or account authority. */
@@ -60,7 +61,7 @@ export function buildMeetingPeople(input: readonly MeetingPersonInput[], localPa
     const name = meetingDisplayName(slot?.displayName) ?? meetingDisplayName(person.displayName);
     const audio = person.audioJoined === false ? "Not in audio" : person.muted === true ? "Muted"
       : person.activeMedia?.audio === true ? "Mic on" : person.audioJoined === true ? "Audio connected" : "Not in audio";
-    unique.set(person.participantId, { key: person.participantId, name: name || "Participant", self: person.participantId === localParticipantId, audio,
+    unique.set(person.participantId, { key: person.participantId, name: name || t("nav.personFallback"), self: person.participantId === localParticipantId, audio,
       ...(authority ? { role: meetingPersonRole(person, localParticipantId, authority), owner: authority.identityProtocolVersion === 2 && authority.ownerParticipantId === person.participantId } : {}) });
   }
   const people = [...unique.values()].sort((left, right) => Number(right.self) - Number(left.self)

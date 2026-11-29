@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openMeetingPanel } from "../meeting-tools-acceptance";
 
 const MAIN_SURFACE_ID = "debug-main";
 const WHITEBOARD_SURFACE_ID = "whiteboard-wall";
@@ -135,6 +136,7 @@ test("M1.10 acceptance covers screen share, whiteboard, XR input, permissions, a
 
     await selectSurface(host, MAIN_SURFACE_ID);
     await expect(host.locator("#start-share")).toBeEnabled();
+    await openMeetingPanel(host, "present");
     await host.click("#start-share");
 
     await expect.poll(async () => {
@@ -158,6 +160,7 @@ test("M1.10 acceptance covers screen share, whiteboard, XR input, permissions, a
 
     await selectSurface(host, WHITEBOARD_SURFACE_ID);
     await expect(host.locator("#start-whiteboard")).toBeEnabled();
+    await openMeetingPanel(host, "board");
     await host.click("#start-whiteboard");
 
     await expect.poll(async () => {
@@ -252,6 +255,7 @@ test("M1.10 acceptance covers screen share, whiteboard, XR input, permissions, a
 
     await selectSurface(host, MAIN_SURFACE_ID);
     await expect(host.locator("#stop-share")).toBeEnabled();
+    await openMeetingPanel(host, "present");
     await host.click("#stop-share");
 
     await expect.poll(async () => {

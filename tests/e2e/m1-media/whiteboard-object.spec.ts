@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openMeetingPanel } from "../meeting-tools-acceptance";
 
 type WhiteboardDebug = {
   roomStateConnected?: boolean;
@@ -161,6 +162,7 @@ test("M1.5 host creates whiteboard and member stroke syncs to viewers", async ({
     await waitForKernel(member, "member");
     await waitForKernel(guest, "guest");
 
+    await openMeetingPanel(host, "board");
     await expect(host.locator("#start-whiteboard")).toBeVisible();
     await expect(host.locator("#start-whiteboard")).toBeEnabled();
     await expect(host.locator("#draw-whiteboard")).toBeDisabled();
@@ -241,6 +243,7 @@ test("M1.5 guest cannot draw and host clear syncs", async ({ browser }) => {
     }).toBe("missing-permission");
 
     await expect(host.locator("#clear-whiteboard")).toBeEnabled();
+    await openMeetingPanel(host, "board");
     await host.click("#clear-whiteboard");
     await waitForWhiteboard(member, 0);
     await waitForWhiteboard(guest, 0);
@@ -299,6 +302,7 @@ test("M1.5 XR contact pencil draws from controller tip instead of ray cursor", a
     triggerPressed: false,
     rayVisible: false
   });
+  await openMeetingPanel(page, "board");
   await page.click("#draw-whiteboard");
   await expect(page.locator("#draw-whiteboard")).toHaveAttribute("aria-pressed", "true");
   await expect.poll(async () => (await readDebug(page))?.whiteboard?.xrPencilVisible ?? false, {
@@ -368,6 +372,7 @@ test("M1.5 XR contact pencil draws from controller tip instead of ray cursor", a
     };
   }).toEqual({ source: "xr-controller", u: 0.6, v: 0.6 });
 
+  await openMeetingPanel(page, "board");
   await page.click("#draw-whiteboard");
   await expect(page.locator("#draw-whiteboard")).toHaveAttribute("aria-pressed", "false");
   await expect.poll(async () => (await readDebug(page))?.whiteboard?.xrPencilVisible ?? true, {

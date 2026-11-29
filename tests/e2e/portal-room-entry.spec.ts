@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type BrowserContext, type Page } from "@playwright/test";
+import { openMeetingPanel } from "./meeting-tools-acceptance";
 import { randomInt, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -97,6 +98,7 @@ test("a Russian guest gets the room in Russian, switches language in place, and 
     const roomUrl = page.url();
     const { participantId } = await debug(page);
 
+    await openMeetingPanel(page, "room");
     await page.locator("#language-select").selectOption("en");
     await expect(page.locator("#leave-space")).toHaveText("Leave the space");
     await expect(page.locator("html")).toHaveAttribute("lang", "en");

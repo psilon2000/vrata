@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import { openMeetingPanel } from "../meeting-tools-acceptance";
 
 type BrowserRoomDebug = {
   roomStateConnected?: boolean;
@@ -33,6 +34,7 @@ export async function enterBrowserRoom(page: Page, entryUrl: string, name: strin
 }
 
 export async function openBrowserAddress(page: Page, url: string) {
+  await openMeetingPanel(page, "present");
   await expect(page.locator("#open-remote-browser")).toBeEnabled({ timeout: 20_000 });
   await page.locator("#remote-browser-url").fill(url);
   await page.locator("#open-remote-browser").click();

@@ -1,4 +1,5 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { openMeetingPanel } from "./meeting-tools-acceptance";
 import { readFile } from "node:fs/promises";
 import { bearer, pluginPath, privateHttp, type ExternalArtifact } from "./plugin-author-scenarios";
 import { enterOwnedPluginRoom, enterPluginRoom, expectPluginStatus, installPluginArtifact, useOwnedActor } from "./room-plugin-fixture";
@@ -60,6 +61,7 @@ test("isolated v2 auto-seat seats only a newly entering participant through corr
 
         // A refusal stored for this tab keeps the participant standing; the choice is visible to them.
         await expectPluginStatus(refusing.page, "refusal", "Автопосадка не разрешена", 45_000);
+        await openMeetingPanel(refusing.page, "room");
         await expect(refusing.page.locator("#room-plugin-seat-choice")).toBeVisible();
         await expect(refusing.page.locator("#room-plugin-seat-choice-input")).not.toBeChecked();
         expect((await seatState(refusing.page)).currentSeatId).toBeNull();

@@ -10,7 +10,7 @@ import { createAudioProgressTracker, hasLiveAudio } from "./audio-progress";
 import { identityProtocolAt } from "./staging-identity";
 import { captureRoomAuthority, expectExactRoomAuthority, installExistingSocketControl, type RoomAuthorityCapture } from "./room-state-observation";
 import { publicDemoPluginLifecycle, publicDemoAuthorityChanges } from "./public-demo-plugins";
-import { chooseMeetingPanel, installMeetingPerformanceObservation } from "./meeting-tools-acceptance";
+import { chooseMeetingPanel, installMeetingPerformanceObservation, openMeetingPanel } from "./meeting-tools-acceptance";
 import { installFunctionalFrameBudget } from "./functional-frame-budget";
 
 type DemoRole = "host" | "member" | "guest";
@@ -744,6 +744,7 @@ async function waitForExactPresence(clients: DemoClient[]): Promise<void> {
 
 async function uploadHostDocument(host: DemoClient, roomId: string, testInfo: TestInfo): Promise<string> {
   const page = host.page;
+  await openMeetingPanel(page, "present");
   const path = `/api/rooms/${roomId}/documents`;
   const upload = async (file: { name: string; mimeType: string; buffer: Buffer }) => {
     await page.setInputFiles("#document-upload-input", file);
@@ -916,7 +917,7 @@ async function leaveClient(client: DemoClient, origin: string, roomId: string): 
 }
 
 async function denyGuestPresentationControl(guest: DemoClient, roomId: string, documentId: string): Promise<void> {
-  await expect(guest.page.locator("#documents-panel")).toBeHidden();
+  await expect(guest.page.locator("#documents-panel")).toHaveAttribute("hidden", "");
   await expect(guest.page.locator("#presentation-next")).toBeDisabled();
   const denied = await sessionRequest(new URL(guest.inviteLink).origin, roomId, guest.sessionToken, "/documents", { method: "POST" }, "public_demo_guest_document_upload");
   requireStatus(denied.status, 403, "public_demo_guest_document_upload");
@@ -1434,6 +1435,7 @@ export async function runPublicDemoScenario(options: PublicDemoScenarioOptions):
     await leaveClient(guest, options.origin, roomId);
     setPhase("host-lock-guest-left");
     await waitForExactPresence([host, firstMember, secondMember]);
+    await openMeetingPanel(host.page, "people");
     await activateButton(host.page, "#lock-room");
     setPhase("host-lock-active");
     await expect.poll(async () => {

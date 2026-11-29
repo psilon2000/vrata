@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openMeetingPanel } from "../meeting-tools-acceptance";
 import { inlineSceneBundleUrl } from "../scene-bundle-fixtures.js";
 
 type MultiSurfaceDebug = {
@@ -132,6 +133,7 @@ test("M1.8 screen share and whiteboard run on independent surfaces", async ({ br
     await waitForKernel(host, "host");
     await waitForKernel(member, "member");
 
+    await openMeetingPanel(host, "present");
     await host.click("#start-share");
     await expect.poll(async () => {
       const debug = await readDebug(host);
@@ -151,6 +153,7 @@ test("M1.8 screen share and whiteboard run on independent surfaces", async ({ br
 
     await selectSurface(host, WHITEBOARD_SURFACE_ID);
     await expect(host.locator("#start-whiteboard")).toBeEnabled();
+    await openMeetingPanel(host, "board");
     await host.click("#start-whiteboard");
 
     await expect.poll(async () => {
@@ -189,6 +192,7 @@ test("M1.8 screen share and whiteboard run on independent surfaces", async ({ br
       inputSource: "xr-controller"
     });
 
+    await openMeetingPanel(host, "present");
     await host.click("#stop-share");
     await expect.poll(async () => {
       const debug = await readDebug(member);
@@ -206,6 +210,7 @@ test("M1.8 screen share and whiteboard run on independent surfaces", async ({ br
       strokes: 1
     });
 
+    await openMeetingPanel(host, "board");
     await host.click("#clear-whiteboard");
     await expect.poll(async () => {
       const debug = await readDebug(member);
@@ -236,6 +241,7 @@ test("M1.8 whiteboards run independently on any default surface", async ({ page 
 
   await selectSurface(page, MAIN_SURFACE_ID);
   await expect(page.locator("#start-whiteboard")).toBeEnabled();
+  await openMeetingPanel(page, "board");
   await page.click("#start-whiteboard");
 
   await selectSurface(page, LAPTOP_SURFACE_ID);
@@ -307,6 +313,7 @@ test("M1.8 screen shares run independently on any default surface", async ({ pag
 
   await selectSurface(page, MAIN_SURFACE_ID);
   await expect(page.locator("#start-share")).toBeEnabled();
+  await openMeetingPanel(page, "present");
   await page.click("#start-share");
 
   await selectSurface(page, LAPTOP_SURFACE_ID);
@@ -358,6 +365,7 @@ test("M1.8 remote browsers run independently on any default surface", async ({ p
 
   await selectSurface(page, MAIN_SURFACE_ID);
   await expect(page.locator("#open-remote-browser")).toBeEnabled();
+  await openMeetingPanel(page, "present");
   await page.fill("#remote-browser-url", "/remote-browser-demo.html?surface=main");
   await page.click("#open-remote-browser");
 

@@ -250,6 +250,10 @@ test("room controls: two physical document screens and same-file rebind after st
         const png = await upload(presenter, path, presenterId, { name: "laptop-screen.png", mimeType: "image/png",
           buffer: await makePng(presenter, ["#d824d8", "#24d8d8"]) });
         await showSelectedDocument(presenter, laptop);
+        for (const client of [host, presenter]) {
+          await client.locator("#meeting-panel-close").click();
+          await expect(client.locator("#meeting-work-panel")).toBeHidden();
+        }
 
         const pdfMaterial = { type: "pdf-presentation", owner: hostId, surfaceId: main, documentId: pdf.documentId, page: 2 };
         const pngMaterial = { type: "image-viewer", owner: presenterId, surfaceId: laptop, documentId: png.documentId, page: null };
@@ -286,6 +290,7 @@ test("room controls: two physical document screens and same-file rebind after st
         expect(await linkedSurface(png.documentId)).toBe(laptop);
 
         async function stopLaptop(documentId: string) {
+          await chooseMeetingPanel(presenter, "present", false);
           await presenter.locator("#document-media-stop").click();
           for (const [index, client] of clients.entries()) {
             await expect.poll(() => readScreen(client, laptop)).toMatchObject({ visible: true, material: null });

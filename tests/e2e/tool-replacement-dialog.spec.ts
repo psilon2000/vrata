@@ -39,6 +39,7 @@ for (const staging of [false]) for (const mobile of [false, true]) test(`${stagi
     mark("replacement-request"); await page.locator("#media-surface-select").selectOption("debug-main"); await page.locator("#start-whiteboard").click({ noWaitAfter: true });
     mark("dialog-assertions");
     const dialog = page.getByRole("dialog", { name: "Replace surface content?" }); await expect(dialog).toBeVisible();
+    const status = page.locator("#meeting-transition-status");
     // One coherent read-only renderer sample replaces repeated protocol/layout
     // round trips; normal DPR, numeric bounds and native actions stay intact.
     await expect.poll(() => page!.evaluate(viewport => {
@@ -61,7 +62,19 @@ for (const staging of [false]) for (const mobile of [false, true]) test(`${stagi
     mark("cancel"); await page.keyboard.press("Escape");
     await expect.poll(() => page!.evaluate(() => ({ closed: !document.querySelector<HTMLDialogElement>("#meeting-replace-dialog")!.open,
       focusRestored: document.activeElement?.id === "start-whiteboard" }))).toEqual({ closed: true, focusRestored: true });
+    await expect(status).toHaveText("Content replacement cancelled.");
+    await expect(page.locator("#meeting-board")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#meeting-work-panel")).toBeHidden();
+    await expect(page.locator("#meeting-nav-board")).toBeFocused();
     mark("reconnect-request"); await expect(page.locator("#start-whiteboard")).toBeEnabled();
+    if (!mobile) {
+      await chooseMeetingPanel(page, "room", false);
+      await page.locator("#language-select").selectOption("ru");
+      await expect(status).toHaveText("Замена содержимого отменена.");
+    }
+    await chooseMeetingPanel(page, "board", mobile);
+    await page.locator("#start-whiteboard").focus();
     if (mobile) await page.locator("#start-whiteboard").click({ timeout: 15_000, noWaitAfter: true });
     else {
       // The first opening covers the pointer path; reopen from the restored
@@ -71,13 +84,18 @@ for (const staging of [false]) for (const mobile of [false, true]) test(`${stagi
         await page.keyboard.press("Enter");
       }, { timeout: 15_000 });
     }
-    await expect(dialog).toBeVisible();
+    await expect(mobile ? dialog : page.getByRole("dialog", { name: "Заменить содержимое экрана?" })).toBeVisible();
+    await expect(status).toHaveText(mobile ? "Review the existing content before replacing it." : "Проверьте текущее содержимое экрана перед заменой.");
     await expect(page.locator("#meeting-replace-cancel")).toBeFocused();
     expect(new URL(page.url()).pathname === `/rooms/${roomId}`).toBe(true);
     mark("force-reconnect"); await test.step("close the owned room-state socket", () => page!.evaluate(() => (window as any).__VRATA_TEST__.forceRoomStateReconnect()), { timeout: 10_000 });
     mark("reconnect-assertions");
     await expect.poll(() => page!.evaluate(() => ({ closed: !document.querySelector<HTMLDialogElement>("#meeting-replace-dialog")!.open,
-      cancellation: document.getElementById("meeting-transition-status")!.textContent!.includes("pending action was cancelled") }))).toEqual({ closed: true, cancellation: true });
+      cancellation: document.getElementById("meeting-transition-status")!.textContent }))).toEqual({
+      closed: true, cancellation: mobile ? "Room access or connection changed. The pending action was cancelled."
+        : "Доступ к комнате или соединение изменились. Действие отменено."
+    });
+    await expect(page.locator("#meeting-panel-heading")).toBeFocused();
     mark("complete");
   } catch (error) {
     console.warn("replacement_dialog_failed", JSON.stringify({ phase, phases, mobile, staging, elapsedMs: Date.now()-startedAt,

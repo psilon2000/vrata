@@ -45,6 +45,7 @@ export async function publicDemoPluginLifecycle(origin: string, roomId: string, 
     for (const actor of [host, member]) {
       expect(await actor.page.evaluate(() => (window as any).__VRATA_DEBUG__?.plugins?.running ?? 0)).toBe(0);
     }
+    await chooseMeetingPanel(host.page, "room", false);
     await expect(host.page.locator("#room-plugin-author")).toBeVisible();
     const pluginId = `external.demo-${randomUUID().replaceAll("-", "")}`;
     const body = (version: string) => `export function init(context: RoomPluginContext) { return context.sdk.status.set(String(context.config.greeting) + " ${version}"); }`;
@@ -149,6 +150,7 @@ export async function publicDemoAuthorityChanges(origin: string, roomId: string,
     await action(host, member, "#transfer-host", "host/transfer");
     await role(host, "member"); await role(member, "host");
     await chooseMeetingPanel(member.page, "people", false);
+    await chooseMeetingPanel(member.page, "room", false);
     await expect(member.page.locator("#room-plugin-author")).toBeVisible();
     await plugins.read(member);
     await plugins.denyAuthor(host, member);

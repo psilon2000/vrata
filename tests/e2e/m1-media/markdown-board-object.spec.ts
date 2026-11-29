@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openMeetingPanel } from "../meeting-tools-acceptance";
 
 type MarkdownBoardDebug = {
   roomStateConnected?: boolean;
@@ -110,6 +111,7 @@ test("M1.6 markdown sticky board syncs notes, movement, reload and safe renderin
     await waitForKernel(member, "member");
     await waitForKernel(guest, "guest");
 
+    await openMeetingPanel(host, "board");
     await expect(host.locator("#start-markdown-board")).toBeVisible();
     await expect(host.locator("#start-markdown-board")).toBeEnabled();
     await host.click("#start-markdown-board");

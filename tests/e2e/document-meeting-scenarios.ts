@@ -330,7 +330,7 @@ async function runDelayedResponseScenario(meeting: Meeting, diagnostic: { phase:
     release(); await settled;
     await page.evaluate(() => new Promise<void>(resolve => setTimeout(resolve, 0)));
     diagnostic.phase = "retired-response-effects";
-    await expect(page.locator("#documents-panel")).toBeHidden(); expect(downloads).toBe(0);
+    await expect(page.locator("#documents-panel")).toHaveAttribute("hidden", ""); expect(downloads).toBe(0);
     expect(await page.evaluate(() => (window as any).__documentTextObjectUrls)).toBe(objectUrlsBefore);
   } finally { release(); await page.unroute(`**${downloadUrl}`, handler); }
 }

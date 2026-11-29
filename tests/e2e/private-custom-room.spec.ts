@@ -208,7 +208,7 @@ test("private custom room: same owner can reopen, update and roll back a protect
         await enterBrowserRoom(page, (await grant.json()).entryUrl, "Private owner");
         await expect.poll(async () => (await readBrowserRoom(page))?.access?.role).toBe("host");
         await expect(page.locator("#open-remote-browser")).toBeDisabled();
-        await expect(page.locator("#remote-browser-control")).toBeHidden();
+        await expect(page.locator("#remote-browser-control")).toHaveAttribute("hidden", "");
         expect((await readBrowserRoom(page))?.mediaObjects?.surfaces?.some(surface => surface.activeObjectType === "remote-browser")).toBe(false);
         await update({ mediaModes: { ...disabled.mediaModes, remoteBrowser: true } });
         const controlled = "https://shared-browser.test/control";

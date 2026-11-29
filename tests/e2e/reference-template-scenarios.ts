@@ -1,4 +1,5 @@
 import { request as playwrightRequest } from "@playwright/test";
+import { openMeetingPanel } from "./meeting-tools-acceptance";
 import { expect, test, observeScenePage, type APIRequestContext, type Browser, type Page, type TestInfo } from "./scene-network-fixture";
 import { randomUUID } from "node:crypto";
 import { PDFDocument, rgb } from "pdf-lib";
@@ -118,17 +119,9 @@ async function verifySeat(page: Page, seatId: string, observer = page, whileSeat
 }
 
 async function captureReferenceView(page: Page, name: string) {
-  const hud = page.locator("details.hud");
-  const wasOpen = await hud.evaluate(element => (element as HTMLDetailsElement).open);
-  // This is capture composition, not a test of the HUD toggle. Avoid actionability
-  // waits and duplicate frames/readbacks before the actual visual evidence.
-  if (wasOpen) await hud.evaluate(element => { (element as HTMLDetailsElement).open = false; });
-  try {
-    const body = await observation(page).measure("visual-capture", () => page.screenshot());
-    await test.info().attach(name, { body, contentType: "image/png" });
-  } finally {
-    if (wasOpen) await hud.evaluate(element => { (element as HTMLDetailsElement).open = true; });
-  }
+  // These reference screenshots compare the 3D scene itself, independent of the panel.
+  const body = await observation(page).measure("visual-capture", () => page.screenshot({ style: "#meeting-shell { visibility: hidden; }" }));
+  await test.info().attach(name, { body, contentType: "image/png" });
 }
 
 async function createReferenceClient(browser: Browser, visual = false) {
@@ -194,6 +187,7 @@ test("reference UI shows three real previews and creates an owner-bound private 
   await expect(page.locator("#notes-scope-select")).toHaveValue("private");
   const info = await page.evaluate(() => (window as any).__VRATA_DEBUG__.template);
   expect(info).toMatchObject({ id: "personal-room-basic", version: "2.0.0", sceneReleaseId: "personal-workspace-v1@0.4.2", integrityRequired: true });
+  await openMeetingPanel(page, "notes");
   await page.locator("#notes-editor").fill("Private reference notes");
   await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.notes?.saveState), { timeout: 15000 }).toBe("saved");
   // Knowing the owner's public ID never opens a private workspace; floor 2 also refuses the legacy request shape.
@@ -238,6 +232,7 @@ async function preparePresentation(page: Page, request: APIRequestContext) {
   pdf.addPage([640,360]).drawRectangle({ x:0, y:0, width:640, height:360, color:rgb(.9,.08,.08) });
   pdf.addPage([640,360]).drawRectangle({ x:0, y:0, width:640, height:360, color:rgb(.08,.18,.9) });
   await expect(page.locator("#document-upload-button")).toBeEnabled({ timeout: 30000 });
+  await openMeetingPanel(page, "present");
   await page.setInputFiles("#document-upload-input", { name: "reference-slides.pdf", mimeType: "application/pdf", buffer: Buffer.from(await pdf.save()) });
   await page.locator("#document-upload-button").click();
   await expect(page.locator("#document-select")).toContainText("reference-slides.pdf", { timeout: 30000 });
@@ -315,6 +310,8 @@ test(`${staging ? "@staging-extended " : ""}reference meeting synchronizes only 
     const surfaces = await page.evaluate(() => (window as any).__VRATA_DEBUG__.mediaObjects.surfaces.map((s: any) => s.surfaceId).sort());
     expect(surfaces).toEqual(["debug-main", "whiteboard-wall"]);
     if (staging) {
+      await openMeetingPanel(page, "audio");
+      await openMeetingPanel(observer, "audio");
       await page.locator("#join-muted").uncheck();
       await observer.locator("#join-muted").uncheck();
       await page.locator("#join-audio").click();
@@ -339,7 +336,7 @@ if (staging) test("reference presentation receives moving screen-share frames th
   test.setTimeout(420000);
   const room = await create(request, "presentation-room-basic");
   const browser = await playwright.chromium.launch({ headless: true });
-  // Preserve the 640x400 onboarding/HUD layout while bounding the two software
+  // Preserve the 640x400 onboarding and room layout while bounding the two software
   // drawing buffers. Capture resolution and real media transport stay unchanged.
   const viewport = { width: 640, height: 400 };
   const deviceScaleFactor = 0.5;
@@ -378,6 +375,7 @@ if (staging) test("reference presentation receives moving screen-share frames th
       (window as any).__stopReferenceCapture = () => { window.clearInterval(timer); stream.getTracks().forEach(track => track.stop()); };
     });
     await expect(page.locator("#start-share")).toBeEnabled({ timeout: 30000 });
+    await openMeetingPanel(page, "present");
     await page.locator("#start-share").click();
     await expect.poll(() => page.evaluate(() => {
       const state = (window as any).__VRATA_DEBUG__?.screenShare;

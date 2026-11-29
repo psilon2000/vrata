@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openMeetingPanel } from "./meeting-tools-acceptance";
 import { randomUUID } from "node:crypto";
 import { bearer, createExternalAuthorProject, downloadPublicSdk, nativeMarker, pluginPath, privateHttp } from "./plugin-author-scenarios";
 import { enterOwnedPluginRoom, enterPluginRoom, expectPluginStatus, startRoomPluginFixture, useOwnedActor } from "./room-plugin-fixture";
@@ -30,8 +31,9 @@ test("isolated v2 Host installs, updates, rolls back, disables and deletes exter
       const member = await enterPluginRoom(browser, value, host.roomId, "member", "Owned plugin runtime Member", prepare);
       try {
         const panel = host.page.locator("#room-plugin-author"), message = host.page.locator("#room-plugin-author-message");
+        await openMeetingPanel(host.page, "room");
         await expect(panel).toBeVisible({ timeout: 15_000 }); await expect(panel).toContainText("No packages uploaded");
-        await expect(member.page.locator("#room-plugin-author")).toBeHidden();
+        await expect(member.page.locator("#room-plugin-author")).toHaveAttribute("hidden", "");
         expect(member.requests.workers).toBe(0); expect(member.requests.wasm).toBe(0);
 
         await uploadThroughUi(host.page, v1);

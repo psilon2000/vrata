@@ -360,6 +360,7 @@ const browserWebSocketAvailable = typeof globalThis.WebSocket === "function";
 const browserTouchInputAvailable = navigator.maxTouchPoints > 0 || "ontouchstart" in window;
 
 const roomNameEl = mustElement<HTMLDivElement>("#room-name");
+const roomTitleEl = mustElement<HTMLHeadingElement>("#meeting-room-title");
 const statusLineEl = mustElement<HTMLDivElement>("#status-line");
 const brandingLineEl = mustElement<HTMLDivElement>("#branding-line");
 const roomStateLineEl = mustElement<HTMLDivElement>("#room-state-line");
@@ -4780,7 +4781,12 @@ const screenShareActions = createScreenShareActions({
   syncControls: () => { startShareButton.disabled = !canUseScreenShareControl(); stopShareButton.disabled = !canStopLocalScreenShare(); },
   report: note => { void reportDiagnostics(note); }
 });
-const meetingToolUi = createMeetingToolUi({ document, confirm: () => meetingTools?.confirm() ?? Promise.resolve(), cancel: () => meetingTools?.cancel() });
+const meetingToolUi = createMeetingToolUi({
+  document,
+  confirm: () => meetingTools?.confirm() ?? Promise.resolve(),
+  cancel: () => meetingTools?.cancel(),
+  restoreFocus: initiator => meetingNavigation?.restoreFocus(initiator)
+});
 
 function initializeMeetingTools(boot: { templateSurfaces?: RoomTemplateSurface[]; templateSettings?: { presentation?: { surfaceId?: string } } }): void {
   meetingToolsCurrent = () => ({ leaseKey: JSON.stringify([roomId, participantId, roomStateConnectionGeneration,
@@ -5420,6 +5426,7 @@ async function loadAvailableSpaces(currentRoomId: string): Promise<void> {
     const spaces = await fetchRuntimeSpaces(apiBaseUrl, currentRoomId, search, roomStateAccessToken ?? undefined);
     availableSpaces = spaces;
     const currentSpace = resolveCurrentSpace(spaces, currentRoomId);
+    if (currentSpace?.name.trim()) roomTitleEl.textContent = currentSpace.name;
     if (!currentSpace && spaces.length > 0) {
       renderSpaceSelector("ready", spaces, spaces[0].roomId);
       spaceSelectStatusEl.textContent = "Current space not listed";
@@ -7842,6 +7849,9 @@ window.addEventListener("focusin", event => {
   if (isRuntimeUiKeyboardTarget(event.target)) clearRuntimeKeyboardState(keyState);
 });
 window.addEventListener("blur", () => clearRuntimeKeyboardState(keyState));
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) clearRuntimeKeyboardState(keyState);
+});
 
 renderer.domElement.addEventListener("pointerdown", (event) => {
   whiteboardPointerActive = whiteboardDrawToolActive && canUseWhiteboardDrawTool()
@@ -8394,6 +8404,9 @@ async function main(): Promise<void> {
     wallMaterial,
     setRoomStateStatus
   });
+  // The catalogue below supplies the room's display name, when available.
+  roomTitleEl.removeAttribute("data-i18n");
+  roomTitleEl.textContent = boot.templateLabel ?? boot.roomId;
   latestMode = presenceXrMockEnabled ? "vr" : boot.joinMode;
   refreshClientCompatibility();
   await syncPresence(boot.joinMode, false);
@@ -8661,7 +8674,7 @@ async function main(): Promise<void> {
   });
   updateVrButtonState();
   if (runtimeFlags.enterVr) {
-    document.getElementById("primary-controls")?.appendChild(vrButton);
+    document.getElementById("meeting-scene-actions")?.appendChild(vrButton);
   }
   if (runtimeFlags.enterVr && !getEnterVrVisibility(xrSupport, runtimeFlags.enterVr)) {
     const issue = getRuntimeIssue("xr_unavailable");
@@ -8716,6 +8729,14 @@ const sessionUpgradeUi = mountSessionUpgradeUi({
 
 meetingNavigation = createMeetingNavigationRuntime({
   document, selectSurface: selectMediaSurface, authority: peopleAuthority,
+  handOffSceneInput(destination) {
+    clearRuntimeKeyboardState(keyState);
+    if (destination === "scene") {
+      // A direct pointerdown on a remote browser can set this before the canvas gains DOM focus.
+      debugState.surfaceInput.focusedSurfaceId = null;
+    }
+    if (document.pointerLockElement) document.exitPointerLock();
+  },
   context: () => ({
     admitted: Boolean(roomStateAccessToken), blocked: sessionControlBlocked || Boolean(runtimeSessionGate.reason),
     connected: roomStateConnected, permissions: debugState.access.permissions,

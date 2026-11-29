@@ -68,6 +68,7 @@ async function verifyNormalProduct({ page, request }: { page: Page; request: API
       await expect.poll(async () => (await readDebug(page)).sceneDebug.camera.world.y, { timeout: 15_000 }).toBeCloseTo(1.2, 2);
       await expect.poll(async () => (await readDebug(page)).avatarTransportPreview?.poseFrame.head.y, { timeout: 15_000 }).toBeCloseTo(1.2, 2);
       const before = (await readDebug(page)).localPose.root;
+      await page.locator("#scene canvas").focus();
       await page.keyboard.down("w"); await page.waitForTimeout(200); await page.keyboard.up("w");
       expect((await readDebug(page)).localPose.root).toEqual(before);
       expect(await page.evaluate(() => (window as Window & { __VRATA_TEST__: RuntimeTestApi }).__VRATA_TEST__.teleportToFloor(0, 4))).toBe(true);

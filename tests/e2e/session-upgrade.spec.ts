@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type Page, type WebSocketRoute } from "@playwright/test";
+import { openMeetingPanel } from "./meeting-tools-acceptance";
 import { createLegacyStagingRoom, releaseLegacyStagingRoom } from "./staging-legacy-room";
 import { identityProtocolAt } from "./staging-identity";
 
@@ -110,6 +111,7 @@ for (const staging of [false]) {
         }, { times: 1 });
         await started;
         const draft = `Local-only migration draft ${Date.now()} <script>not HTML</script>`;
+        await openMeetingPanel(page, "notes");
         await page.locator("#notes-editor").fill(draft);
         await expect(page.locator("#session-upgrade-dialog")).toBeVisible();
         await expect(page.locator(`#session-upgrade-draft-${scope}`)).toHaveValue(draft);
@@ -125,6 +127,7 @@ for (const staging of [false]) {
         await Promise.all([page.waitForEvent("load"), page.locator("#session-upgrade-reload").click()]);
         // Re-open the invitation, since test URLs deliberately redact its query.
         await enter(page, room.inviteLink);
+        await openMeetingPanel(page, "notes");
         await expect(page.locator("#notes-editor")).toBeEnabled({ timeout: 30_000 });
         await expect(page.locator("#notes-editor")).toHaveValue(before);
         await expect(page.locator("#session-upgrade-dialog")).not.toBeVisible();

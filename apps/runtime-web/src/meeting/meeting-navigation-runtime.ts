@@ -1,7 +1,9 @@
 import { IMAGE_VIEWER_OBJECT_TYPE, PDF_PRESENTATION_OBJECT_TYPE, SCREEN_SHARE_OBJECT_TYPE, VIDEO_PLAYER_OBJECT_TYPE, WHITEBOARD_OBJECT_TYPE, type RoomTemplateSurface } from "@vrata/shared-types";
 import { MEETING_ACTIONS, meetingActionReason, type MeetingAction, type MeetingAvailabilityContext } from "./meeting-availability.js";
-import { buildMeetingPeople, meetingRoleLabel, type MeetingPersonInput, type MeetingPeopleAuthority } from "./meeting-people.js";
+import { currentLocale, onLocaleChange, t, type MessageKey } from "../i18n/i18n.js";
+import { buildMeetingPeople, meetingPersonRole, meetingRoleLabel, type MeetingPerson, type MeetingPersonInput, type MeetingPeopleAuthority } from "./meeting-people.js";
 import { resolveMeetingSurfaceTarget } from "./meeting-surface-target.js";
+import { createMeetingWorkspace, isMeetingActionHidden, requireMeetingElement, type HandOffSceneInput } from "./meeting-workspace.js";
 
 const sections = ["audio", "present", "board", "notes", "people"] as const;
 type Section = typeof sections[number];
@@ -10,13 +12,11 @@ const actionSection = (action: MeetingAction): Section => action === "notes-edit
     : ["start-whiteboard", "draw-whiteboard", "clear-whiteboard", "stop-whiteboard", "start-markdown-board"].includes(action) ? "board"
       : ["grant-presenter", "revoke-presenter", "remove-participant", "transfer-host"].includes(action) ? "people" : "present";
 
-function requireElement<T extends HTMLElement>(document: Document, id: string): T {
-  const element = document.getElementById(id);
-  if (!element) throw new Error(`missing_meeting_ui_element:${id}`);
-  return element as T;
-}
 const text = (element: HTMLElement, value: string) => { if (element.textContent !== value) element.textContent = value; };
-const label = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 80) || "Room surface";
+const label = (value = "") => value.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 80) || t("nav.surfaceFallback");
+const audioLabels: Record<MeetingPerson["audio"], MessageKey> = {
+  "Mic on": "nav.audioOn", Muted: "nav.audioMuted", "Audio connected": "nav.audioConnected", "Not in audio": "nav.audioOff"
+};
 
 /** Owns navigation and explanations only. Existing action producers retain their
  * disabled/hidden/title attributes and all authoritative network/media behavior. */
@@ -24,18 +24,22 @@ export function createMeetingNavigationRuntime(input: {
   document: Document;
   context: () => MeetingAvailabilityContext;
   selectSurface: (surfaceId: string) => boolean;
+  handOffSceneInput: HandOffSceneInput;
   authority?: () => MeetingPeopleAuthority;
 }) {
   const document = input.document;
   const view = document.defaultView;
-  const canvas = document.querySelector<HTMLCanvasElement>("#scene canvas");
-  if (canvas && !canvas.hasAttribute("tabindex")) canvas.tabIndex = 0;
-  if (canvas && !canvas.hasAttribute("aria-label")) canvas.setAttribute("aria-label", "Room scene. Focus here to use WASD or arrow movement controls.");
-  const panels = new Map(sections.map(section => [section, requireElement<HTMLDetailsElement>(document, `meeting-${section}`)]));
+  const workspace = createMeetingWorkspace(document, input.handOffSceneInput);
+  const requireElement = requireMeetingElement;
   const statuses = new Map(sections.map(section => [section, requireElement(document, `meeting-${section}-status`)]));
   const descriptions = requireElement(document, "meeting-action-descriptions");
   const producers = new Map(MEETING_ACTIONS.map(id => [id, requireElement<HTMLElement & { disabled?: boolean }>(document, id)]));
   const reasonElements = new Map<MeetingAction, HTMLElement>();
+  const selfRole = requireElement(document, "meeting-self-role");
+  const list = requireElement<HTMLUListElement>(document, "meeting-people-list");
+  const count = requireElement(document, "meeting-people-count");
+  const panelHeading = requireElement(document, "meeting-panel-heading");
+  const announcement = requireElement(document, "meeting-announcement");
   const listeners: Array<() => void> = [];
   let disposed = false, scheduled = false;
   let templateSurfaces: readonly RoomTemplateSurface[] = [];
@@ -67,7 +71,7 @@ export function createMeetingNavigationRuntime(input: {
     if (disposed) return;
     const context = input.context(), reasons = new Map<Section, Set<string>>(sections.map(section => [section, new Set<string>()]));
     for (const [id, element] of producers) {
-      const reason = meetingActionReason(id, { disabled: element.disabled === true, hidden: element.hidden || Boolean(element.closest("[hidden]")) }, context);
+      const reason = meetingActionReason(id, { disabled: element.matches(":disabled"), hidden: isMeetingActionHidden(element, workspace.navigation) }, context);
       text(reasonElements.get(id)!, reason ?? "");
       if (reason) reasons.get(actionSection(id))!.add(reason);
     }
@@ -75,30 +79,35 @@ export function createMeetingNavigationRuntime(input: {
     for (const section of ["present", "board"] as const) {
       const resolved = target(section, context), control = targets[section];
       const current = context.surfaces?.[context.selectedSurfaceId];
-      text(control.status, context.blocked ? "This session is unavailable. Update or rejoin the room."
-        : !context.admitted ? "Join the room to choose a surface."
-          : !context.connected ? "Room connection unavailable. Reconnect to choose a surface."
-            : resolved ? `Selected surface: ${label(current?.label ?? "Room surface")}.` : "No compatible room surface is available for this tool.");
+      text(control.status, t(context.blocked ? "nav.surfaceBlocked"
+        : !context.admitted ? "nav.surfaceWaiting"
+          : !context.connected ? "nav.surfaceOffline"
+            : resolved ? "nav.surfaceSelected" : "nav.surfaceUnavailable", { surface: label(current?.label) }));
       control.button.hidden = !resolved || resolved.surfaceId === context.selectedSurfaceId;
       control.button.disabled = context.blocked || !context.admitted || !context.connected;
-      if (resolved) text(control.button, `Use ${label(resolved.label)} for ${section === "board" ? "board" : "presenting"}`);
+      if (resolved) text(control.button, t(section === "board" ? "nav.surfaceUseBoard" : "nav.surfaceUsePresent", { surface: label(resolved.label) }));
     }
-    const normalized = buildMeetingPeople(context.blocked ? [] : people, context.localParticipantId, 64, input.authority?.());
-    const signature = JSON.stringify({ ...normalized, blocked: context.blocked });
+    const authority = input.authority?.();
+    const role = authority && meetingPersonRole({ participantId: context.localParticipantId }, context.localParticipantId, authority);
+    selfRole.hidden = !context.admitted || context.blocked || !role;
+    if (role) text(selfRole, meetingRoleLabel(role));
+    const normalized = buildMeetingPeople(context.blocked ? [] : people, context.localParticipantId, 64, authority);
+    const signature = JSON.stringify({ ...normalized, blocked: context.blocked, locale: currentLocale() });
     if (signature !== lastPeople) {
       lastPeople = signature;
-      const list = requireElement<HTMLUListElement>(document, "meeting-people-list");
       const items = normalized.people.map(person => {
         const item = document.createElement("li"), name = document.createElement("bdi");
         if (person.role !== undefined) {
           const role = document.createElement("span"); role.className = "meeting-person-role"; role.textContent = `${meetingRoleLabel(person.role, person.owner)} — `;
           item.append(role);
         }
-        name.textContent = person.name; item.append(name, document.createTextNode(`${person.self ? " (you)" : ""} — ${person.audio}`)); return item;
+        name.textContent = person.name;
+        item.append(name, document.createTextNode(`${person.self ? t("nav.self") : ""} — ${t(audioLabels[person.audio])}`));
+        return item;
       });
-      if (!items.length) { const item = document.createElement("li"); item.textContent = context.blocked ? "Room access is unavailable." : "Participants appear after joining the room."; items.push(item); }
+      if (!items.length) { const item = document.createElement("li"); item.textContent = t(context.blocked ? "nav.peopleBlocked" : "nav.peopleWaiting"); items.push(item); }
       list.replaceChildren(...items);
-      text(requireElement(document, "meeting-people-count"), normalized.truncated ? `Showing ${normalized.people.length} participants.` : `${normalized.people.length} participant${normalized.people.length === 1 ? "" : "s"}.`);
+      text(count, t(normalized.truncated ? "nav.peopleLimited" : "nav.peopleCount", { count: normalized.people.length }));
     }
   }
 
@@ -107,34 +116,14 @@ export function createMeetingNavigationRuntime(input: {
     scheduled = true; queueMicrotask(sync);
   }
 
-  for (const section of sections) {
-    const button = requireElement<HTMLButtonElement>(document, `meeting-nav-${section}`);
-    const activate = () => {
-      const panel = panels.get(section)!; panel.open = true;
-      for (const other of sections) {
-        const link = requireElement(document, `meeting-nav-${other}`);
-        if (other === section) link.setAttribute("aria-current", "location"); else link.removeAttribute("aria-current");
-      }
-      const summary = panel.querySelector("summary");
-      summary?.scrollIntoView({ block: "start" }); summary?.focus({ preventScroll: true });
-      requestSync();
-    };
-    button.addEventListener("click", activate); listeners.push(() => button.removeEventListener("click", activate));
-    const summary = panels.get(section)!.querySelector("summary")!;
-    const backToTools = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault(); button.focus();
-    };
-    summary.addEventListener("keydown", backToTools); listeners.push(() => summary.removeEventListener("keydown", backToTools));
-  }
   for (const section of ["present", "board"] as const) {
     const activate = () => {
       const context = input.context();
       if (context.blocked || !context.admitted || !context.connected) return;
       const resolved = target(section, context);
       if (resolved && input.selectSurface(resolved.surfaceId)) {
-        if (document.activeElement === targets[section].button) panels.get(section)!.querySelector("summary")?.focus({ preventScroll: true });
-        text(requireElement(document, "meeting-announcement"), `Selected ${label(resolved.label)} for ${section === "board" ? "board" : "presenting"}.`);
+        if (document.activeElement === targets[section].button) workspace.restoreFocus(panelHeading);
+        text(announcement, t(section === "board" ? "nav.surfaceBoardSelected" : "nav.surfacePresentSelected", { surface: label(resolved.label) }));
       }
       requestSync();
     };
@@ -147,16 +136,21 @@ export function createMeetingNavigationRuntime(input: {
   // Only existing producers are observed. Our own hidden/aria/text updates cannot
   // recursively trigger the observer or create a frame-driven rendering loop.
   const observer = new MutationObserver(requestSync);
-  for (const element of [...producers.values(), ...["notes-panel", "documents-panel", "host-controls"].map(id => requireElement(document, id))]) {
-    observer.observe(element, { attributes: true, attributeFilter: ["hidden", "disabled"] });
+  const monitored = new Set<HTMLElement>();
+  for (const element of producers.values()) {
+    for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
+      if (!workspace.navigation.has(ancestor)) monitored.add(ancestor);
+    }
   }
+  for (const element of monitored) observer.observe(element, { attributes: true, attributeFilter: ["hidden", "disabled"] });
+  listeners.push(onLocaleChange(requestSync));
   const onPageHide = (event: PageTransitionEvent) => { if (!event.persisted) dispose(); };
   const onPageShow = () => requestSync();
   view?.addEventListener("pagehide", onPageHide); view?.addEventListener("pageshow", onPageShow);
 
   function dispose() {
     if (disposed) return;
-    disposed = true; observer.disconnect(); for (const remove of listeners) remove();
+    disposed = true; observer.disconnect(); workspace.dispose(); for (const remove of listeners) remove();
     view?.removeEventListener("pagehide", onPageHide); view?.removeEventListener("pageshow", onPageShow);
     for (const [id, element] of producers) {
       const ids = (element.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(value => value && value !== reasonElements.get(id)!.id);
@@ -167,6 +161,7 @@ export function createMeetingNavigationRuntime(input: {
   requestSync();
   return {
     requestSync,
+    restoreFocus: workspace.restoreFocus,
     configureTemplate(surfaces: readonly RoomTemplateSurface[], preferred?: string) {
       templateSurfaces = surfaces.map(surface => ({ ...surface, allowedObjectTypes: [...surface.allowedObjectTypes] }));
       preferredPresentationSurfaceId = preferred; requestSync();

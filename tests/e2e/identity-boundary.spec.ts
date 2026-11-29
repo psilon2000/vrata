@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
+import { openMeetingPanel } from "./meeting-tools-acceptance";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -101,6 +102,7 @@ test("real protocol activation stops a legacy client while a fresh tab joins wit
       await route.continue().catch(() => undefined);
     });
     const draft = "Draft retained across the real server protocol boundary";
+    await openMeetingPanel(page, "notes");
     await page.locator("#notes-editor").fill(draft);
     await started;
     await storage.identityProtocol.raise(2);
@@ -178,7 +180,8 @@ test("real protocol activation stops a legacy client while a fresh tab joins wit
     expect(recovery.status()).toBe(201);
     const proof = (await recovery.json() as { recoveryCredential: string }).recoveryCredential;
     await expect(page.locator("#room-recovery-panel")).toBeVisible();
-    await page.locator("#room-recovery-panel summary").click();
+    const recoveryPanel = page.locator("#room-recovery-panel");
+    if (await recoveryPanel.getAttribute("open") === null) await recoveryPanel.locator("summary").click();
     await page.locator("#room-recovery-credential").fill(proof);
     // Recovery reloads the page, which discards response bodies; keep the sessions the real server issues from here on.
     const recoveredSessions: string[] = [];
@@ -235,7 +238,7 @@ test("legacy private owner recovers through an administrator-issued single-use c
     });
     expect(issued.status()).toBe(201);
     const proof = (await issued.json() as { recoveryCredential: string }).recoveryCredential;
-    await page.locator("#room-recovery-panel summary").click();
+    await expect(page.locator("#room-recovery-panel")).toHaveJSProperty("open", true);
     await page.locator("#room-recovery-credential").fill(proof);
     const recovered = page.waitForResponse(response => new URL(response.url()).pathname === "/api/tokens/state" && response.status() === 200);
     await page.locator("#room-recovery-submit").click();
@@ -274,6 +277,7 @@ test("v2 personal owner persists across reload and a copied public ID cannot reo
     await new PostgresStorage(pool).identityProtocol.raise(2);
     await page.goto(`${fixture.origin}/rooms/demo-room?onboard=0`, { waitUntil: "domcontentloaded" });
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.roomStateConnected)).toBe(true);
+    await openMeetingPanel(page, "room");
     await page.locator("#open-personal-room").click({ timeout: 5000 }).catch(error => {
       throw new Error(`personal_room_button_blocked:${deniedPaths.join(",")}`, { cause: error });
     });
@@ -290,6 +294,7 @@ test("v2 personal owner persists across reload and a copied public ID cannot reo
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.participantId)).toBe(ownerId);
     await page.goto(`${fixture.origin}/rooms/demo-room?onboard=0`, { waitUntil: "domcontentloaded" });
     await expect(page.locator("#open-personal-room")).toBeEnabled();
+    await openMeetingPanel(page, "room");
     await page.locator("#open-personal-room").click();
     await expect.poll(() => new URL(page.url()).pathname).toBe(new URL(personalUrl).pathname);
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.participantId)).toBe(ownerId);
@@ -405,6 +410,7 @@ for (const holdSceneAsset of [false, true]) test(holdSceneAsset
     await page.bringToFront();
     await expect.poll(() => page.locator("#host-participant-select option").evaluateAll((options, target) =>
       options.some(option => (option as HTMLOptionElement).value === target), recipientId), { timeout: 20_000 }).toBe(true);
+    await openMeetingPanel(page, "people");
     await page.locator("#host-participant-select").selectOption(recipientId);
     await expect(page.locator("#transfer-owner")).toBeEnabled({ timeout: 20_000 });
     const transferred = page.waitForResponse(response => new URL(response.url()).pathname === `/api/rooms/${owner.room.roomId}/owner/transfer`);
@@ -419,6 +425,7 @@ for (const holdSceneAsset of [false, true]) test(holdSceneAsset
     await recipientPage.bringToFront();
     await expect.poll(() => recipientPage.evaluate(() => (window as any).__VRATA_DEBUG__?.personalRoom?.isOwner),
       { timeout: 20_000 }).toBe(true);
+    await openMeetingPanel(recipientPage, "people");
     await expect(recipientPage.locator("#host-controls")).toBeVisible();
     expect(await recipientPage.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role)).toBe("member");
     releaseSceneAsset?.();

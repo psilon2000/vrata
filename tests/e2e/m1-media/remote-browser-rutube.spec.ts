@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "../scene-network-fixture";
+import { openMeetingPanel } from "../meeting-tools-acceptance";
 
 type RemoteBrowserDebug = {
   roomStateConnected?: boolean;
@@ -130,6 +131,7 @@ async function waitForBlueOfficeKernel(page: Page, timeoutMs = 60000): Promise<v
 async function openRemoteBrowserUrl(page: Page, url: string): Promise<void> {
   await expect(page.locator("#open-remote-browser")).toBeEnabled();
   await expect(page.locator("#remote-browser-experimental-badge")).toHaveText("Experimental");
+  await openMeetingPanel(page, "present");
   await page.locator("#remote-browser-url").fill(url);
   await page.locator("#open-remote-browser").click();
 }

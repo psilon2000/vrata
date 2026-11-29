@@ -1,4 +1,5 @@
 import { hasRoomPermission, type MediaObjectInstance, type MediaSurface, type RoomPermission } from "@vrata/shared-types";
+import { t } from "../i18n/i18n.js";
 
 export interface MeetingAvailabilityContext {
   admitted: boolean;
@@ -55,40 +56,39 @@ type Definition = {
 /** The existing action producer owns hidden/disabled. This is an explanation, never a permission grant. */
 export function meetingActionReason(action: MeetingAction, producer: { disabled: boolean; hidden: boolean }, context: MeetingAvailabilityContext): string | null {
   if (!producer.disabled && !producer.hidden) return null;
-  if (context.blocked) return "This session is unavailable. Update or rejoin the room.";
-  if (!context.admitted) return "Join the room to use this tool.";
+  if (context.blocked) return t("nav.surfaceBlocked");
+  if (!context.admitted) return t("meeting.reason.join");
   const definition: Definition = actions[action];
-  if (definition.feature && !context.features[definition.feature]) return "This tool is disabled for this room.";
-  if (definition.manager && !context.canManagePeople) return "Only the Host or personal-room Owner can manage participants.";
+  if (definition.feature && !context.features[definition.feature]) return t("meeting.reason.disabled");
+  if (definition.manager && !context.canManagePeople) return t("meeting.reason.manager");
   if (definition.permission && !hasRoomPermission(context.permissions, definition.permission)) {
-    if (action === "notes-editor") return "View only: your role cannot edit notes.";
-    if (action === "draw-whiteboard") return "View only: Members and Presenters can draw on an open board.";
-    if (action === "document-download-button") return "Your role can view the room presentation but cannot download library files.";
-    if (action === "document-delete-button") return "Only the Host can delete room files.";
-    return "A Host or Presenter is required. Ask the Host for presenting rights.";
+    if (action === "notes-editor") return t("meeting.reason.notesView");
+    if (action === "draw-whiteboard") return t("meeting.reason.boardView");
+    if (action === "document-download-button") return t("meeting.reason.download");
+    if (action === "document-delete-button") return t("meeting.reason.delete");
+    return t("meeting.reason.present");
   }
   if (definition.capability && !context.capabilities[definition.capability]) {
-    return definition.capability === "screenCapture" ? "Screen sharing is unsupported on this device. You can still view presentations."
-      : definition.capability === "speakerSelection" ? "Speaker selection is unsupported here; the system default is used."
-        : "Microphone input is unavailable in this browser or device.";
+    return t(definition.capability === "screenCapture" ? "meeting.reason.screenCapture"
+      : definition.capability === "speakerSelection" ? "meeting.reason.speakerSelection" : "meeting.reason.microphone");
   }
-  if (definition.realtime && !context.connected) return "Room connection unavailable. Reconnect to use this tool.";
-  if (definition.joined && !context.audioJoined) return "Join Audio before using Mute or Unmute.";
-  if (definition.document && !context.documentSelected) return "Upload or select a room document first.";
-  if (definition.document === "display" && !context.documentDisplayable) return "Select a PDF, image or video to present.";
+  if (definition.realtime && !context.connected) return t("meeting.reason.offline");
+  if (definition.joined && !context.audioJoined) return t("meeting.reason.joinAudio");
+  if (definition.document && !context.documentSelected) return t("meeting.reason.document");
+  if (definition.document === "display" && !context.documentDisplayable) return t("meeting.reason.displayable");
   if ((action === "start-share" || action === "start-whiteboard") && context.toolReasons?.[action]) return context.toolReasons[action]!;
   if (definition.empty || definition.active) {
     const surface = context.surfaces?.[context.selectedSurfaceId];
-    if (!surface || !context.physicalSurfaceIds.has(context.selectedSurfaceId)) return "Room surfaces are still loading or unavailable.";
-    if (surface.visible === false) return "The selected surface is unavailable.";
-    if (definition.empty && !surface.allowedObjectTypes.includes(definition.empty)) return "Choose a compatible surface for this tool.";
-    if (definition.empty && surface.lockedByParticipantId && surface.lockedByParticipantId !== context.localParticipantId) return "The selected surface is locked by another participant.";
-    if (definition.empty && surface.activeObjectId) return "This surface is in use. Stop its current content or choose another surface.";
+    if (!surface || !context.physicalSurfaceIds.has(context.selectedSurfaceId)) return t("meeting.reason.loadingSurfaces");
+    if (surface.visible === false) return t("meeting.reason.hiddenSurface");
+    if (definition.empty && !surface.allowedObjectTypes.includes(definition.empty)) return t("meeting.reason.incompatibleSurface");
+    if (definition.empty && surface.lockedByParticipantId && surface.lockedByParticipantId !== context.localParticipantId) return t("meeting.reason.lockedSurface");
+    if (definition.empty && surface.activeObjectId) return t("meeting.reason.occupiedSurface");
     const object = surface.activeObjectId ? context.objects[surface.activeObjectId] : null;
-    if (definition.active && object?.type !== definition.active) return definition.active === "whiteboard" ? "No whiteboard is open on the selected surface." : "No screen share is active on the selected surface.";
-    if (definition.own && object?.ownerParticipantId !== context.localParticipantId) return "No local screen share is active on this surface.";
+    if (definition.active && object?.type !== definition.active) return t(definition.active === "whiteboard" ? "meeting.reason.noBoard" : "meeting.reason.noShare");
+    if (definition.own && object?.ownerParticipantId !== context.localParticipantId) return t("meeting.reason.noOwnShare");
   }
-  if (definition.participant && !context.participantSelected) return "Select a participant first.";
-  if ((definition.feature === "audio" || definition.joined) && context.audioBusy) return "Audio is connecting or changing. Please wait.";
-  return "This action is not ready yet. Wait for the current operation or room update.";
+  if (definition.participant && !context.participantSelected) return t("meeting.reason.participant");
+  if ((definition.feature === "audio" || definition.joined) && context.audioBusy) return t("meeting.reason.audioBusy");
+  return t("meeting.reason.busy");
 }

@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { startLocalLiveKitFixture } from "./local-livekit-fixture.js";
 import { startReferenceTemplateFixture } from "./reference-template-fixture.js";
 import { presenterMeetingScenario } from "./presenter-meeting-scenarios.js";
-import { chooseMeetingPanel } from "./meeting-tools-acceptance.js";
+import { chooseMeetingPanel, openMeetingPanel } from "./meeting-tools-acceptance.js";
 import { observeFunctionalClient, writeFunctionalDiagnostics, mediaParticipantFacts, readGuestSubscriptionSample,
   withFailureMediaLifecycle, failureMediaLifecycleFacts, type FunctionalObservation } from "./functional-diagnostics.js";
 
@@ -206,6 +206,7 @@ test("v2 Presenter revoke retires the screen independently of UI polling, denies
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.roomStateConnected), { timeout: 20_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.audioState), { timeout: 30_000 }).toBe("connected-passive");
     await page.locator("#join-audio").click(); await expect(page.locator("#toggle-mute")).toBeEnabled({ timeout: 20_000 });
+    await openMeetingPanel(page, "present");
     await expect(page.locator("#start-share")).toBeEnabled({ timeout: 20_000 }); await page.locator("#start-share").click();
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.screenShare?.localPublishing), { timeout: 30_000 }).toBe(true);
     await expect.poll(() => receiver.evaluate(() => (window as any).__sourceObserver.frames), { timeout: 20_000 }).toBeGreaterThan(2);
@@ -642,7 +643,10 @@ for (const mode of ["host", "promotion-live", "promotion-muted", "promotion-deni
       await h.enableAudio(listening.state.token);
       await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.mediaObjects?.surfaces?.find((surface: any) => surface.surfaceId === "debug-main")?.mediaAudioEnabled), { timeout: 10_000 }).toBe(true);
       await expect(page.locator("#join-audio")).toBeEnabled({ timeout: 20_000 });
-      if (mode === "promotion-muted") await page.locator("#join-muted").check();
+      if (mode === "promotion-muted") {
+        await openMeetingPanel(page, "audio");
+        await page.locator("#join-muted").check();
+      }
       await page.locator("#join-audio").click();
       expect(await page.evaluate(() => (window as any).__sourceJoinClicks)).toBe(1);
       await expect(page.locator("#toggle-mute")).toBeEnabled({ timeout: 20_000 });
@@ -661,6 +665,7 @@ for (const mode of ["host", "promotion-live", "promotion-muted", "promotion-deni
         });
       }
       if (mode === "promotion-revoked" || mode === "promotion-pinned-selection") await page.evaluate(() => { (window as any).__sourceCapture.hold = true; });
+      await openMeetingPanel(page, "present");
       await page.locator("#start-share").click();
       if (mode === "promotion-revoked" || mode === "promotion-pinned-selection") {
         await expect.poll(() => page.evaluate(() => (window as any).__sourceCapture.starts), { timeout: 10_000 }).toBe(1);

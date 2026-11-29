@@ -3,10 +3,10 @@ import { startReferenceTemplateFixture } from "./reference-template-fixture";
 import { chooseMeetingPanel as choosePanel } from "./meeting-tools-acceptance";
 import { admitInvitation } from "./staging-identity";
 
-test.use({ trace: "off", screenshot: "off", video: "off" });
+test.use({ trace: "off", screenshot: "off", video: "off", actionTimeout: 30_000 });
 type Fixture = Awaited<ReturnType<typeof startReferenceTemplateFixture>>;
 let fixture: Fixture;
-const sections = ["audio", "present", "board", "notes", "people"] as const;
+const sections = ["audio", "present", "board", "notes", "room", "people"] as const;
 test.beforeAll(async () => {
   test.setTimeout(120_000);
   expect(!!process.env.VRATA_TEST_POSTGRES_URL).toBe(true);
@@ -74,8 +74,14 @@ for (const mobile of [false, true]) {
       expect(invitation.status()).toBe(201);
       const issued = await enter(page, (await invitation.json()).inviteLink, `Tools ${role}`);
       expect(issued.access.role).toBe(role);
-      await expect(page.getByRole("navigation", { name: "Meeting tools" })).toBeVisible();
+      await expect(page.getByRole("navigation", { name: "Meeting tools" })).toBeVisible({ visible: !mobile });
+      await expect(page.locator("#meeting-work-panel")).toBeHidden();
+      await expect(page.locator("#join-audio")).toBeVisible();
+      await expect(page.locator("#toggle-mute")).toBeVisible();
+      await expect(page.locator("#leave-space")).toBeVisible();
       await expect(page.locator("#media-surface-select")).toHaveValue("debug-main");
+      const sockets: string[] = [];
+      page.on("websocket", socket => { sockets.push(new URL(socket.url()).pathname); });
       for (const section of sections) {
         await choosePanel(page, section, mobile);
         await expect(page.locator("#media-surface-select")).toHaveValue("debug-main");
@@ -83,21 +89,27 @@ for (const mobile of [false, true]) {
       if (!mobile) {
         await page.keyboard.press("Escape"); await expect(page.locator("#meeting-nav-people")).toBeFocused();
         await page.keyboard.press("Shift+Tab"); await expect(page.locator("#meeting-nav-notes")).toBeFocused();
-        await page.keyboard.press("Enter"); await expect(page.locator("#meeting-notes > summary")).toBeFocused();
+        await page.keyboard.press("Enter"); await expect(page.locator("#meeting-panel-heading")).toBeFocused();
+      } else {
+        await page.locator("#meeting-panel-back").tap();
+        await expect(page.locator("#meeting-nav-people")).toBeFocused();
+        await page.locator("#meeting-list-close").tap();
+        await expect(page.locator("#meeting-tools-toggle")).toBeFocused();
       }
+      expect(sockets).toEqual([]);
       expect(await page.evaluate(() => (window as any).__meetingCaptureCounts)).toEqual({ microphone: 0, screen: 0 });
       expect(await page.evaluate(() => location.hash === "")).toBe(true);
       await choosePanel(page, "board", mobile);
       await expect(page.locator("#meeting-use-board-surface")).toBeVisible();
       if (mobile) await page.locator("#meeting-use-board-surface").tap(); else await page.locator("#meeting-use-board-surface").click();
       await expect(page.locator("#media-surface-select")).toHaveValue("whiteboard-wall");
-      await expect(page.locator("#meeting-board > summary")).toBeFocused();
+      await expect(page.locator("#meeting-panel-heading")).toBeFocused();
       await expect(page.locator("#meeting-announcement")).toContainText("for board.");
       await choosePanel(page, "present", mobile);
       await expect(page.locator("#media-surface-select")).toHaveValue("whiteboard-wall");
       await page.locator("#meeting-use-presentation-surface").click();
       await expect(page.locator("#media-surface-select")).toHaveValue("debug-main");
-      await expect(page.locator("#meeting-present > summary")).toBeFocused();
+      await expect(page.locator("#meeting-panel-heading")).toBeFocused();
       if (role === "host") {
         await choosePanel(page, "notes", mobile);
         const before = await page.evaluate(() => ({ ...(window as any).__VRATA_DEBUG__.localPose.root }));
@@ -144,18 +156,18 @@ for (const mobile of [false, true]) {
       await expect(page.locator("#meeting-people-list img")).toHaveCount(0);
       expect(await page.locator("#meeting-people-list").textContent()).not.toContain(peerId);
       const vrButton = page.locator(".vr-button");
-      if (await vrButton.count()) expect(await vrButton.evaluate(button => button.parentElement?.id)).toBe("primary-controls");
+      if (await vrButton.count()) expect(await vrButton.evaluate(button => button.parentElement?.id)).toBe("meeting-scene-actions");
       await expect(page.locator("#scene canvas")).toHaveAttribute("tabindex", "0");
       await expect(page.locator("#scene canvas")).toHaveAttribute("aria-label", /Room scene/);
     } finally { await context?.close(); }
   });
 }
 
-for (const mobile of [false, true]) test(`meeting room ${mobile ? "Android viewport" : "desktop"}: a seated participant stands up from the room status without opening Audio`, async ({ browser, request }) => {
+for (const mobile of [false, true]) test(`meeting room ${mobile ? "Android viewport" : "desktop"}: a seated participant can stand while scrolling a tool`, async ({ browser, request }) => {
   test.setTimeout(180_000);
   let context: BrowserContext | undefined;
   try {
-    context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 720 },
+    context = await browser.newContext({ viewport: mobile ? { width: 390, height: 520 } : { width: 1280, height: 400 },
       hasTouch: mobile, isMobile: mobile, deviceScaleFactor: 0.5 });
     const page = await context.newPage(), headers = { "x-vrata-admin-token": fixture.adminToken };
     const created = await request.post(`${fixture.origin}/api/rooms`, { headers, data: { tenantId: "demo-tenant", templateId: "meeting-room-basic", name: "Owned stand up placement" } });
@@ -165,21 +177,22 @@ for (const mobile of [false, true]) test(`meeting room ${mobile ? "Android viewp
     await enter(page, (await invitation.json()).inviteLink, "Seated member");
     const standUp = page.locator("#stand-up");
     await expect(standUp).toBeHidden();
-    // Standing is a seat action: it must not depend on the Audio tool being open.
-    await page.locator("#meeting-audio").evaluate(panel => { (panel as HTMLDetailsElement).open = false; });
+    await choosePanel(page, "room", mobile);
+    await page.locator("#meeting-panel-scroll").evaluate(panel => { panel.scrollTop = panel.scrollHeight; });
+    await expect.poll(() => page.locator("#meeting-panel-scroll").evaluate(panel => panel.scrollTop)).toBeGreaterThan(0);
     expect(await page.evaluate(id => (window as any).__VRATA_TEST__.requestSeatClaimById(id), "seat-01")).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.currentSeatId), { timeout: 15_000 }).toBe("seat-01");
     await expect(page.locator("#status-line")).toContainText("Seated at");
     await expect(standUp).toBeVisible();
     expect(await standUp.evaluate(button => {
-      const rect = button.getBoundingClientRect(), content = button.closest(".hud-content")!.getBoundingClientRect();
+      const rect = button.getBoundingClientRect();
       const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-      return { inAudio: !!button.closest("#meeting-audio"), inToolPanel: !!button.closest(".meeting-panel"),
-        afterStatus: button.previousElementSibling?.id ?? null, audioOpen: (document.getElementById("meeting-audio") as HTMLDetailsElement).open,
+      return { inSceneActions: button.parentElement?.id, inToolPanel: !!button.closest(".meeting-panel"),
+        audioHidden: document.getElementById("meeting-audio")?.hidden,
         inViewport: rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth,
-        inHudView: rect.top >= content.top && rect.bottom <= content.bottom, uncovered: hit === button, tallEnough: rect.height >= 48 };
-    })).toEqual({ inAudio: false, inToolPanel: false, afterStatus: "status-line", audioOpen: false,
-      inViewport: true, inHudView: true, uncovered: true, tallEnough: true });
+        uncovered: hit === button, tallEnough: rect.height >= 48 };
+    })).toEqual({ inSceneActions: "meeting-scene-actions", inToolPanel: false, audioHidden: true,
+      inViewport: true, uncovered: true, tallEnough: true });
     if (mobile) await standUp.tap(); else await standUp.click();
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.currentSeatId ?? null), { timeout: 15_000 }).toBeNull();
     await expect(standUp).toBeHidden();
@@ -203,24 +216,87 @@ test("meeting tools explain unsupported capture without changing the producer or
   } finally { await context.close(); }
 });
 
-test("meeting navigation preserves WASD after a button while native arrows stay in the HUD and blur releases keys", async ({ browser }) => {
+test("meeting workspace hands held keys and focus back to the scene without changing history", async ({ browser }) => {
   test.setTimeout(60_000);
-  const context = await browser.newContext({ viewport: { width: 640, height: 400 }, deviceScaleFactor: 0.5 });
+  const context = await browser.newContext({ viewport: { width: 960, height: 720 }, deviceScaleFactor: 0.5 });
   try {
     const page = await context.newPage();
     await page.goto(new URL("/rooms/demo-room", process.env.BASE_URL ?? "http://127.0.0.1:4000").href);
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.roomStateConnected), { timeout: 30_000 }).toBe(true);
-    await choosePanel(page, "audio", false);
+    const canvas = page.locator("#scene canvas");
+    const editor = page.locator("#notes-editor");
+    const sceneLink = page.locator("#meeting-to-scene");
+    const historyLength = await page.evaluate(() => history.length);
+    await canvas.focus();
     const pose = () => page.evaluate(() => ({ ...(window as any).__VRATA_DEBUG__.localPose.root }));
     const frames = () => page.evaluate(() => new Promise<void>(resolve => {
       let count = 0; const next = () => { if (++count >= 6) resolve(); else requestAnimationFrame(next); }; requestAnimationFrame(next);
     }));
-    const before = await pose(); await page.keyboard.down("w"); await frames(); await page.keyboard.up("w");
+    const before = await pose(); await page.keyboard.down("w"); await frames();
     const moved = await pose(); expect(Math.abs(moved.x - before.x) + Math.abs(moved.z - before.z)).toBeGreaterThan(0.01);
-    await page.keyboard.down("ArrowDown"); await frames(); await page.keyboard.up("ArrowDown");
-    expect(await pose()).toEqual(moved);
+    await choosePanel(page, "notes", false);
+    const stoppedInNotes = await pose();
+    await page.locator("#notes-scope-select").selectOption("private");
+    await expect(editor).toBeEnabled();
+    await editor.fill("draft ");
+    await page.keyboard.down("w");
+    await frames();
+    await expect(editor).toHaveValue("draft w");
+    expect(await pose()).toEqual(stoppedInNotes);
+    for (const width of [959, 960]) {
+      await page.setViewportSize({ width, height: 720 });
+      await expect(page.locator("#meeting-work-panel")).toBeVisible();
+      await expect(editor).toBeFocused();
+      await expect(editor).toHaveValue("draft w");
+    }
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await expect(editor).toBeFocused();
+    for (let steps = 0; steps < 12 && !(await sceneLink.evaluate(link => document.activeElement === link)); steps++) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(sceneLink).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(canvas).toBeFocused();
+    await page.keyboard.down("w"); // Chrome treats this as auto-repeat, since it has not received keyup.
+    await frames();
+    expect(await pose()).toEqual(stoppedInNotes);
+    await page.keyboard.up("w");
+    await page.keyboard.down("w"); await frames();
+    await expect.poll(pose).not.toEqual(stoppedInNotes);
+    await page.keyboard.press("Shift+Tab");
+    await expect(sceneLink).toBeFocused();
+    const stoppedAtSceneLink = await pose();
+    await frames();
+    expect(await pose()).toEqual(stoppedAtSceneLink);
+    await page.keyboard.up("w");
+    await expect(editor).toHaveValue("draft w");
+    expect(await page.evaluate(() => ({ length: history.length, hash: location.hash }))).toEqual({ length: historyLength, hash: "" });
+    await sceneLink.press("Enter");
     await page.keyboard.down("w"); await frames();
     await page.evaluate(() => window.dispatchEvent(new Event("blur"))); const stopped = await pose();
     await frames(); await page.keyboard.up("w"); expect(await pose()).toEqual(stopped);
   } finally { await context.close(); }
+});
+
+test("opening a tool releases pointer lock and closing uses a visible focus fallback", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto("/rooms/demo-room");
+  await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.roomStateConnected), { timeout: 30_000 }).toBe(true);
+  const canvas = page.locator("#scene canvas");
+  await canvas.evaluate((element: HTMLCanvasElement) => {
+    element.addEventListener("click", () => { void element.requestPointerLock(); }, { once: true });
+  });
+  await canvas.click();
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement?.matches("#scene canvas"))).toBe(true);
+  await choosePanel(page, "notes", false);
+  await expect.poll(() => page.evaluate(() => document.pointerLockElement === null)).toBe(true);
+
+  const initiator = page.locator("#meeting-nav-notes");
+  await initiator.evaluate((button: HTMLButtonElement) => { button.disabled = true; });
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#meeting-work-panel")).toBeHidden();
+  await expect(page.locator("#meeting-nav-present")).toBeFocused();
 });
