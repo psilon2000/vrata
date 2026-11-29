@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "task": "Десять оригинальных ИИ-аватаров и доступная пользователю комната примерки",
+  "domain": "general",
+  "scope": ["apps", "packages", "tests", "tools", "docs/design/avatar-fitting-room", "docs/validation/2026-11-29-avatar-fitting-room.json", "package.json", "pnpm-lock.yaml", "playwright.config.ts", "playwright.gpu.config.ts"],
+  "criteria": [
+    {"id":"assets","description":"Валидатор читает реальные релизные ассеты: десять разных моделей/привязок и настоящих превью; укладываются в бюджеты, имеют нужный риг и мимику.","required":true,"kind":"command","argv":["pnpm","validate:avatars"],"timeout_seconds":300},
+    {"id":"art","description":"По исходникам и фактическим кадрам всех десяти моделей проверены происхождение, повторный экспорт, форма в профиль, отличие лиц и силуэтов, речь, жесты и визуальная доводка; приложены кадры из браузера и запись.","required":true,"kind":"evidence"},
+    {"id":"runtime","description":"Runtime собирается, проходят тесты экземпляров аватара, кистей, выбора, отказоустойчивости, видимости, позы, речи и существующего поведения.","required":true,"kind":"command","argv":["bash","-c","set -e; pnpm --filter @vrata/runtime-web build && pnpm --filter @vrata/runtime-web test"],"timeout_seconds":900},
+    {"id":"fitting","description":"Два клиента проверяют реальную комнату, отражение и меню всех десяти выбранных 3D-образов на экране и в эмуляции XR.","required":true,"kind":"command","argv":["pnpm","test:e2e","--","tests/e2e/avatar-fitting-room.spec.ts","--workers=1"],"timeout_seconds":3600},
+    {"id":"gpu","description":"На аппаратном WebGL проходят новая примерочная и обязательная визуальная регрессия посадки; показатели клиента и кадры сохранены.","required":true,"kind":"command","argv":["pnpm","test:e2e:gpu","--","tests/e2e/seat-marker-visual.spec.ts","tests/e2e/avatar-fitting-room.spec.ts","--workers=1"],"timeout_seconds":5400},
+    {"id":"local","description":"Полная финальная локальная e2e на проверяемом состоянии и выделенной локальной БД.","required":true,"kind":"command","argv":["pnpm","test:e2e","--","--workers=1"],"timeout_seconds":14400},
+    {"id":"stage","description":"CI/CD и staging smoke на точном SHA; URL отдельной работающей примерочной, настоящие модели, меню, зеркало, два клиента и проверка доступности ссылки.","required":true,"kind":"evidence"},
+    {"id":"delivery","description":"В Telegram Saved Messages (me) доставлены проверенные скриншоты реальных десяти образов, меню и зеркала, ролик выбора и жестов со стороны участника и наблюдателя; зафиксированы SHA, среда и ID сообщений.","required":true,"kind":"evidence"},
+    {"id":"headset","description":"На физическом Quest проверены оба глаза, поворот головы, рука, меню, телепорт, посадка, читаемость и частота кадров. Указаны версия/шлем/сцена.","required":true,"kind":"evidence"},
+    {"id":"verdict","description":"Владелец дал явную визуальную оценку коллекции и комнаты для конкретной версии после перехода по ссылке.","required":true,"kind":"evidence"}
+  ]
+}
