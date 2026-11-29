@@ -16,6 +16,7 @@ interface Mark {
   generation: string;
   ordinal: string;
   changes: Array<{ surfaceId: string; stamp: string; previousStamp: string;
+    cleanupBinding?: string;
     transition?: { kind: "create" | "stop"; commandId: string; objectId: string };
     selection?: { assignment: string; documentId: string; checksum: string; actorId: string; objectId: string } }>;
 }
@@ -49,6 +50,7 @@ async function fixture(t: TestContext) {
   let instanceId: string | undefined;
   let hold: { seen?: Mark; release?: () => void } | undefined;
   let rejectSelect = false;
+  let rejectedCleanupBinding: string | undefined;
   let failuresRemaining = 0;
   const authority = createServer((request, response) => {
     void (async () => {
@@ -84,6 +86,9 @@ async function fixture(t: TestContext) {
       }
       if (input.generation !== current) { send(409, { status: "stale" }); return; }
       if (rejectSelect && input.changes.some(change => change.selection)) { send(409, { status: "selection_changed" }); return; }
+      if (rejectedCleanupBinding && input.changes.some(change => change.cleanupBinding === rejectedCleanupBinding)) {
+        send(409, { status: "selection_changed" }); return;
+      }
       if (failuresRemaining > 0) {
         failuresRemaining -= 1;
         send(503, { error: "temporarily_unavailable" });
@@ -136,6 +141,7 @@ async function fixture(t: TestContext) {
   };
   return { marks, service, connect, read, pauseNextMark,
     rejectSelect: () => { rejectSelect = true; },
+    rejectCleanup: (binding: string) => { rejectedCleanupBinding = binding; },
     failMarks(count: number) { failuresRemaining = count; }
   };
 }
@@ -190,6 +196,38 @@ test("legacy WebSocket commands persist before observation; guarded selection re
     patch: { type: "clear", inputEventId: "clear-input" } });
   assert.equal((await host.result("clear")).accepted, true);
   assert.equal(f.marks.length, count + 1, "clearing the whole board is a content transition");
+});
+
+test("cleanup WS stop needs the exact revision and a confirmed database condition", async t => {
+  const f = await fixture(t);
+  const base = await f.service();
+  const creator = await f.connect(base, "host");
+  const viewer = await f.connect(base, "viewer");
+  creator.send("create-blank", { type: "surface_create_object", objectType: "pdf-presentation", probeOnly: false });
+  const created = await creator.result("create-blank");
+  const stop = { type: "surface_stop_object", objectId: created.objectId, expectedRevision: created.revision };
+  const stale = randomUUID();
+  f.rejectCleanup(stale);
+  const markCount = f.marks.length;
+  creator.send("vrata-cleanup:malformed", stop);
+  assert.equal((await creator.result("vrata-cleanup:malformed")).accepted, false);
+  const missingRevision = `vrata-cleanup:${randomUUID()}`;
+  creator.send(missingRevision, { ...stop, expectedRevision: undefined });
+  assert.equal((await creator.result(missingRevision)).accepted, false);
+  assert.equal(f.marks.length, markCount);
+
+  const rejected = `vrata-cleanup:${stale}`;
+  creator.send(rejected, stop);
+  assert.equal((await creator.result(rejected)).accepted, false);
+  assert.equal(f.marks.at(-1)?.changes[0]?.cleanupBinding, stale);
+  assert.equal((await f.read(base)).object?.objectId, created.objectId);
+  assert.equal(viewer.active(), created.objectId);
+
+  const fresh = `vrata-cleanup:${randomUUID()}`;
+  creator.send(fresh, stop);
+  assert.equal((await creator.result(fresh)).accepted, true);
+  await waitFor(() => viewer.active() === null ? true : undefined, "viewer observes the confirmed stop");
+  assert.equal((await f.read(base)).object, null);
 });
 
 test("closed sockets never publish pending mutation; the next snapshot clears a mark with newer ordinal", async t => {

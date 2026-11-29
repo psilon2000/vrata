@@ -78,18 +78,20 @@ async function fixture(t: TestContext, floor: 1 | 2 = 1) {
   }
   const legacy = (doc: string, value: string | null) => h.request(path(doc), "POST", headers, { surfaceId: value });
   const linked = async (doc: string) => (await h.storage.getRoomDocument(room.roomId, doc))?.linkedSurfaceId;
-  function prepare(object: PublishedSurface["object"], details?: Pick<SurfaceMark, "transition" | "selection">) {
+  type MarkDetails = Pick<SurfaceMark, "transition" | "selection" | "cleanupBinding">;
+  function prepare(object: PublishedSurface["object"], details?: MarkDetails) {
     const stamp = randomUUID();
     const changes = [{ surfaceId, stamp, previousStamp: published!.stamp, ...details }];
     return { mark: { action: "mark", ...handler, roomId: room.roomId, ordinal: String(++ordinal), changes,
-      selectionAuthority: details?.selection ? { legacyRole: "host" } : undefined },
+      selectionAuthority: details?.selection || details?.cleanupBinding ? { legacyRole: "host" } : undefined },
       publication: { object, stamp, generation: handler.generation } };
   }
-  async function change(object: PublishedSurface["object"], details?: Pick<SurfaceMark, "transition" | "selection">) {
+  function publish(surface: PublishedSurface) { published = surface; }
+  async function change(object: PublishedSurface["object"], details?: MarkDetails) {
     const update = prepare(object, details);
     const result = await internal(update.mark);
     assert.equal(result.status, 200, result.bytes.toString());
-    published = update.publication;
+    publish(update.publication);
   }
   const bind = (doc: string, basis: Snapshot, object: NonNullable<PublishedSurface["object"]>, commands: object = {}) =>
     post(doc, { action: "bind", generation: basis.generation, stamp: basis.stamp, binding: basis.binding,
@@ -101,7 +103,7 @@ async function fixture(t: TestContext, floor: 1 | 2 = 1) {
   const transition = (kind: "create" | "stop", commandId: string, value: NonNullable<PublishedSurface["object"]>, owner: string = actorId) =>
     ({ transition: { kind, commandId, actorId: owner, objectId: value.objectId, documentId: value.documentId } });
   return { h, room, actorId, oldDoc, nextDoc, otherDoc, start, replace, observe, activate, read, snapshot, post, legacy, linked, prepare,
-    internal, change, bind, unlink, object, transition, token, lifecycle, member, published: () => published!, activation: () => attempt };
+    internal, change, publish, bind, unlink, object, transition, token, lifecycle, member, published: () => published!, activation: () => attempt };
 }
 
 test("handler activation is idempotent and two contenders cannot claim the same generation", postgres, async t => {
@@ -217,6 +219,44 @@ test("guarded HTTP: foreign empty cycle, select after legacy reassignment, lost 
   assert.equal(ordinaryFailure.status, 200);
   assert.equal(ordinaryFailure.json<Applied>().restored?.documentId, f.nextDoc);
   assert.deepEqual([await f.linked(f.oldDoc), await f.linked(f.nextDoc)], [null, surfaceId]);
+});
+
+test("cleanup of a blank document and a competing bind serialize in both orders", postgres, async t => {
+  const f = await fixture(t);
+  await f.start();
+  const initial = await f.snapshot(f.oldDoc);
+  const blank = f.object(null);
+  await f.change(blank, f.transition("create", "original-create", blank));
+  const cleanup = (binding: string) => f.prepare(null, {
+    ...f.transition("stop", `vrata-cleanup:${binding}`, blank), cleanupBinding: binding,
+  });
+
+  const competing = await f.bind(f.nextDoc, await f.snapshot(f.nextDoc), blank);
+  assert.equal(competing.status, 200, competing.bytes.toString());
+  const newerBinding = competing.json<Applied>().binding;
+  assert.equal((await f.bind(f.oldDoc, initial, blank, { createCommandId: "original-create" })).status, 409);
+  const rejected = await f.internal(cleanup(initial.binding).mark);
+  assert.equal(rejected.status, 409);
+  assert.deepEqual(rejected.json(), { status: "selection_changed" });
+  assert.equal((await f.snapshot(f.nextDoc)).object?.objectId, blank.objectId);
+  assert.equal(await f.linked(f.nextDoc), surfaceId);
+
+  const accepted = cleanup(newerBinding);
+  assert.equal((await f.internal(accepted.mark)).status, 200);
+  // Simulate the interval after the database commit but before room-state
+  // publishes its new object snapshot. The old route has no object revision.
+  assert.equal(f.published().object?.objectId, blank.objectId);
+  const lateLegacy = await f.legacy(f.otherDoc, surfaceId);
+  assert.equal(lateLegacy.status, 409, lateLegacy.bytes.toString());
+  assert.equal(await f.linked(f.otherDoc), null);
+  assert.equal(await f.linked(f.nextDoc), surfaceId);
+  f.publish(accepted.publication);
+  assert.equal((await f.snapshot(f.nextDoc)).object, null);
+
+  const nextObject = f.object(null);
+  await f.change(nextObject, f.transition("create", "legacy-new-object", nextObject));
+  assert.equal((await f.legacy(f.otherDoc, surfaceId)).status, 200);
+  assert.equal(await f.linked(f.otherDoc), surfaceId);
 });
 
 test("guarded select serializes its v2 permission check with presenter revocation", postgres, async t => {

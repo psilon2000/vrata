@@ -32,7 +32,7 @@ import {
   mapWaitingRoomRequestRow
 } from "./storage-row-mappers.js";
 import { activateSurfaceHandler, advanceDocumentBinding, applyDocumentSurfaceGuard, lockRoomDocumentAssignments, markSurfaceChanges,
-  readSurfaceHandlerGeneration, type SurfaceGuardInput, type SurfaceGuardResult } from "./document-surface-guard-storage.js";
+  readSurfaceHandlerGeneration, rejectLegacyBindAfterCleanup, type SurfaceGuardInput, type SurfaceGuardResult } from "./document-surface-guard-storage.js";
 
 import type {
   AssetRecord,
@@ -2372,6 +2372,7 @@ export class PostgresStorage implements Storage {
       const target = await database.query("select linked_surface_id from room_documents where room_id = $1 and document_id = $2 and deleted_at is null for update",
         [roomId, documentId]);
       if (!target.rowCount) return null;
+      if (linkedSurfaceId) await rejectLegacyBindAfterCleanup(database, roomId, linkedSurfaceId);
       const result = await database.query(
         `with cleared as (
            update room_documents set linked_surface_id = null, metadata = metadata || jsonb_build_object($4::text, $5::text)

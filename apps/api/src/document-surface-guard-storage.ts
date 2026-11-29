@@ -6,6 +6,8 @@ import { documentAssignmentKey, mapRoomDocumentRow } from "./storage-row-mappers
 
 export const initialSurfaceStamp = "00000000-0000-0000-0000-000000000000";
 
+export class DocumentSurfaceCleanupPending extends Error {}
+
 export interface PublishedSurface {
   generation: string;
   stamp: string;
@@ -27,6 +29,7 @@ export interface SurfaceMark {
   previousStamp: string;
   transition?: Omit<Transition, "previousStamp">;
   selection?: { actorId: string; objectId: string; documentId: string; checksum: string; assignment: string };
+  cleanupBinding?: string;
 }
 
 export interface SurfaceMarkBatch {
@@ -152,9 +155,16 @@ export async function markSurfaceChanges(pool: Pool, input: SurfaceMarkBatch, ef
     [roomId, changes.map(change => change.surfaceId), generation]);
     if (stored.rows.some(row => BigInt(row.ordinal) >= BigInt(ordinal))) return "stale";
     const bySurface = new Map(stored.rows.map(row => [row.surface_id, row]));
-    for (const { surfaceId, previousStamp, selection } of changes) {
-      if (!selection) continue;
+    for (const { surfaceId, previousStamp, transition, selection, cleanupBinding } of changes) {
       const current = bySurface.get(surfaceId);
+      if (cleanupBinding) {
+        const created = current?.transition;
+        if (current?.stamp !== previousStamp || current.binding !== cleanupBinding || created?.kind !== "create"
+          || created.actorId !== transition?.actorId || created.objectId !== transition?.objectId) {
+          return "selection_changed";
+        }
+      }
+      if (!selection) continue;
       const undo = current?.undo;
       if (current?.stamp !== previousStamp || undo?.stamp !== previousStamp || undo.assignment !== selection.assignment
         || undo.actorId !== selection.actorId || undo.objectId !== selection.objectId || undo.documentId !== selection.documentId) {
@@ -190,6 +200,17 @@ export async function advanceDocumentBinding(client: PoolClient, roomId: string,
   const targets = surfaceIds.filter((surfaceId): surfaceId is string => surfaceId !== null);
   if (targets.length) await client.query(`update room_surface_guards set binding = $3, undo = null
     where room_id = $1 and surface_id = any($2::text[])`, [roomId, targets, randomUUID()]);
+}
+
+/** Called under the assignment lock. The old client creates or observes an
+ * object before binding; a guarded stop already marked that object retired. */
+export async function rejectLegacyBindAfterCleanup(client: PoolClient, roomId: string, surfaceId: string): Promise<void> {
+  const result = await client.query(`select 1 from room_surface_guards g
+    join room_surface_handler h on h.singleton and h.generation = g.generation
+    where g.room_id = $1 and g.surface_id = $2
+      and g.transition ->> 'kind' = 'stop' and g.transition ->> 'commandId' like 'vrata-cleanup:%'`,
+  [roomId, surfaceId]);
+  if (result.rowCount) throw new DocumentSurfaceCleanupPending();
 }
 
 async function readDocument(client: PoolClient, roomId: string, documentId: string): Promise<DocumentRow | undefined> {

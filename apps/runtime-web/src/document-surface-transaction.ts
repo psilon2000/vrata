@@ -52,7 +52,7 @@ export class DocumentSurfaceFailure extends Error {
 interface DocumentSurfaceTransactionContext {
   guard: ReturnType<typeof createDocumentSurfaceGuardApi>;
   commands: Pick<MediaSurfaceCommandClient, "createObjectOnSurface" | "patchObjectState">;
-  stopObject(address: SurfaceObjectAddress, reason: string): Promise<SurfaceCommandResult>;
+  stopObject(address: SurfaceObjectAddress, reason: string, commandId?: string): Promise<SurfaceCommandResult>;
   token(): string;
   participantId(): string;
   current(surfaceId: string): MediaObjectInstance | null;
@@ -78,13 +78,15 @@ export function createDocumentSurfaceTransaction(context: DocumentSurfaceTransac
     return current;
   }
 
-  async function stop(address: SurfaceObjectAddress, reason: string) {
-    const result = await context.stopObject(address, reason).catch(error => {
+  async function stop(address: SurfaceObjectAddress, reason: string, commandId?: string) {
+    const pending = commandId === undefined ? context.stopObject(address, reason) : context.stopObject(address, reason, commandId);
+    const result = await pending.catch(error => {
       if (error instanceof DocumentSurfaceFailure) throw error;
       throw new DocumentSurfaceFailure("stop-unconfirmed");
     });
     if (!result.accepted) throw new DocumentSurfaceFailure("stop-rejected");
-    if (!result.commandId || result.surfaceId !== address.surfaceId || result.objectId !== address.objectId
+    if (!result.commandId || (commandId !== undefined && result.commandId !== commandId)
+      || result.surfaceId !== address.surfaceId || result.objectId !== address.objectId
       || result.revision !== address.revision) throw new DocumentSurfaceFailure("stop-unconfirmed");
     return result.commandId;
   }
@@ -139,6 +141,9 @@ export function createDocumentSurfaceTransaction(context: DocumentSurfaceTransac
     let createCommandId: string | undefined;
     let address = previous;
     if (previous && previous.type !== type) {
+      if (isDocumentSurfaceType(previous.type) && guard.object?.documentId === null) {
+        throw new DocumentSurfaceFailure("guard-unavailable");
+      }
       stopCommandId = await stop(previous, "meeting-replace")
         .catch(error => observeStopFailure(error, document.documentId, surfaceId, token, check));
       input.stopped();
@@ -158,11 +163,11 @@ export function createDocumentSurfaceTransaction(context: DocumentSurfaceTransac
     const target = address;
     check();
     checkObject(surfaceId, target);
-    const stopCreated = async () => {
+    const stopCreated = async (expectedBinding: string) => {
       check();
       const current = checkObject(surfaceId, target);
       if (current?.ownerParticipantId !== owner || content(current)?.documentId !== null) throw new DocumentSurfaceFailure("surface-changed");
-      return stop(target, "document-cleanup");
+      return stop(target, "document-cleanup", `vrata-cleanup:${expectedBinding}`);
     };
     let bound;
     try {
@@ -173,7 +178,7 @@ export function createDocumentSurfaceTransaction(context: DocumentSurfaceTransac
     } catch (error) {
       if (!(error instanceof DocumentSurfaceGuardRejection)) throw await readCurrent(guard, target);
       try {
-        if (createCommandId) await stopCreated();
+        if (createCommandId) await stopCreated(binding);
       } catch {
         throw await readCurrent(guard, target);
       }
@@ -208,7 +213,7 @@ export function createDocumentSurfaceTransaction(context: DocumentSurfaceTransac
     try {
       check();
       checkObject(surfaceId, target);
-      const cleanupCommandId = createCommandId ? await stopCreated() : undefined;
+      const cleanupCommandId = createCommandId ? await stopCreated(bound.binding) : undefined;
       check();
       await context.guard.write(document.documentId, surfaceId, token, { action: "rollback", assignment: bound.assignment, stopCommandId: cleanupCommandId });
     } catch {
@@ -228,13 +233,14 @@ export function createDocumentSurfaceTransaction(context: DocumentSurfaceTransac
     const { surfaceId } = address, token = context.token();
     const check = assertActive;
     check();
-    const guard = documentId ? await readBefore(documentId, surfaceId, token) : null;
+    if (!documentId) throw new DocumentSurfaceFailure("guard-unavailable");
+    const guard = await readBefore(documentId, surfaceId, token);
     check();
-    if (guard && !guardMatches(guard, checkObject(surfaceId, address))) throw new DocumentSurfaceFailure("surface-changed");
+    if (!guardMatches(guard, checkObject(surfaceId, address))) throw new DocumentSurfaceFailure("surface-changed");
     const stopCommandId = await stop(address, "document-stop")
       .catch(error => observeStopFailure(error, documentId, surfaceId, token, check));
     stopped();
-    if (documentId && guard?.linkedSurfaceId === surfaceId) {
+    if (guard.linkedSurfaceId === surfaceId) {
       try {
         check();
         const { generation, stamp, binding, assignment } = guard;

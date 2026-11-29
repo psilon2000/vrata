@@ -14,7 +14,9 @@ interface TransitionCommand { kind: "create" | "stop"; actorId: string; commandI
 interface Transition extends TransitionCommand { objectId: string; documentId: string | null }
 interface Selection { actorId: string; objectId: string; documentId: string; checksum: string; assignment: string }
 type SelectionAuthority = { legacyRole: RoomRole } | Pick<VerifiedRoomSessionV2, "tenantId" | "identityId" | "authEpoch" | "expiresAtSeconds">;
-interface Mark { surfaceId: string; stamp: string; previousStamp: string; transition?: Transition; selection?: Selection }
+interface Mark {
+  surfaceId: string; stamp: string; previousStamp: string; transition?: Transition; selection?: Selection; cleanupBinding?: string;
+}
 
 export class SurfaceHandlerReplaced extends Error {}
 export class SurfaceGuardUnavailable extends Error {}
@@ -26,13 +28,22 @@ export function guardedSelectAssignment(commandId: string | undefined): string |
   return command.match(/^vrata-bind:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/)?.[1] ?? null;
 }
 
+export function guardedStopBinding(commandId: string): string | null | undefined {
+  if (!commandId.startsWith("vrata-cleanup:")) return undefined;
+  return commandId.match(/^vrata-cleanup:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/)?.[1] ?? null;
+}
+
 function activeObject(room: RoomState | undefined, surfaceId: string): MediaObjectInstance | undefined {
   const id = room?.mediaObjects.surfaces[surfaceId]?.activeObjectId;
   return id ? room?.mediaObjects.objects[id] : undefined;
 }
 
+function isDocumentObject(object: MediaObjectInstance): boolean {
+  return object.type === PDF_PRESENTATION_OBJECT_TYPE || object.type === IMAGE_VIEWER_OBJECT_TYPE || object.type === VIDEO_PLAYER_OBJECT_TYPE;
+}
+
 function documentId(object: MediaObjectInstance): string | null {
-  if (object.type !== PDF_PRESENTATION_OBJECT_TYPE && object.type !== IMAGE_VIEWER_OBJECT_TYPE && object.type !== VIDEO_PLAYER_OBJECT_TYPE) return null;
+  if (!isDocumentObject(object)) return null;
   return (object.state as { documentId?: string | null }).documentId ?? null;
 }
 
@@ -181,9 +192,11 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
     mutate<T>(roomId: string, get: () => RoomState | undefined,
       project: (before: RoomState | undefined) => RoomState | undefined,
       commit: () => T, options?: { alive?: () => boolean; command?: TransitionCommand; changedSurface?: string;
-        guardedSelection?: { actorId: string; assignment: string; authority: SelectionAuthority } }): Promise<T | undefined> {
+        guardedSelection?: { actorId: string; assignment: string; authority: SelectionAuthority };
+        guardedCleanup?: { surfaceId: string; binding: string; authority: SelectionAuthority } }): Promise<T | undefined> {
+      const guardedEffect = options?.guardedSelection ?? options?.guardedCleanup;
       if (!endpoint) {
-        if (options?.guardedSelection) return Promise.reject(new SurfaceGuardUnavailable("surface_guard_unavailable"));
+        if (guardedEffect) return Promise.reject(new SurfaceGuardUnavailable("surface_guard_unavailable"));
         return Promise.resolve(options?.alive?.() === false ? undefined : commit());
       }
       return serial(roomId, async () => {
@@ -214,13 +227,17 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
               const { actorId, assignment } = options.guardedSelection;
               selection = { actorId, assignment, objectId: next.objectId, documentId: selected, checksum };
             }
-            changes.push({ surfaceId, stamp: randomUUID(), previousStamp: stamp(roomId, surfaceId), transition, selection });
+            const cleanup = options?.guardedCleanup?.surfaceId === surfaceId ? options.guardedCleanup : undefined;
+            if (cleanup && (!changedObject || !isDocumentObject(changedObject) || transition?.kind !== "stop" || document !== null)) {
+              throw new SurfaceSelectionChanged();
+            }
+            changes.push({ surfaceId, stamp: randomUUID(), previousStamp: stamp(roomId, surfaceId), transition, selection, cleanupBinding: cleanup?.binding });
           }
         }
         if (!changes.length) return commit();
-        const persisted = await mark(roomId, changes, options?.guardedSelection?.authority);
+        const persisted = await mark(roomId, changes, guardedEffect?.authority);
         if (replaced) throw new SurfaceHandlerReplaced();
-        if (options?.guardedSelection && !persisted) throw new SurfaceGuardUnavailable("surface_guard_unavailable");
+        if (guardedEffect && !persisted) throw new SurfaceGuardUnavailable("surface_guard_unavailable");
         if (options?.alive?.() === false) {
           if (persisted) unresolved(roomId, changes);
           return undefined;

@@ -36,7 +36,7 @@ function fixture(kind: DocumentKind = "pdf", initial: MediaObjectInstance | null
       state.object = { ...state.object!, revision: state.object!.revision + 1, state: { documentId: document.documentId, checksum: document.checksum } };
       return accepted(address);
     },
-    stop: async (): Promise<void> => { state.object = null; }
+    stop: async (_commandId?: string): Promise<boolean> => { state.object = null; return true; }
   };
   let stopId = 0;
   const actions = createDocumentSurfaceTransaction({
@@ -58,10 +58,9 @@ function fixture(kind: DocumentKind = "pdf", initial: MediaObjectInstance | null
         return hooks.select({ objectId, surfaceId, revision: revision + 1, commandId });
       }
     },
-    async stopObject(address, reason) {
-      calls.push(["stop", address, reason]);
-      await hooks.stop();
-      return accepted({ ...address, commandId: `stop-${++stopId}` });
+    async stopObject(address, reason, commandId) {
+      calls.push(commandId === undefined ? ["stop", address, reason] : ["stop", address, reason, commandId]);
+      return accepted({ ...address, accepted: await hooks.stop(commandId), commandId: commandId ?? `stop-${++stopId}` });
     }
   });
   const assertActive = () => { if (!state.allowed) throw new Error("context-changed"); };
@@ -116,7 +115,8 @@ for (const existing of [false, true]) test(`ordinary explicit select rejection r
   await assert.rejects(h.present(), { message: "document-rejected" });
   assert.deepEqual(h.names(), existing ? ["read", "write", "select", "write", "refresh"]
     : ["read", "create", "write", "select", "stop", "write", "refresh"]);
-  assert.deepEqual(h.writes()[1], { action: "rollback", assignment: "bound-assignment", stopCommandId: existing ? undefined : "stop-1" });
+  assert.deepEqual(h.writes()[1], { action: "rollback", assignment: "bound-assignment",
+    stopCommandId: existing ? undefined : "vrata-cleanup:new-binding" });
   const stop = h.calls.find(([name]) => name === "stop");
   if (stop) assert.deepEqual(stop[1], { objectId: "created", roomId: "room", surfaceId: "screen", type: "pdf-presentation", revision: 3, ownerParticipantId: "participant" });
   assert.equal(h.state.library[0].linkedSurfaceId, null);
@@ -130,6 +130,25 @@ for (const rejected of [false, true]) test(`only definitive bind rejection can s
   };
   await assert.rejects(h.present(), { message: rejected ? "surface-changed" : "outcome-unknown" });
   assert.deepEqual(h.names(), rejected ? ["read", "create", "write", "stop", "refresh"] : ["read", "create", "write", "read", "refresh"]);
+  if (rejected) assert.equal(h.calls.find(([name]) => name === "stop")?.[3], "vrata-cleanup:original-binding");
+});
+
+for (const during of ["bind", "select"] as const) test(`refused cleanup cannot undo a newer bind on the still-empty object (${during})`, async () => {
+  const h = fixture();
+  if (during === "bind") {
+    h.hooks.write = async () => { throw new DocumentSurfaceGuardRejection(409, "surface_guard_changed"); };
+  } else {
+    h.hooks.select = async address => accepted({ ...address, accepted: false, blockedReason: "revision-mismatch" });
+  }
+  h.hooks.stop = async commandId => {
+    assert.equal(commandId, during === "bind" ? "vrata-cleanup:original-binding" : "vrata-cleanup:new-binding");
+    h.state.assignment = "competing-assignment";
+    return false;
+  };
+  await assert.rejects(h.present(), { message: "outcome-unknown" });
+  assert.equal(h.state.assignment, "competing-assignment");
+  assert.equal(h.state.object?.objectId, "created");
+  assert.deepEqual(h.writes().map(write => write.action), ["bind"]);
 });
 
 test("unavailable guard makes both presentation and document stop fail before mutating", async () => {
@@ -139,6 +158,14 @@ test("unavailable guard makes both presentation and document stop fail before mu
   await assert.rejects(h.present(), { message: "guard-unavailable" });
   await assert.rejects(h.actions.stopAndUnlink(object, h.assertActive), { message: "guard-unavailable" });
   assert.deepEqual(h.names(), ["read", "read"]);
+});
+
+test("a blank document object does not permit an unguarded stop or cross-type replacement", async () => {
+  const object = { ...makeObject("image", null), surfaceId: "screen" };
+  const h = fixture("pdf", object);
+  await assert.rejects(h.actions.stopAndUnlink(object, h.assertActive), { message: "guard-unavailable" });
+  await assert.rejects(h.present(), { message: "guard-unavailable" });
+  assert.deepEqual(h.names(), ["read"]);
 });
 
 test("lost successful select reads the actual show and library without writing again", async () => {

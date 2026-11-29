@@ -4827,12 +4827,12 @@ function canStopOnServer(object: SurfaceObjectAddress): boolean {
   return hasStopAuthority(object) && (!uncertain || !sameSurfaceObject(uncertain, activeMediaObjectForSurface(object.surfaceId)));
 }
 
-async function stopAddressedObject(address: SurfaceObjectAddress, reason: string): Promise<SurfaceCommandResult> {
+async function stopAddressedObject(address: SurfaceObjectAddress, reason: string, commandId?: string): Promise<SurfaceCommandResult> {
   const current = activeMediaObjectForSurface(address.surfaceId);
   if (!sameSurfaceObject(address, current) || !canStopOnServer(address)) throw new DocumentSurfaceFailure("surface-changed");
   let result: SurfaceCommandResult;
   try {
-    result = await mediaSurfaceCommands.stopObject(address.objectId, address.surfaceId, reason, address.revision);
+    result = await mediaSurfaceCommands.stopObject(address.objectId, address.surfaceId, reason, address.revision, commandId);
     if (result.accepted && (!result.commandId || result.surfaceId !== address.surfaceId || result.objectId !== address.objectId
       || result.revision !== address.revision)) throw new DocumentSurfaceFailure("stop-unconfirmed");
   } catch (error) {

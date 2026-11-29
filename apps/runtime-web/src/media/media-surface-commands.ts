@@ -169,8 +169,7 @@ export class MediaSurfaceCommandClient {
     });
   }
 
-  stopObject(objectId: string, surfaceId: string, kind = "stop", expectedRevision?: number): Promise<SurfaceCommandResult> {
-    const commandId = this.createCommandId(kind);
+  stopObject(objectId: string, surfaceId: string, kind = "stop", expectedRevision?: number, commandId = this.createCommandId(kind)): Promise<SurfaceCommandResult> {
     return this.sendAndWait(commandId, (client) => {
       sendSurfaceStopObjectCommand(client, {
         commandId,

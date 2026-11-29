@@ -43,6 +43,7 @@ import {
   type WaitingRoomRequestRecord
 } from "./storage.js";
 import { parseSurfaceGuardInternal, parseSurfaceGuardWrite, readPublishedDocumentSurface, surfaceGuardInternalPath } from "./document-surface-guard-http.js";
+import { DocumentSurfaceCleanupPending } from "./document-surface-guard-storage.js";
 
 import {
   isDevRoleQueryAllowed,
@@ -2499,16 +2500,16 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       const generation = await storage.activateSurfaceHandler(input.observedGeneration, input.instanceId);
       return generation ? json(response, 200, { generation }) : json(response, 409, { error: "surface_handler_replaced" });
     }
-    const { selection } = input;
-    if (!selection) {
+    const { effect } = input;
+    if (!effect) {
       const status = await storage.markSurfaceChanges(input);
       return json(response, status === "stale" ? 409 : 200, { status });
     }
     // The identity operation and the mark share one transaction: role and
-    // identity changes take the same parent room lock as the selection effect.
+    // identity changes take the same parent room lock as the guarded effect.
     const status = await (async () => {
-      if ("guard" in selection) {
-        return storage.withRoomIdentityEffect(selection.guard, async scoped => {
+      if ("guard" in effect) {
+        return storage.withRoomIdentityEffect(effect.guard, async scoped => {
           const room = await scoped.getRoom(input.roomId);
           if (!room || getManagedAccessBlockReason(room)) return "selection_changed";
           return scoped.markSurfaceChanges(input);
@@ -2518,9 +2519,9 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       if (!room) return "selection_changed";
       return storage.withLegacyRoomEffect({ tenantId: room.tenantId, roomId: room.roomId }, {}, async scoped => {
         const current = await scoped.getRoom(room.roomId);
-        const role = resolveEffectiveRoomRole(current, selection.actorId, selection.legacyRole);
-        if (!current || getSessionControlBlockReason(current, selection.actorId, role, true)
-          || !hasRoomPermission(getRoomPermissions(role), "document.present")) return "selection_changed";
+        const role = resolveEffectiveRoomRole(current, effect.actorId, effect.legacyRole);
+        if (!current || getSessionControlBlockReason(current, effect.actorId, role, true)
+          || !hasRoomPermission(getRoomPermissions(role), effect.permission)) return "selection_changed";
         return scoped.markSurfaceChanges(input);
       });
     })().catch(error => {
@@ -3428,10 +3429,16 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         const payload = (await parseBody<{ surfaceId?: unknown }>(request)) ?? {};
         const surfaceId = normalizeDocumentSurfaceId(payload.surfaceId);
         if (surfaceId === undefined) return json(response, 400, { error: "invalid_document_surface_id" });
-        const updated = await audit.effect(() => runGuardedRoomEffect(storage, actor, room, permission, async scoped => {
-          await requireRoomDocumentMode(scoped, room, document.contentType);
-          return scoped.updateRoomDocumentSurface(roomId, documentId, surfaceId);
-        }));
+        let updated;
+        try {
+          updated = await audit.effect(() => runGuardedRoomEffect(storage, actor, room, permission, async scoped => {
+            await requireRoomDocumentMode(scoped, room, document.contentType);
+            return scoped.updateRoomDocumentSurface(roomId, documentId, surfaceId);
+          }));
+        } catch (error) {
+          if (error instanceof DocumentSurfaceCleanupPending) return json(response, 409, { error: "surface_guard_changed" });
+          throw error;
+        }
         if (!updated) return json(response, 404, { error: "document_not_found" });
         metrics.documentSurfaceSelectionsTotal += 1;
         json(response, 200, { document: serializeRoomDocument(request, updated) });

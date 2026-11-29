@@ -4,6 +4,8 @@ import type { RoomEffectGuard } from "./identity/effect-write-guard.js";
 
 export const surfaceGuardInternalPath = "/api/internal/document-surface-guard";
 
+type SurfaceEffectPermission = "document.present" | "surface.stop-object";
+
 const uuid = (value: unknown): value is string =>
   typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 const identifier = (value: unknown): value is string =>
@@ -34,7 +36,8 @@ export function parseSurfaceGuardWrite(value: unknown): SurfaceGuardRequest | nu
 
 export function parseSurfaceGuardInternal(value: unknown): { action: "observe" }
   | { action: "activate"; observedGeneration: string; instanceId: string }
-  | ({ action: "mark"; selection: { actorId: string; legacyRole: RoomRole } | { guard: RoomEffectGuard } | null } & SurfaceMarkBatch) | null {
+  | ({ action: "mark"; effect: { actorId: string; legacyRole: RoomRole; permission: SurfaceEffectPermission }
+    | { guard: RoomEffectGuard } | null } & SurfaceMarkBatch) | null {
   const { action, generation, observedGeneration, instanceId, roomId, ordinal, changes, selectionAuthority } = record(value);
   if (action === "observe") return { action };
   if (action === "activate" && (observedGeneration === "0" || counter(observedGeneration)) && uuid(instanceId)) {
@@ -44,36 +47,44 @@ export function parseSurfaceGuardInternal(value: unknown): { action: "observe" }
   if (action !== "mark" || !identifier(roomId) || !counter(ordinal) || !Array.isArray(changes) || !changes.length || changes.length > 256) return null;
   const parsed: SurfaceMark[] = [];
   const seen = new Set<string>();
-  let selectedBy: string | null = null;
+  let effect: { actorId: string; permission: SurfaceEffectPermission } | null = null;
   for (const change of changes) {
-    const { surfaceId, stamp, previousStamp, transition, selection } = record(change);
+    const { surfaceId, stamp, previousStamp, transition, selection, cleanupBinding } = record(change);
     if (!identifier(surfaceId) || seen.has(surfaceId) || !uuid(stamp) || !uuid(previousStamp) || stamp === previousStamp) return null;
     seen.add(surfaceId);
     if (selection !== undefined) {
       const { actorId, objectId, documentId, checksum, assignment } = record(selection);
-      if (selectedBy !== null || transition !== undefined || !identifier(actorId) || !identifier(objectId) || !identifier(documentId)
+      if (effect || transition !== undefined || cleanupBinding !== undefined || !identifier(actorId) || !identifier(objectId) || !identifier(documentId)
         || !identifier(checksum) || !uuid(assignment)) return null;
-      selectedBy = actorId;
+      effect = { actorId, permission: "document.present" };
       parsed.push({ surfaceId, stamp, previousStamp, selection: { actorId, objectId, documentId, checksum, assignment } });
     } else if (transition === undefined) {
+      if (cleanupBinding !== undefined) return null;
       parsed.push({ surfaceId, stamp, previousStamp });
     } else {
       const { kind, actorId, commandId, objectId, documentId } = record(transition);
       if ((kind !== "create" && kind !== "stop") || !identifier(actorId) || !identifier(commandId) || !identifier(objectId)
         || (documentId !== null && !identifier(documentId))) return null;
-      parsed.push({ surfaceId, stamp, previousStamp, transition: { kind, actorId, commandId, objectId, documentId } });
+      const mark = { surfaceId, stamp, previousStamp, transition: { kind, actorId, commandId, objectId, documentId } } satisfies SurfaceMark;
+      if (cleanupBinding !== undefined) {
+        if (effect || kind !== "stop" || documentId !== null || !uuid(cleanupBinding) || commandId !== `vrata-cleanup:${cleanupBinding}`) return null;
+        effect = { actorId, permission: "surface.stop-object" };
+        parsed.push({ ...mark, cleanupBinding });
+      } else {
+        parsed.push(mark);
+      }
     }
   }
   const mark = { action, generation, instanceId, roomId, ordinal, changes: parsed } as const;
-  if (selectedBy === null) return selectionAuthority === undefined ? { ...mark, selection: null } : null;
+  if (!effect) return selectionAuthority === undefined ? { ...mark, effect: null } : null;
   const { legacyRole, tenantId, identityId, authEpoch, expiresAtSeconds } = record(selectionAuthority);
   if (isRoomRole(legacyRole) && tenantId === undefined && identityId === undefined) {
-    return { ...mark, selection: { actorId: selectedBy, legacyRole } };
+    return { ...mark, effect: { ...effect, legacyRole } };
   }
   if (legacyRole !== undefined || !identifier(tenantId) || !identifier(identityId) || !revision(authEpoch) || authEpoch === 0
     || !revision(expiresAtSeconds) || expiresAtSeconds === 0) return null;
-  const guard: RoomEffectGuard = { tenantId, roomId, identityId, participantId: selectedBy, authEpoch, expiresAtSeconds, permission: "document.present" };
-  return { ...mark, selection: { guard } };
+  const guard: RoomEffectGuard = { tenantId, roomId, identityId, participantId: effect.actorId, authEpoch, expiresAtSeconds, permission: effect.permission };
+  return { ...mark, effect: { guard } };
 }
 
 export async function readPublishedDocumentSurface(baseUrl: string | undefined, headers: Record<string, string>,

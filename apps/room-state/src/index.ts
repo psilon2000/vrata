@@ -34,7 +34,7 @@ import { getRoomSessionTokenSecret, isRotatedDevelopmentSession, verifyRoomSessi
 import { createIdentityProtocolReader, guardLegacySocket, SocketAuthorityError, type ReadIdentityProtocolPolicy } from "./identity-boundary.js";
 import { createRoomSessionV2Verifier, latestVerifiedRoomSession, latestVerifiedParticipantAuthority,
   type VerifiedParticipantAuthority, type VerifiedRoomSessionV2 } from "./identity-v2-session.js";
-import { createDocumentSurfaceGuard, guardedSelectAssignment, SurfaceGuardUnavailable, SurfaceHandlerReplaced,
+import { createDocumentSurfaceGuard, guardedSelectAssignment, guardedStopBinding, SurfaceGuardUnavailable, SurfaceHandlerReplaced,
   SurfaceSelectionChanged, surfaceGuardInternalPath } from "./document-surface-guard.js";
 
 import type { PresenceState } from "./schema.js";
@@ -1423,6 +1423,10 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
     }
 
     const alive = () => socket.readyState === socket.OPEN && authority.socketParticipants.has(socket);
+    const surfaceEffectAuthority = () => lastVerified ? {
+      tenantId: lastVerified.tenantId, identityId: lastVerified.identityId,
+      authEpoch: lastVerified.authEpoch, expiresAtSeconds: lastVerified.expiresAtSeconds
+    } : { legacyRole: access?.role ?? "guest" as const };
     const dispatch = async (raw: RawData) => {
       try {
         const payload = JSON.parse(String(raw)) as {
@@ -1501,9 +1505,21 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
             objectId: (typeof payload.objectId === "string" && payload.objectId.trim()) || "",
             expectedRevision: payload.expectedRevision
           };
-          const result = await guardedMutation(roomId, room => stopMediaObject(roomOrDefault(room, roomId), participantId, input).room,
+          const cleanup = guardedStopBinding(input.commandId);
+          let preview: MediaObjectCommandResultPayload | undefined;
+          const result = await guardedMutation(roomId, room => {
+            const projected = stopMediaObject(roomOrDefault(room, roomId), participantId, input);
+            preview = projected.result;
+            if (cleanup === null || (cleanup && !Number.isSafeInteger(input.expectedRevision))) throw new SurfaceSelectionChanged();
+            return projected.room;
+          },
             () => applyMediaObjectStopCommand(authority, roomId, participantId, input),
-            { alive, command: { kind: "stop", actorId: participantId, commandId: input.commandId } });
+            { alive, command: { kind: "stop", actorId: participantId, commandId: input.commandId },
+              guardedCleanup: cleanup ? { surfaceId: input.surfaceId, binding: cleanup, authority: surfaceEffectAuthority() } : undefined }
+          ).catch(error => {
+            if (!(error instanceof SurfaceSelectionChanged) || !preview) throw error;
+            return { ...preview, accepted: false, blockedReason: "revision-mismatch" as const };
+          });
           if (!result) return;
           sendToSocket(socket, {
             type: result.accepted ? "surface_command_result" : "access_denied",
@@ -1524,24 +1540,20 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           const changesContent = selectsDocument || patchType === "clear" || patchType === "create-note"
             || patchType === "update-note" || patchType === "delete-note" || patchType === "seek";
           const changedSurface = changesContent ? input.surfaceId?.trim() || "debug-main" : undefined;
-           const assignment = selectsDocument ? guardedSelectAssignment(input.commandId) : undefined;
+          const assignment = selectsDocument ? guardedSelectAssignment(input.commandId) : undefined;
           if (assignment === null) {
             const preview = projectMediaPatch(ensureRoom(authority, roomId), participantId, input, process.env).result;
             sendToSocket(socket, { type: "access_denied", result: { ...preview, accepted: false, blockedReason: "invalid-patch",
               revision: input.expectedRevision ?? null } });
             return;
           }
-          const selectionAuthority = lastVerified ? {
-            tenantId: lastVerified.tenantId, identityId: lastVerified.identityId,
-            authEpoch: lastVerified.authEpoch, expiresAtSeconds: lastVerified.expiresAtSeconds
-          } : { legacyRole: access?.role ?? "guest" as const };
           let preview: MediaObjectCommandResultPayload | undefined;
           const result = await guardedMutation(roomId, room => {
             const projected = projectMediaPatch(roomOrDefault(room, roomId), participantId, input, process.env);
             preview = projected.result;
             return projected.room;
           }, () => applyMediaObjectPatchCommand(authority, roomId, participantId, input),
-          { alive, changedSurface, guardedSelection: assignment ? { actorId: participantId, assignment, authority: selectionAuthority } : undefined }).catch(error => {
+          { alive, changedSurface, guardedSelection: assignment ? { actorId: participantId, assignment, authority: surfaceEffectAuthority() } : undefined }).catch(error => {
             if (!(error instanceof SurfaceSelectionChanged) || !preview) throw error;
             return { ...preview, accepted: false, blockedReason: "revision-mismatch", revision: input.expectedRevision ?? null };
           });
