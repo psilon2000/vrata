@@ -2,6 +2,7 @@ import type { RoomMediaModes, RoomTemplateCatalogRecord, RoomTemplateSnapshotV1,
 import type { SceneBundleCreateInput, SceneBundleRecord } from "./scene-bundle-storage.js";
 import type { PrivateSceneVersion } from "./private-scene-release.js";
 import type { ReferenceCatalogState, TemplateCatalogPointer } from "@vrata/templates";
+import type { SurfaceGuardInput, SurfaceGuardResult, SurfaceMarkBatch, SurfaceMarkResult } from "./document-surface-guard-storage.js";
 
 export interface TenantRecord {
   tenantId: string;
@@ -591,6 +592,8 @@ export interface Storage extends IntegrationStore {
   createRoomDocument(input: Omit<RoomDocumentRecord, "uploadedAt" | "deletedAt" | "deletedBy" | "linkedSurfaceId"> & { uploadedAt?: string; linkedSurfaceId?: string | null }): Promise<RoomDocumentRecord>;
   markRoomDocumentDeleted(roomId: string, documentId: string, deletedAt: string, deletedBy?: string | null): Promise<RoomDocumentRecord | null>;
   updateRoomDocumentSurface(roomId: string, documentId: string, linkedSurfaceId: string | null): Promise<RoomDocumentRecord | null>;
+  applyDocumentSurfaceGuard(input: SurfaceGuardInput): Promise<SurfaceGuardResult>;
+  markSurfaceChanges(input: SurfaceMarkBatch): Promise<SurfaceMarkResult>;
   createAsset(input: Partial<AssetRecord>): Promise<AssetRecord>;
   updateAsset(assetId: string, input: Partial<AssetRecord>): Promise<AssetRecord | null>;
   deleteAsset(assetId: string): Promise<boolean>;
@@ -613,7 +616,7 @@ export interface ExpectedRoomTemplateBinding {
 
 /** Only DB-only mutations and the tombstone read belong inside a room fence. */
 export type RoomEffectDatabase = Pick<Storage, "upsertRoomNote" | "deleteRoomNote" | "restoreRoomNoteVersion"
-  | "createRoomDocument" | "markRoomDocumentDeleted" | "updateRoomDocumentSurface" | "getRoomDocument"
+  | "createRoomDocument" | "markRoomDocumentDeleted" | "updateRoomDocumentSurface" | "applyDocumentSurfaceGuard" | "markSurfaceChanges" | "getRoomDocument"
   | "getPersonalRoomState" | "updatePersonalRoomState" | "setRoomSceneBundleUrl"
   | "listRoomInvites" | "revokeRoomInvite" | "listWaitingRoomRequests" | "updateWaitingRoomRequest" | "getRoom"
   | "addDiagnostic" | "addXrTelemetry">;

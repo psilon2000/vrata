@@ -34,6 +34,8 @@ import { getRoomSessionTokenSecret, isRotatedDevelopmentSession, verifyRoomSessi
 import { createIdentityProtocolReader, guardLegacySocket, SocketAuthorityError, type ReadIdentityProtocolPolicy } from "./identity-boundary.js";
 import { createRoomSessionV2Verifier, latestVerifiedRoomSession, latestVerifiedParticipantAuthority,
   type VerifiedParticipantAuthority, type VerifiedRoomSessionV2 } from "./identity-v2-session.js";
+import { createDocumentSurfaceGuard, guardedSelectAssignment, SurfaceGuardUnavailable, SurfaceHandlerReplaced,
+  SurfaceSelectionChanged, surfaceGuardInternalPath } from "./document-surface-guard.js";
 
 import type { PresenceState } from "./schema.js";
 import {
@@ -87,6 +89,7 @@ export interface RoomStateServer {
   participantAuthorities: Map<string, Map<string, VerifiedParticipantAuthority>>;
   v2Connections: Map<WebSocket, { roomId: string; participantId: string }>;
   publicHttpsOpens: Map<string, { binding: RemoteBrowserPublicHttpsBinding; participantId: string; phase: "pending" | "claimed" | "revoked"; url?: string }>;
+  surfaceGuard?: ReturnType<typeof createDocumentSurfaceGuard>;
 }
 
 const DISCONNECT_GRACE_MS = 1500;
@@ -418,7 +421,7 @@ function cancelPendingDisconnect(server: RoomStateServer, roomId: string, partic
 function scheduleDisconnectCleanup(server: RoomStateServer, roomId: string, participantId: string): void {
   cancelPendingDisconnect(server, roomId, participantId);
   const roomTimers = server.pendingDisconnects.get(roomId) ?? new Map<string, ReturnType<typeof setTimeout>>();
-  const timer = setTimeout(() => {
+  const cleanup = () => {
     const room = server.rooms.get(roomId);
     if (room) {
       for (const object of Object.values(room.mediaObjects.objects)) {
@@ -429,15 +432,30 @@ function scheduleDisconnectCleanup(server: RoomStateServer, roomId: string, part
       server.rooms.set(roomId, leaveRoom(room, participantId));
     }
     getRoomReliableStates(server, roomId).delete(participantId);
-    const nextRoomTimers = server.pendingDisconnects.get(roomId);
-    nextRoomTimers?.delete(participantId);
-    if (nextRoomTimers && nextRoomTimers.size === 0) {
-      server.pendingDisconnects.delete(roomId);
-    }
+    cancelPendingDisconnect(server, roomId, participantId);
     broadcastRoom(server, roomId);
-  }, DISCONNECT_GRACE_MS);
-  roomTimers.set(participantId, timer);
+  };
   server.pendingDisconnects.set(roomId, roomTimers);
+
+  function schedule(delayMs: number, first: boolean): void {
+    const timer = setTimeout(() => {
+      if (!server.surfaceGuard) { cleanup(); return; }
+      const stillDisconnected = () => server.pendingDisconnects.get(roomId)?.get(participantId) === timer;
+      void server.surfaceGuard.mutate(roomId, () => server.rooms.get(roomId),
+        room => room && leaveRoom(room, participantId), cleanup, { alive: stillDisconnected }).catch(error => {
+        if (!stillDisconnected()) return;
+        if (error instanceof SurfaceHandlerReplaced) {
+          cancelPendingDisconnect(server, roomId, participantId);
+          return;
+        }
+        if (first) logEvent({ service: "room-state", event: "disconnect_surface_cleanup_failed", roomId,
+          reason: error instanceof Error ? error.name : "unknown" });
+        schedule(Math.min(delayMs * 2, 30_000), false);
+      });
+    }, delayMs);
+    roomTimers.set(participantId, timer.unref());
+  }
+  schedule(DISCONNECT_GRACE_MS, true);
 }
 
 function hasOtherParticipantSocket(server: RoomStateServer, roomId: string, participantId: string, excludedSocket: WebSocket): boolean {
@@ -609,14 +627,18 @@ export function applyVerifiedParticipantAccess(server: RoomStateServer, current:
   return access;
 }
 
+function participantTemplateRoom(room: RoomState, roomId: string, access: ParticipantAccessState): RoomState {
+  const bound = applyRoomTemplateContext(room, access.roomTemplate);
+  return !access.roomTemplate && access.sceneMediaSurfaces
+    ? { ...bound, mediaObjects: registerSceneMediaSurfaces(bound.mediaObjects, roomId, access.sceneMediaSurfaces) }
+    : bound;
+}
+
 export function connectParticipant(server: RoomStateServer, roomId: string, participantId: string, socket: WebSocket, access: ParticipantAccessState = defaultAccess()): void {
   const latest = server.participantAuthorities.get(roomId)?.get(participantId);
   if (latest) access = { ...access, role: latest.role, permissions: [...latest.permissions] };
   const room = ensureRoom(server, roomId);
-  const bound = applyRoomTemplateContext(room, access.roomTemplate);
-  const configured = !access.roomTemplate && access.sceneMediaSurfaces
-    ? { ...bound, mediaObjects: registerSceneMediaSurfaces(bound.mediaObjects, roomId, access.sceneMediaSurfaces) }
-    : bound;
+  const configured = participantTemplateRoom(room, roomId, access);
   cancelPendingDisconnect(server, roomId, participantId);
   const next = joinWithAccess(configured, participantId, access);
   const sceneEffectSwitches = admitSceneEffectSwitches(next.sceneEffectSwitches, access);
@@ -666,16 +688,17 @@ export function applyPrivilegedRoomCommand(server: RoomStateServer, roomId: stri
   };
 }
 
-export function applyMediaObjectCreateCommand(server: RoomStateServer, roomId: string, participantId: string, input: {
+interface MediaCreateCommand {
   commandId?: string;
   surfaceId?: string;
   objectType?: string;
-}, featureEnv: NodeJS.ProcessEnv = process.env): MediaObjectCommandResultPayload {
-  const room = ensureRoom(server, roomId);
+  objectId?: string;
+}
+
+function projectMediaCreate(room: RoomState, participantId: string, input: MediaCreateCommand, featureEnv: NodeJS.ProcessEnv) {
   if (input.objectType?.trim() === REMOTE_BROWSER_OBJECT_TYPE && !isRemoteBrowserFeatureEnabled(featureEnv)) {
     const participant = room.participants.find((item) => item.participantId === participantId);
-    metrics.remoteBrowserDeniedTotal.set("disabled", (metrics.remoteBrowserDeniedTotal.get("disabled") ?? 0) + 1);
-    return {
+    return { room, result: {
       accepted: false,
       commandId: input.commandId?.trim() || randomUUID(),
       role: participant?.role ?? "guest",
@@ -685,15 +708,23 @@ export function applyMediaObjectCreateCommand(server: RoomStateServer, roomId: s
       objectId: null,
       objectType: REMOTE_BROWSER_OBJECT_TYPE,
       revision: null
-    };
+    } satisfies MediaObjectCommandResultPayload };
   }
-  const result = createMediaObject(room, participantId, {
+  return createMediaObject(room, participantId, {
     commandId: input.commandId?.trim() || randomUUID(),
     surfaceId: input.surfaceId?.trim() || "debug-main",
     objectType: input.objectType?.trim() || "surface-test-card",
-    objectId: randomUUID(),
+    objectId: input.objectId ?? randomUUID(),
     nowMs: Date.now()
   });
+}
+
+export function applyMediaObjectCreateCommand(server: RoomStateServer, roomId: string, participantId: string, input: MediaCreateCommand,
+  featureEnv: NodeJS.ProcessEnv = process.env): MediaObjectCommandResultPayload {
+  const result = projectMediaCreate(ensureRoom(server, roomId), participantId, input, featureEnv);
+  if (result.result.blockedReason === "feature-disabled") {
+    metrics.remoteBrowserDeniedTotal.set("disabled", (metrics.remoteBrowserDeniedTotal.get("disabled") ?? 0) + 1);
+  }
   server.rooms.set(roomId, result.room);
   if (input.objectType === PDF_PRESENTATION_OBJECT_TYPE) {
     if (result.result.accepted) metrics.presentationsStartedTotal += 1;
@@ -738,20 +769,20 @@ export function applyMediaObjectStopCommand(server: RoomStateServer, roomId: str
   return result.result;
 }
 
-export function applyMediaObjectPatchCommand(server: RoomStateServer, roomId: string, participantId: string, input: {
+interface MediaPatchCommand {
   commandId?: string;
   surfaceId?: string;
   objectId?: string;
   expectedRevision?: number;
   patch?: unknown;
-}, featureEnv: NodeJS.ProcessEnv = process.env): MediaObjectCommandResultPayload {
-  const room = ensureRoom(server, roomId);
+}
+
+function projectMediaPatch(room: RoomState, participantId: string, input: MediaPatchCommand, featureEnv: NodeJS.ProcessEnv) {
   const objectType = room.mediaObjects.objects[input.objectId?.trim() || ""]?.type;
   if (objectType === REMOTE_BROWSER_OBJECT_TYPE && !isRemoteBrowserFeatureEnabled(featureEnv)) {
     const participant = room.participants.find((item) => item.participantId === participantId);
     const object = room.mediaObjects.objects[input.objectId?.trim() || ""];
-    metrics.remoteBrowserDeniedTotal.set("disabled", (metrics.remoteBrowserDeniedTotal.get("disabled") ?? 0) + 1);
-    return {
+    return { room, result: {
       accepted: false,
       commandId: input.commandId?.trim() || randomUUID(),
       role: participant?.role ?? "guest",
@@ -761,9 +792,9 @@ export function applyMediaObjectPatchCommand(server: RoomStateServer, roomId: st
       objectId: input.objectId?.trim() || null,
       objectType,
       revision: object?.revision ?? null
-    };
+    } satisfies MediaObjectCommandResultPayload };
   }
-  const result = patchMediaObjectState(room, participantId, {
+  return patchMediaObjectState(room, participantId, {
     commandId: input.commandId?.trim() || randomUUID(),
     surfaceId: input.surfaceId?.trim() || "debug-main",
     objectId: input.objectId?.trim() || "",
@@ -771,6 +802,16 @@ export function applyMediaObjectPatchCommand(server: RoomStateServer, roomId: st
     patch: input.patch,
     nowMs: Date.now()
   });
+}
+
+export function applyMediaObjectPatchCommand(server: RoomStateServer, roomId: string, participantId: string, input: MediaPatchCommand,
+  featureEnv: NodeJS.ProcessEnv = process.env): MediaObjectCommandResultPayload {
+  const room = ensureRoom(server, roomId);
+  const objectType = room.mediaObjects.objects[input.objectId?.trim() || ""]?.type;
+  const result = projectMediaPatch(room, participantId, input, featureEnv);
+  if (result.result.blockedReason === "feature-disabled") {
+    metrics.remoteBrowserDeniedTotal.set("disabled", (metrics.remoteBrowserDeniedTotal.get("disabled") ?? 0) + 1);
+  }
   server.rooms.set(roomId, result.room);
   if (objectType === PDF_PRESENTATION_OBJECT_TYPE) {
     if (result.result.accepted && (input.patch as { type?: unknown } | undefined)?.type === "go-to-page") metrics.presentationPageChangesTotal += 1;
@@ -813,7 +854,7 @@ export function applyDocumentMediaObjectsCleanup(server: RoomStateServer, roomId
 
 export const applyPdfPresentationDocumentCleanup = applyDocumentMediaObjectsCleanup;
 
-export function applyRemoteBrowserExecutorPatchCommand(server: RoomStateServer, input: {
+type BrowserExecutorCommand = {
   roomId?: string;
   surfaceId?: string;
   objectId?: string;
@@ -821,10 +862,10 @@ export function applyRemoteBrowserExecutorPatchCommand(server: RoomStateServer, 
   executorInstanceId?: string;
   commandId?: string;
   patch?: unknown;
-}): MediaObjectCommandResultPayload {
-  const roomId = input.roomId?.trim() || "demo-room";
-  const room = ensureRoom(server, roomId);
-  const result = patchRemoteBrowserExecutorState(room, {
+};
+
+function projectExecutorPatch(room: RoomState, input: BrowserExecutorCommand) {
+  return patchRemoteBrowserExecutorState(room, {
     commandId: input.commandId?.trim() || randomUUID(),
     surfaceId: input.surfaceId?.trim() || "debug-main",
     objectId: input.objectId?.trim() || "",
@@ -833,11 +874,23 @@ export function applyRemoteBrowserExecutorPatchCommand(server: RoomStateServer, 
     patch: input.patch,
     nowMs: Date.now()
   });
+}
+
+export function applyRemoteBrowserExecutorPatchCommand(server: RoomStateServer, input: BrowserExecutorCommand): MediaObjectCommandResultPayload {
+  const roomId = input.roomId?.trim() || "demo-room";
+  const result = projectExecutorPatch(ensureRoom(server, roomId), input);
   server.rooms.set(roomId, result.room);
   if (result.result.accepted) {
     broadcastRoom(server, roomId);
   }
   return result.result;
+}
+
+function runRemoteBrowserExecutorPatch(server: RoomStateServer, input: BrowserExecutorCommand, alive?: () => boolean) {
+  const roomId = input.roomId?.trim() || "demo-room";
+  const commit = () => applyRemoteBrowserExecutorPatchCommand(server, input);
+  return server.surfaceGuard?.mutate(roomId, () => server.rooms.get(roomId),
+    room => projectExecutorPatch(room ?? createRoomState(roomId), input).room, commit, { alive }) ?? Promise.resolve(commit());
 }
 
 export function applySurfaceMediaAudioCommand(server: RoomStateServer, roomId: string, participantId: string, input: {
@@ -1107,8 +1160,9 @@ function forwardRemoteBrowserPatch(
   }
   const markUnavailable = () => {
     if (remotePatch.type === "open-url" && currentBrowserOpen(server, binding)?.object.state.status === "loading") {
-      applyRemoteBrowserExecutorPatchCommand(server, { ...binding, executorSessionId: binding.sessionId,
-        patch: { type: "mark-failed", errorCode: "executor_unavailable", inputEventId: `${binding.executorInstanceId}:forward-failed` } });
+      void runRemoteBrowserExecutorPatch(server, { ...binding, executorSessionId: binding.sessionId,
+        patch: { type: "mark-failed", errorCode: "executor_unavailable", inputEventId: `${binding.executorInstanceId}:forward-failed` } },
+      () => currentBrowserOpen(server, binding)?.object.state.status === "loading").catch(() => undefined);
     }
   };
   request.then((response) => {
@@ -1176,6 +1230,19 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
     internalToken: getInternalServiceToken(), readPolicy: readIdentityPolicy
   });
   const authority = createRoomStateServer();
+  const surfaceGuard = createDocumentSurfaceGuard({ baseUrl: process.env.API_INTERNAL_URL?.trim(), token: getInternalServiceToken(),
+    onReplaced: () => {
+      for (const roomClients of authority.clients.values()) {
+        for (const socket of roomClients) socket.close(1012, "room_state_replaced");
+      }
+    }
+  });
+  authority.surfaceGuard = surfaceGuard;
+  void surfaceGuard.warmUp().catch(() => undefined); // API may start after room-state; the next use retries registration.
+  const guardedMutation = <T>(roomId: string, project: (room: RoomState | undefined) => RoomState | undefined, commit: () => T,
+    options?: Parameters<typeof surfaceGuard.mutate>[4]) =>
+    surfaceGuard.mutate(roomId, () => authority.rooms.get(roomId), project, commit, options);
+  const roomOrDefault = (room: RoomState | undefined, roomId: string) => room ?? createRoomState(roomId);
   const httpServer = createServer((request, response) => {
     void (async () => {
       const id = requestId(request);
@@ -1228,6 +1295,14 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
         text(response, 200, roomStateMetricsText(authority));
         return;
       }
+      if (request.method === "GET" && url.pathname === surfaceGuardInternalPath) {
+        if (!isAuthorizedInternalRequest(request)) return json(response, 403, { error: "forbidden" });
+        const roomId = url.searchParams.get("roomId");
+        const surfaceId = url.searchParams.get("surfaceId");
+        if (!roomId || !surfaceId) return json(response, 400, { error: "invalid_surface_guard" });
+        const snapshot = await surfaceGuard.snapshot(roomId, surfaceId, () => authority.rooms.get(roomId)).catch(() => null);
+        return snapshot ? json(response, 200, snapshot) : json(response, 503, { error: "surface_guard_unavailable" });
+      }
       const documentMediaCleanupMatch = url.pathname.match(/^\/api\/internal\/rooms\/([^/]+)\/documents\/([^/]+)\/(media-objects|presentation)$/);
       if (request.method === "DELETE" && documentMediaCleanupMatch) {
         if (!isAuthorizedInternalRequest(request)) {
@@ -1241,7 +1316,8 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           json(response, 400, { error: "invalid_document_media_cleanup" });
           return;
         }
-        const removedCount = applyDocumentMediaObjectsCleanup(authority, roomId, documentId);
+        const removedCount = await guardedMutation(roomId, room => room && removeDocumentMediaObjects(room, documentId).room,
+          () => applyDocumentMediaObjectsCleanup(authority, roomId, documentId));
         json(response, 200, { removedCount });
         return;
       }
@@ -1299,7 +1375,7 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           return;
         }
         const payload = await parseBody<RemoteBrowserExecutorPatchRequest>(request);
-        const result = applyRemoteBrowserExecutorPatchCommand(authority, {
+        const input = {
           roomId: payload?.roomId,
           surfaceId: payload?.surfaceId,
           objectId: payload?.objectId,
@@ -1307,7 +1383,8 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           executorSessionId: decodeURIComponent(remoteBrowserSessionMatch[1] ?? ""),
           executorInstanceId: payload?.executorInstanceId,
           patch: payload?.patch
-        });
+        };
+        const result = (await runRemoteBrowserExecutorPatch(authority, input))!;
         json(response, result.accepted ? 200 : 409, { result });
         return;
       }
@@ -1345,7 +1422,8 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
       return;
     }
 
-    const dispatch = (raw: RawData) => {
+    const alive = () => socket.readyState === socket.OPEN && authority.socketParticipants.has(socket);
+    const dispatch = async (raw: RawData) => {
       try {
         const payload = JSON.parse(String(raw)) as {
           type?: string;
@@ -1398,13 +1476,18 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           return;
         }
         if (payload.type === "surface_create_object") {
+          const input = {
+            commandId: (typeof payload.commandId === "string" && payload.commandId.trim()) || randomUUID(),
+            surfaceId: typeof payload.surfaceId === "string" ? payload.surfaceId : undefined,
+            objectType: typeof payload.objectType === "string" ? payload.objectType : undefined,
+            objectId: randomUUID()
+          };
           const result = payload.probeOnly !== false
             ? applyPrivilegedRoomCommand(authority, roomId, participantId, "surface.create-object")
-            : applyMediaObjectCreateCommand(authority, roomId, participantId, {
-              commandId: typeof payload.commandId === "string" ? payload.commandId : undefined,
-              surfaceId: typeof payload.surfaceId === "string" ? payload.surfaceId : undefined,
-              objectType: typeof payload.objectType === "string" ? payload.objectType : undefined
-            });
+            : await guardedMutation(roomId, room => projectMediaCreate(roomOrDefault(room, roomId), participantId, input, process.env).room,
+              () => applyMediaObjectCreateCommand(authority, roomId, participantId, input),
+              { alive, command: { kind: "create", actorId: participantId, commandId: input.commandId } });
+          if (!result) return;
           sendToSocket(socket, {
             type: result.accepted ? "surface_command_result" : "access_denied",
             result
@@ -1412,12 +1495,16 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           return;
         }
         if (payload.type === "surface_stop_object") {
-          const result = applyMediaObjectStopCommand(authority, roomId, participantId, {
-            commandId: typeof payload.commandId === "string" ? payload.commandId : undefined,
-            surfaceId: typeof payload.surfaceId === "string" ? payload.surfaceId : undefined,
-            objectId: typeof payload.objectId === "string" ? payload.objectId : undefined,
+          const input = {
+            commandId: (typeof payload.commandId === "string" && payload.commandId.trim()) || randomUUID(),
+            surfaceId: (typeof payload.surfaceId === "string" && payload.surfaceId.trim()) || "debug-main",
+            objectId: (typeof payload.objectId === "string" && payload.objectId.trim()) || "",
             expectedRevision: payload.expectedRevision
-          });
+          };
+          const result = await guardedMutation(roomId, room => stopMediaObject(roomOrDefault(room, roomId), participantId, input).room,
+            () => applyMediaObjectStopCommand(authority, roomId, participantId, input),
+            { alive, command: { kind: "stop", actorId: participantId, commandId: input.commandId } });
+          if (!result) return;
           sendToSocket(socket, {
             type: result.accepted ? "surface_command_result" : "access_denied",
             result
@@ -1425,13 +1512,40 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           return;
         }
         if (payload.type === "surface_patch_object_state") {
-          const result = applyMediaObjectPatchCommand(authority, roomId, participantId, {
+          const input = {
             commandId: typeof payload.commandId === "string" ? payload.commandId : undefined,
             surfaceId: typeof payload.surfaceId === "string" ? payload.surfaceId : undefined,
             objectId: typeof payload.objectId === "string" ? payload.objectId : undefined,
             expectedRevision: typeof payload.expectedRevision === "number" ? payload.expectedRevision : undefined,
             patch: payload.patch
+          };
+          const patchType = (input.patch as { type?: unknown } | null)?.type;
+          const selectsDocument = patchType === "select-document" || patchType === "select-image" || patchType === "select-video";
+          const changesContent = selectsDocument || patchType === "clear" || patchType === "create-note"
+            || patchType === "update-note" || patchType === "delete-note" || patchType === "seek";
+          const changedSurface = changesContent ? input.surfaceId?.trim() || "debug-main" : undefined;
+           const assignment = selectsDocument ? guardedSelectAssignment(input.commandId) : undefined;
+          if (assignment === null) {
+            const preview = projectMediaPatch(ensureRoom(authority, roomId), participantId, input, process.env).result;
+            sendToSocket(socket, { type: "access_denied", result: { ...preview, accepted: false, blockedReason: "invalid-patch",
+              revision: input.expectedRevision ?? null } });
+            return;
+          }
+          const selectionAuthority = lastVerified ? {
+            tenantId: lastVerified.tenantId, identityId: lastVerified.identityId,
+            authEpoch: lastVerified.authEpoch, expiresAtSeconds: lastVerified.expiresAtSeconds
+          } : { legacyRole: access?.role ?? "guest" as const };
+          let preview: MediaObjectCommandResultPayload | undefined;
+          const result = await guardedMutation(roomId, room => {
+            const projected = projectMediaPatch(roomOrDefault(room, roomId), participantId, input, process.env);
+            preview = projected.result;
+            return projected.room;
+          }, () => applyMediaObjectPatchCommand(authority, roomId, participantId, input),
+          { alive, changedSurface, guardedSelection: assignment ? { actorId: participantId, assignment, authority: selectionAuthority } : undefined }).catch(error => {
+            if (!(error instanceof SurfaceSelectionChanged) || !preview) throw error;
+            return { ...preview, accepted: false, blockedReason: "revision-mismatch", revision: input.expectedRevision ?? null };
           });
+          if (!result) return;
           sendToSocket(socket, {
             type: result.accepted ? "surface_command_result" : "access_denied",
             result
@@ -1451,6 +1565,14 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           return;
         }
       } catch (error) {
+        if (error instanceof SurfaceHandlerReplaced) {
+          socket.close(1012, "room_state_replaced");
+          return;
+        }
+        if (error instanceof SurfaceGuardUnavailable) {
+          socket.close(1013, "surface_guard_unavailable");
+          return;
+        }
         logEvent({
           service: "room-state",
           env: process.env.NODE_ENV ?? "development",
@@ -1464,10 +1586,24 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
     };
     const onDenied = (event: { code: number; reason: string; queuedMessages: number; queuedBytes: number; errorKind?: string }) =>
       logEvent({ service: "room-state", event: "identity_boundary_denied", roomId, participantId, ...event });
+    const admit = async (admittedAccess: ParticipantAccessState) => {
+      try {
+        await guardedMutation(roomId, previous => {
+          const room = participantTemplateRoom(roomOrDefault(previous, roomId), roomId, admittedAccess);
+          const latest = authority.participantAuthorities.get(roomId)?.get(participantId);
+          return joinRoom(room, participantId, latest ? { ...admittedAccess, role: latest.role, permissions: [...latest.permissions] } : admittedAccess);
+        }, () => connectParticipant(authority, roomId, participantId, socket, admittedAccess),
+        { alive: () => socket.readyState === socket.OPEN });
+      } catch (error) {
+        if (error instanceof SurfaceHandlerReplaced) throw new SocketAuthorityError(1012, "room_state_replaced");
+        if (error instanceof SurfaceGuardUnavailable) throw new SocketAuthorityError(1013, "surface_guard_unavailable");
+        throw error;
+      }
+    };
     let verifiedAccess: ParticipantAccessState | null = null;
+    let lastVerified: VerifiedRoomSessionV2 | null = null;
     if (v2) {
       authority.v2Connections.set(socket, { roomId, participantId });
-      let lastVerified: VerifiedRoomSessionV2 | null = null;
       guardLegacySocket({ socket, roomId, onDenied, dispatch,
         // Reuse the bounded ordered socket bridge; v2 authorization is checked
         // against the real floor AND fresh API authority before every effect.
@@ -1476,18 +1612,30 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
             !authority.socketParticipants.has(socket)));
           if (socket.readyState !== socket.OPEN) throw new SocketAuthorityError(1008, "invalid_session_token");
           lastVerified = current;
-          verifiedAccess = applyVerifiedParticipantAccess(authority, { ...current,
+          const accessUpdate = { ...current,
             sceneMediaSurfaces: current.sceneMediaSurfaces ?? verifiedAccess?.sceneMediaSurfaces,
-            roomTemplate: current.roomTemplate ?? verifiedAccess?.roomTemplate });
+            roomTemplate: current.roomTemplate ?? verifiedAccess?.roomTemplate };
+          try {
+            verifiedAccess = await guardedMutation(roomId, previous => {
+              if (!previous) return previous; // Admission owns the first observable configuration.
+              const room = applyRoomMediaPolicy(previous, current.mediaPolicy);
+              const latest = latestVerifiedParticipantAuthority(authority.participantAuthorities.get(roomId)?.get(participantId), current);
+              const member = room.participants.find(participant => participant.participantId === participantId);
+              return member ? joinRoom(room, participantId, { role: latest.role, permissions: [...latest.permissions] }) : room;
+            }, () => applyVerifiedParticipantAccess(authority, accessUpdate), { alive: () => socket.readyState === socket.OPEN }) ?? null;
+          } catch (error) {
+            if (error instanceof SurfaceHandlerReplaced) throw new SocketAuthorityError(1012, "room_state_replaced");
+            throw error;
+          }
           return { minimumProtocolVersion: 1, roomRequiresV2: false };
         },
-        admit: () => {
+        admit: async () => {
           if (!verifiedAccess) throw new Error("identity_authority_unavailable");
-          connectParticipant(authority, roomId, participantId, socket, verifiedAccess);
+          await admit(verifiedAccess);
         }
       });
     } else guardLegacySocket({ socket, roomId, readPolicy: readIdentityPolicy, onDenied,
-      admit: () => connectParticipant(authority, roomId, participantId, socket, access!), dispatch });
+      admit: () => admit(access!), dispatch });
 
     socket.on("close", () => {
       metrics.socketDisconnectsTotal += 1;

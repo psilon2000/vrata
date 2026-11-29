@@ -37,12 +37,13 @@ const INSIDERS: readonly Caller[] = ["guest", "member", "host"];
  */
 type Policy = "public" | "room" | "restricted" | "host" | "closed" | "telemetry";
 
-interface Fixture { roomId: string; hostId: string; memberId: string; guestId: string }
+interface Fixture { roomId: string; hostId: string; memberId: string; guestId: string; documentId: string }
 /** `skip`: callers that do not run a probe, because the probe would change the room's own data for them. */
 interface Probe { method: string; path: (f: Fixture) => string; body?: (f: Fixture) => unknown; policy: Policy; skip?: readonly Caller[] }
 interface Route { pattern: string; probes: Probe[] }
 
 const room = (suffix: string) => (f: Fixture) => `/api/rooms/${f.roomId}${suffix}`;
+const surfaceGuard = (f: Fixture) => `/api/rooms/${f.roomId}/documents/${f.documentId}/surface-guard`;
 const ROUTES: Route[] = [
   { pattern: String.raw`^\/api\/rooms\/([^/]+)\/delivery-descriptor$`, probes: [{method:"POST",path:room("/delivery-descriptor"),policy:"closed"}] },
   // Scope helpers of the request boundary, not routes: the room and participant of a path, the routes it may defer.
@@ -60,8 +61,11 @@ const ROUTES: Route[] = [
   { pattern: String.raw`^\/api\/rooms\/([^/]+)\/(disable|enable)$`, probes: [{ method: "POST", path: room("/disable"), body: () => ({}), policy: "closed" }] },
   { pattern: String.raw`^\/api\/rooms\/([^/]+)\/documents$`, probes: [
     { method: "GET", path: room("/documents"), policy: "room" }] },
-  { pattern: String.raw`^\/api\/rooms\/([^/]+)\/documents\/([^/]+)(?:\/(download|presentation|content|surface))?$`, probes: [
-    { method: "GET", path: room(`/documents/${randomUUID()}/download`), policy: "restricted" }] },
+  { pattern: String.raw`^\/api\/rooms\/([^/]+)\/documents\/([^/]+)(?:\/(download|presentation|content|surface|surface-guard))?$`, probes: [
+    { method: "GET", path: room(`/documents/${randomUUID()}/download`), policy: "restricted" },
+    { method: "GET", path: f => `${surfaceGuard(f)}?surfaceId=debug-main`, policy: "host" },
+    { method: "POST", path: surfaceGuard,
+      body: () => ({ action: "rollback", surfaceId: "debug-main", assignment: randomUUID() }), policy: "host" }] },
   { pattern: String.raw`^\/api\/rooms\/([^/]+)\/host\/transfer$`, probes: [{ method: "POST", path: room("/host/transfer"), body: f => ({ participantId: f.memberId, expectedRevision: 9999 }), policy: "host" }] },
   { pattern: String.raw`^\/api\/rooms\/([^/]+)\/identity-recovery$`, probes: [{ method: "POST", path: room("/identity-recovery"), body: f => ({ participantId: f.hostId, role: "host" }), policy: "closed" }] },
   { pattern: String.raw`^\/api\/rooms\/([^/]+)\/invites$`, probes: [{ method: "POST", path: room("/invites"), body: () => ({ role: "guest" }), policy: "closed" }, { method: "GET", path: room("/invites"), policy: "restricted" }] },
@@ -182,9 +186,14 @@ test("managed room entry points refuse every caller outside the room, its role o
     assert.equal((await call("PUT", `/api/rooms/${roomA}/notes/shared`, { body: { content: SHARED_SECRET }, headers: callers.host })).status, 201);
     assert.ok([200, 201].includes((await call("PUT", `/api/rooms/${roomA}/notes/private`, { body: { content: PRIVATE_SECRET }, headers: callers.member })).status));
     assert.equal((await call("PUT", `/api/rooms/${roomA}/presence/${host.participantId}`, { body: { displayName: "Host", mode: "desktop" }, headers: callers.host })).status, 200);
-    const secrets = [SHARED_SECRET, PRIVATE_SECRET, host.participantId, member.participantId, guest.participantId, "Board meeting of A"];
+    const document = await storage.createRoomDocument({ roomId: roomA, tenantId: tenantA, documentId: randomUUID(),
+      filename: "Private matrix document.pdf", contentType: "application/pdf", sizeBytes: 4, checksum: "fixture-sha",
+      storageKey: "fixture/private-matrix.pdf", metadata: { kind: "pdf", pageCount: 1 } });
+    const secrets = [SHARED_SECRET, PRIVATE_SECRET, host.participantId, member.participantId, guest.participantId,
+      "Board meeting of A", document.filename];
 
-    const fixture: Fixture = { roomId: roomA, hostId: host.participantId, memberId: member.participantId, guestId: guest.participantId };
+    const fixture: Fixture = { roomId: roomA, hostId: host.participantId, memberId: member.participantId, guestId: guest.participantId,
+      documentId: document.documentId };
     const failures: string[] = [];
     const seen: string[] = [];
     // Insiders change the room only through host and room routes the matrix accepts; destructive host probes carry a

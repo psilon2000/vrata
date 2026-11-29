@@ -116,6 +116,8 @@ export function mapRoomNoteVersionRow(row: {
   };
 }
 
+export const documentAssignmentKey = "vrataSurfaceAssignment";
+
 export function mapRoomDocumentRow(row: {
   document_id: string;
   room_id: string;
@@ -130,8 +132,13 @@ export function mapRoomDocumentRow(row: {
   deleted_at?: string | Date | null;
   deleted_by?: string | null;
   linked_surface_id?: string | null;
-  metadata?: RoomDocumentMetadata | null;
+  metadata?: (RoomDocumentMetadata & { [documentAssignmentKey]?: string }) | null;
 }): RoomDocumentRecord {
+  let metadata: RoomDocumentMetadata = row.metadata ?? {};
+  if (row.metadata && Object.hasOwn(row.metadata, documentAssignmentKey)) {
+    const { [documentAssignmentKey]: _assignment, ...publicMetadata } = row.metadata;
+    metadata = publicMetadata;
+  }
   return {
     documentId: row.document_id,
     roomId: row.room_id,
@@ -141,7 +148,7 @@ export function mapRoomDocumentRow(row: {
     sizeBytes: Number(row.size_bytes),
     storageKey: row.storage_key,
     checksum: row.checksum,
-    metadata: row.metadata ?? {},
+    metadata,
     uploadedBy: row.uploaded_by ?? null,
     uploadedAt: isoString(row.uploaded_at) ?? new Date().toISOString(),
     deletedAt: isoString(row.deleted_at),

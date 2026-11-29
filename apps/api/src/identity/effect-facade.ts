@@ -22,6 +22,8 @@ export function createRoomEffectFacade(database: RoomEffectDatabase, options: {
     createRoomDocument: (...args) => invoke(() => database.createRoomDocument(...args)),
     markRoomDocumentDeleted: (...args) => invoke(() => database.markRoomDocumentDeleted(...args)),
     updateRoomDocumentSurface: (...args) => invoke(() => database.updateRoomDocumentSurface(...args)),
+    applyDocumentSurfaceGuard: (...args) => invoke(() => database.applyDocumentSurfaceGuard(...args)),
+    markSurfaceChanges: (...args) => invoke(() => database.markSurfaceChanges(...args)),
     getRoomDocument: (...args) => invoke(() => database.getRoomDocument(...args)),
     getRoom: (...args) => invoke(() => database.getRoom(...args)),
     getPersonalRoomState: (...args) => invoke(() => database.getPersonalRoomState(...args)),

@@ -41,7 +41,7 @@ function isPoseMessage(raw: RawData): boolean {
 /** Keeps a rollback server from accepting legacy writes after activation. */
 export function guardLegacySocket(input: {
   socket: WebSocket; roomId: string; readPolicy: ReadIdentityProtocolPolicy;
-  admit(): void; dispatch(raw: RawData): void; pollIntervalMs?: number; onDenied?(event: IdentityBoundaryDenial): void;
+  admit(): void | Promise<void>; dispatch(raw: RawData): unknown; pollIntervalMs?: number; onDenied?(event: IdentityBoundaryDenial): void;
 }): void {
   const { socket } = input;
   const queue: RawData[] = [];
@@ -86,7 +86,10 @@ export function guardLegacySocket(input: {
         // Pose traffic has a bounded session lease. Every effect-bearing command
         // performs a fresh policy read; it never reuses a cached protocol-1 result.
         if (!isPoseMessage(raw) && !await check()) break;
-        if (open()) input.dispatch(raw);
+        if (open()) {
+          const result = input.dispatch(raw);
+          if (result instanceof Promise) await result;
+        }
       }
     } catch {
       if (open()) close(1011, "room_state_command_failed");
@@ -104,7 +107,11 @@ export function guardLegacySocket(input: {
   socket.once("close", dispose);
   void (async () => {
     if (!await check() || !open()) return;
-    try { input.admit(); } catch { close(1008, "room_template_context_mismatch"); return; }
+    try { await input.admit(); } catch (error) {
+      if (error instanceof SocketAuthorityError) close(error.closeCode, error.closeReason);
+      else close(1008, "room_template_context_mismatch");
+      return;
+    }
     if (!open()) return;
     admitted = true;
     timer = setInterval(() => {

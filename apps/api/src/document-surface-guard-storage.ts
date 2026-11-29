@@ -1,0 +1,307 @@
+import { randomUUID } from "node:crypto";
+import type { Pool, PoolClient } from "pg";
+import { roomFenceTransaction } from "./identity/fence-transaction.js";
+import type { RoomDocumentRecord } from "./storage-contracts.js";
+import { documentAssignmentKey, mapRoomDocumentRow } from "./storage-row-mappers.js";
+
+export const initialSurfaceStamp = "00000000-0000-0000-0000-000000000000";
+
+export interface PublishedSurface {
+  generation: string;
+  stamp: string;
+  object: { objectId: string; type: string; revision: number; documentId: string | null; checksum: string | null } | null;
+}
+
+interface Transition {
+  kind: "create" | "stop";
+  actorId: string;
+  commandId: string;
+  objectId: string;
+  documentId: string | null;
+  previousStamp: string;
+}
+
+export interface SurfaceMark {
+  surfaceId: string;
+  stamp: string;
+  previousStamp: string;
+  transition?: Omit<Transition, "previousStamp">;
+  selection?: { actorId: string; objectId: string; documentId: string; checksum: string; assignment: string };
+}
+
+export interface SurfaceMarkBatch {
+  generation: string;
+  instanceId: string;
+  roomId: string;
+  ordinal: string;
+  changes: SurfaceMark[];
+}
+
+export type SurfaceGuardRequest =
+  | { action: "read" }
+  | { action: "bind"; generation: string; stamp: string; binding: string; assignment: string | null; objectId: string; revision: number;
+      createCommandId?: string; stopCommandId?: string }
+  | { action: "unlink"; generation: string; stamp: string; binding: string; assignment: string | null; stopCommandId: string }
+  | { action: "rollback"; assignment: string; stopCommandId?: string };
+
+export interface SurfaceGuardInput {
+  roomId: string;
+  documentId: string;
+  surfaceId: string;
+  actorId: string;
+  published: PublishedSurface;
+  request: SurfaceGuardRequest;
+  canRestore?: (document: RoomDocumentRecord) => boolean;
+}
+
+interface UndoBinding {
+  actorId: string;
+  documentId: string;
+  assignment: string;
+  stamp: string;
+  objectId: string;
+  created: boolean;
+  displaced: { documentId: string; assignment: string } | null;
+}
+
+interface GuardRow {
+  generation: string;
+  ordinal: string;
+  stamp: string;
+  transition: Transition | null;
+  preceding: Transition | null;
+  binding: string;
+  undo: UndoBinding | null;
+}
+
+type DocumentRow = Parameters<typeof mapRoomDocumentRow>[0] & { assignment: string | null };
+export type SurfaceGuardResult =
+  | { kind: "unavailable" | "changed" | "missing" }
+  | { kind: "snapshot"; binding: string; assignment: string | null; linkedSurfaceId: string | null }
+  | { kind: "applied"; document: RoomDocumentRecord; binding: string; assignment: string; restored: RoomDocumentRecord | null };
+
+export async function installDocumentSurfaceGuards(client: PoolClient): Promise<void> {
+  await client.query(`
+    create table if not exists room_surface_handler (
+      singleton boolean primary key check (singleton),
+      generation bigint not null check (generation > 0),
+      instance_id uuid not null
+    );
+    create table if not exists room_surface_guards (
+      room_id text not null references rooms(room_id) on delete cascade,
+      surface_id text not null,
+      generation bigint not null check (generation > 0),
+      ordinal bigint not null check (ordinal >= 0),
+      stamp uuid not null,
+      transition jsonb,
+      preceding jsonb,
+      binding uuid not null,
+      undo jsonb,
+      primary key (room_id, surface_id)
+    );
+  `);
+}
+
+export function lockRoomDocumentAssignments(database: PoolClient, roomId: string) {
+  return database.query("select pg_advisory_xact_lock(hashtextextended('vrata:room-document-surface:' || $1, 0))", [roomId]);
+}
+
+export async function readSurfaceHandlerGeneration(pool: Pool): Promise<string> {
+  const result = await pool.query<{ generation: string }>("select generation from room_surface_handler where singleton");
+  return result.rows[0]?.generation ?? "0";
+}
+
+export async function activateSurfaceHandler(pool: Pool, observedGeneration: string, instanceId: string): Promise<string | null> {
+  return roomFenceTransaction(pool, {}, async client => {
+    if (observedGeneration === "0") {
+      await client.query(`insert into room_surface_handler (singleton, generation, instance_id)
+        values (true, 1, $1) on conflict (singleton) do nothing`, [instanceId]);
+    } else {
+      await client.query(`update room_surface_handler set generation = generation + 1, instance_id = $2
+        where singleton and generation = $1 and instance_id <> $2`, [observedGeneration, instanceId]);
+    }
+    // Read the same process's receipt after either a successful write or a
+    // retry with a lost reply. A different winner cannot renew this receipt.
+    const result = await client.query<{ generation: string }>(`select generation from room_surface_handler
+      where singleton and instance_id = $1 for share`, [instanceId]);
+    return result.rows[0]?.generation ?? null;
+  });
+}
+
+async function isCurrentHandler(client: PoolClient, generation: string, instanceId?: string): Promise<boolean> {
+  // Take the lock even when the generation may be stale. A successful read
+  // and any dependent write commit on the same side of handler replacement.
+  const { rows } = await client.query<{ generation: string; instance_id: string }>(
+    "select generation, instance_id from room_surface_handler where singleton for share");
+  return rows[0]?.generation === generation && (!instanceId || rows[0].instance_id === instanceId);
+}
+
+export type SurfaceMarkResult = "marked" | "virtual" | "stale" | "selection_changed";
+
+export async function markSurfaceChanges(pool: Pool, input: SurfaceMarkBatch, effectClient?: PoolClient): Promise<SurfaceMarkResult> {
+  const { generation, instanceId, roomId, ordinal, changes } = input;
+  const apply = async (client: PoolClient) => {
+    // Match the document effect's lock order: parent, assignments, handler.
+    const persisted = await client.query("select 1 from rooms where room_id = $1 for key share", [roomId]);
+    await lockRoomDocumentAssignments(client, roomId);
+    if (!await isCurrentHandler(client, generation, instanceId)) return "stale";
+    if (!persisted.rowCount) return "virtual";
+    // Reject an entire delayed batch before touching any slot.
+    const stored = await client.query<GuardRow & { surface_id: string }>(`select * from room_surface_guards
+      where room_id = $1 and surface_id = any($2::text[]) and generation = $3`,
+    [roomId, changes.map(change => change.surfaceId), generation]);
+    if (stored.rows.some(row => BigInt(row.ordinal) >= BigInt(ordinal))) return "stale";
+    const bySurface = new Map(stored.rows.map(row => [row.surface_id, row]));
+    for (const { surfaceId, previousStamp, selection } of changes) {
+      if (!selection) continue;
+      const current = bySurface.get(surfaceId);
+      const undo = current?.undo;
+      if (current?.stamp !== previousStamp || undo?.stamp !== previousStamp || undo.assignment !== selection.assignment
+        || undo.actorId !== selection.actorId || undo.objectId !== selection.objectId || undo.documentId !== selection.documentId) {
+        return "selection_changed";
+      }
+      const document = await readDocument(client, roomId, selection.documentId);
+      if (document?.linked_surface_id !== surfaceId || document.assignment !== selection.assignment || document.checksum !== selection.checksum) {
+        return "selection_changed";
+      }
+    }
+    for (const change of changes) {
+      const { surfaceId, stamp, previousStamp } = change;
+      const current = bySurface.get(surfaceId);
+      const transition = change.transition && (current?.stamp ?? initialSurfaceStamp) === previousStamp
+        ? { ...change.transition, previousStamp } : null;
+      const preceding = transition ? current?.transition ?? null : null;
+      await client.query(`
+        insert into room_surface_guards (room_id, surface_id, generation, ordinal, stamp, transition, preceding, binding)
+        values ($1,$2,$3,$4,$5,$6,$7,$8)
+        on conflict (room_id, surface_id) do update set
+          generation = excluded.generation, ordinal = excluded.ordinal, stamp = excluded.stamp,
+          transition = excluded.transition, preceding = excluded.preceding,
+          undo = case when room_surface_guards.generation = $3 and not $9 then room_surface_guards.undo end
+      `, [roomId, surfaceId, generation, ordinal, stamp, transition, preceding, randomUUID(), Boolean(change.selection)]);
+    }
+    return "marked";
+  };
+  return effectClient ? apply(effectClient) : roomFenceTransaction(pool, {}, apply);
+}
+
+/** A legacy operation may use arbitrary valid IDs. Only bump already tracked slots. */
+export async function advanceDocumentBinding(client: PoolClient, roomId: string, ...surfaceIds: (string | null)[]): Promise<void> {
+  const targets = surfaceIds.filter((surfaceId): surfaceId is string => surfaceId !== null);
+  if (targets.length) await client.query(`update room_surface_guards set binding = $3, undo = null
+    where room_id = $1 and surface_id = any($2::text[])`, [roomId, targets, randomUUID()]);
+}
+
+async function readDocument(client: PoolClient, roomId: string, documentId: string): Promise<DocumentRow | undefined> {
+  return (await client.query<DocumentRow>(`select *, metadata ->> $3 as assignment from room_documents
+    where room_id = $1 and document_id = $2 and deleted_at is null for update`,
+  [roomId, documentId, documentAssignmentKey])).rows[0];
+}
+
+async function writeBinding(client: PoolClient, roomId: string, documentId: string, surfaceId: string | null, assignment: string) {
+  const { rows } = await client.query<DocumentRow>(`update room_documents
+    set linked_surface_id = $3, metadata = metadata || jsonb_build_object($4::text, $5::text)
+    where room_id = $1 and document_id = $2 returning *`,
+  [roomId, documentId, surfaceId, documentAssignmentKey, assignment]);
+  return mapRoomDocumentRow(rows[0]);
+}
+
+function stoppedBy(transition: Transition | null, stamp: string, actorId: string, commandId: string) {
+  return transition?.kind === "stop" && transition.previousStamp === stamp && transition.actorId === actorId && transition.commandId === commandId
+    ? transition : null;
+}
+
+function bindingTargetUnchanged(row: GuardRow, stamp: string, actorId: string, request: Extract<SurfaceGuardRequest, { action: "bind" }>): boolean {
+  if (!request.createCommandId) return request.stamp === stamp;
+  const step = row.transition;
+  if (row.generation !== request.generation || step?.kind !== "create" || step.actorId !== actorId
+    || step.commandId !== request.createCommandId || step.objectId !== request.objectId) return false;
+  return request.stopCommandId
+    ? Boolean(stoppedBy(row.preceding, request.stamp, actorId, request.stopCommandId))
+    : step.previousStamp === request.stamp;
+}
+
+export async function applyDocumentSurfaceGuard(client: PoolClient, input: SurfaceGuardInput): Promise<SurfaceGuardResult> {
+  const { roomId, surfaceId, documentId, actorId, published, request } = input;
+  await client.query("select 1 from rooms where room_id = $1 for key share", [roomId]);
+  await lockRoomDocumentAssignments(client, roomId);
+  if (!await isCurrentHandler(client, published.generation)) return { kind: "changed" };
+  if (request.action === "read") {
+    await client.query(`insert into room_surface_guards (room_id, surface_id, generation, ordinal, stamp, binding)
+      values ($1,$2,$3,0,$4,$5) on conflict (room_id,surface_id) do nothing`,
+    [roomId, surfaceId, published.generation, initialSurfaceStamp, randomUUID()]);
+  }
+  const row = (await client.query<GuardRow>("select * from room_surface_guards where room_id = $1 and surface_id = $2",
+    [roomId, surfaceId])).rows[0];
+  if (!row) return { kind: "changed" };
+  const stamp = row.generation === published.generation ? row.stamp : initialSurfaceStamp;
+  if (stamp !== published.stamp) return { kind: "changed" };
+  const document = await readDocument(client, roomId, documentId);
+  if (!document) return { kind: "missing" };
+  if (request.action === "read") {
+    return { kind: "snapshot", binding: row.binding, assignment: document.assignment, linkedSurfaceId: document.linked_surface_id ?? null };
+  }
+  if ("generation" in request && request.generation !== published.generation) return { kind: "changed" };
+  if (request.assignment !== document.assignment) return { kind: "changed" };
+
+  let destination: string | null = null;
+  let restore: UndoBinding["displaced"] = null;
+  let undo: UndoBinding | null = null;
+  const assignment = randomUUID();
+  if (request.action === "bind") {
+    const object = published.object;
+    if (request.binding !== row.binding || !bindingTargetUnchanged(row, stamp, actorId, request) || object?.objectId !== request.objectId
+      || object.revision !== request.revision || (document.linked_surface_id && document.linked_surface_id !== surfaceId)) {
+      return { kind: "changed" };
+    }
+    const kinds: Record<string, string> = { pdf: "pdf-presentation", image: "image-viewer", video: "video-player" };
+    if (!document.metadata?.kind || kinds[document.metadata.kind] !== object.type) return { kind: "changed" };
+    const previous = (await client.query<{ document_id: string }>(`select document_id from room_documents
+      where room_id = $1 and linked_surface_id = $2 and deleted_at is null`, [roomId, surfaceId])).rows;
+    if (previous.length > 1) return { kind: "changed" };
+    let displaced: UndoBinding["displaced"] = null;
+    if (previous[0]) {
+      const previousId = previous[0].document_id;
+      const displacement = previousId === documentId ? assignment : randomUUID();
+      if (previousId !== documentId) await writeBinding(client, roomId, previousId, null, displacement);
+      displaced = { documentId: previousId, assignment: displacement };
+    }
+    destination = surfaceId;
+    undo = { actorId, documentId, assignment, stamp, objectId: object.objectId, created: Boolean(request.createCommandId), displaced };
+  } else {
+    if (document.linked_surface_id !== surfaceId || row.generation !== published.generation) return { kind: "changed" };
+    if (request.action === "unlink") {
+      const stop = stoppedBy(row.transition, request.stamp, actorId, request.stopCommandId);
+      if (request.binding !== row.binding || published.object !== null || stop?.documentId !== documentId) return { kind: "changed" };
+    } else {
+      const previous = row.undo;
+      if (!previous || previous.actorId !== actorId || previous.documentId !== documentId || previous.assignment !== document.assignment) {
+        return { kind: "changed" };
+      }
+      const stop = request.stopCommandId ? stoppedBy(row.transition, previous.stamp, actorId, request.stopCommandId) : null;
+      const untouched = !previous.created && !request.stopCommandId && previous.stamp === stamp && published.object?.objectId === previous.objectId;
+      const stoppedBlank = previous.created && published.object === null && stop?.objectId === previous.objectId && stop?.documentId === null;
+      if (!untouched && !stoppedBlank) return { kind: "changed" };
+      restore = previous.displaced;
+      if (restore?.documentId === documentId) destination = surfaceId;
+    }
+  }
+
+  const updated = await writeBinding(client, roomId, documentId, destination, assignment);
+  let restored: RoomDocumentRecord | null = null;
+  if (restore) {
+    if (restore.documentId === documentId) restored = updated;
+    else {
+      const candidate = await readDocument(client, roomId, restore.documentId);
+      if (candidate && !candidate.linked_surface_id && candidate.assignment === restore.assignment && input.canRestore?.(mapRoomDocumentRow(candidate))) {
+        restored = await writeBinding(client, roomId, restore.documentId, surfaceId, randomUUID());
+      }
+    }
+  }
+  const binding = randomUUID();
+  await client.query(`update room_surface_guards set generation = $3, ordinal = case when generation = $3 then ordinal else 0 end,
+    stamp = $4, binding = $5, undo = $6, transition = case when generation = $3 then transition end,
+    preceding = case when generation = $3 then preceding end where room_id = $1 and surface_id = $2`,
+  [roomId, surfaceId, published.generation, stamp, binding, undo]);
+  return { kind: "applied", document: updated, binding, assignment, restored };
+}

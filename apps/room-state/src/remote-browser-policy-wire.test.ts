@@ -33,6 +33,7 @@ test("wire applies the server mode, consumes starts only once, and fences a rene
   const stops: RemoteBrowserPublicHttpsBinding[] = [];
   const legacyStarts: unknown[] = [];
   const peer = createServer(async (request, response) => {
+    if (request.url === "/api/internal/document-surface-guard") { response.writeHead(404).end(); return; }
     const data: Buffer[] = [];
     for await (const chunk of request) data.push(chunk);
     const body = JSON.parse(Buffer.concat(data).toString());
