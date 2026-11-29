@@ -93,7 +93,7 @@ for (const failure of ["rejected", "thrown"] as const) {
     await click;
     assert.equal(h.ui.documentMediaLoopInput.checked, false);
     assert.equal(h.ui.documentMediaLoopInput.disabled, false);
-    assert.equal(h.status.textContent, `Media control failed: ${failure === "thrown" ? "surface_command_timeout" : "missing-permission"}`);
+    assert.equal(h.status.textContent, "The media control could not be confirmed.");
   });
 }
 
@@ -148,7 +148,7 @@ test("a newer room-state revision replaces the requested value", async (t) => {
   assert.equal(h.ui.documentMediaLoopInput.checked, false);
   h.command.resolve(accepted({ accepted: false, blockedReason: "revision-mismatch", revision: 13 })); await click;
   assert.equal(h.ui.documentMediaLoopInput.checked, false);
-  assert.equal(h.status.textContent, "Media control failed: revision-mismatch");
+  assert.equal(h.status.textContent, "The media control could not be confirmed.");
 });
 
 test("an accepted request without a room-state update falls back to the room-state value", async (t) => {

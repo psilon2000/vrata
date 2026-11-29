@@ -19,6 +19,15 @@ const messageKeys: Partial<Record<string, MessageKey>> = {
   "capture-ended": "meeting.transition.capture-ended",
   "capture-cancelled": "meeting.transition.capture-cancelled",
   "stop-unconfirmed": "meeting.transition.stop-unconfirmed",
+  "stop-rejected": "meeting.transition.stop-rejected",
+  "guard-unavailable": "meeting.transition.guard-unavailable",
+  "file-on-other-surface": "meeting.transition.file-on-other-surface",
+  "document-rejected": "meeting.transition.document-rejected",
+  "outcome-unknown": "meeting.transition.outcome-unknown",
+  "document-current": "meeting.transition.document-current",
+  "stopped-binding-unconfirmed": "meeting.transition.stopped-binding-unconfirmed",
+  "show-stopped": "meeting.transition.show-stopped",
+  "capture-local-only": "meeting.transition.capture-local-only",
   "start-unconfirmed": "meeting.transition.start-unconfirmed",
   cancelled: "meeting.transition.cancelled"
 };
@@ -32,17 +41,24 @@ const phaseKeys: Record<MeetingToolTransitionState["phase"], MessageKey | null> 
 };
 const contentNames: Record<string, MessageKey> = {
   "pdf-presentation": "meeting.replace.pdf", "screen-share": "meeting.replace.share", "image-viewer": "meeting.replace.image",
-  "video-player": "meeting.replace.video", "whiteboard": "meeting.replace.board", "markdown-board": "meeting.replace.sticky"
+  "video-player": "meeting.replace.video", "whiteboard": "meeting.replace.board", "markdown-board": "meeting.replace.sticky",
+  "remote-browser": "meeting.replace.browser"
 };
-const safeLabel = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ").trim().slice(0, 80) || t("nav.surfaceFallback");
+const safeLabel = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ").trim().slice(0, 100);
+export function meetingContentLabel(type: string, filename?: string | null): string {
+  const kind = t(Object.hasOwn(contentNames, type) ? contentNames[type] : "meeting.replace.content");
+  return filename ? `${kind}: ${safeLabel(filename)}` : kind;
+}
 export function meetingToolMessage(code: string): string {
   const key = Object.hasOwn(messageKeys, code) ? messageKeys[code] : undefined;
   return t(key ?? "meeting.transition.operation-unconfirmed");
 }
 
-export function createMeetingToolUi(input: { document: Document; confirm(): Promise<void>; cancel(): void; restoreFocus(initiator: HTMLElement | null): void }) {
+export function createMeetingToolUi(input: { document: Document; participantName?(id: string): string | undefined;
+  confirm(): Promise<void>; cancel(): void; restoreFocus(initiator: HTMLElement | null): void }) {
   const document = input.document;
   const dialog = document.querySelector<HTMLDialogElement>("#meeting-replace-dialog")!;
+  const title = document.getElementById("meeting-replace-title")!;
   const explanation = document.getElementById("meeting-replace-explanation")!;
   const confirm = document.querySelector<HTMLButtonElement>("#meeting-replace-confirm")!;
   const cancel = document.querySelector<HTMLButtonElement>("#meeting-replace-cancel")!;
@@ -52,7 +68,12 @@ export function createMeetingToolUi(input: { document: Document; confirm(): Prom
   let statusState: MeetingToolTransitionState | null = null;
   const updateStatus = (state: MeetingToolTransitionState) => {
     const key = phaseKeys[state.phase];
-    const text = state.message ? meetingToolMessage(state.message) : key ? t(key) : "";
+    let text = state.message ? meetingToolMessage(state.message) : key ? t(key) : "";
+    if (state.messageSurface) {
+      text = state.afterStop && state.message !== "document-current" && state.message !== "stopped-binding-unconfirmed"
+        ? t("meeting.transition.afterStop", { surface: safeLabel(state.messageSurface), message: text })
+        : t("meeting.show.addressed", { surface: safeLabel(state.messageSurface), message: text });
+    }
     if (status.textContent !== text) status.textContent = text;
   };
   onLocaleChange(() => {
@@ -77,14 +98,22 @@ export function createMeetingToolUi(input: { document: Document; confirm(): Prom
     render(state: MeetingToolTransitionState) {
       confirming = state.phase === "confirm";
       if (state.phase === "confirm" && state.plan) {
-        const old = t(contentNames[state.plan.previous?.type ?? ""] ?? "meeting.replace.content");
-        const next = t(state.plan.intent.kind === "board" ? "meeting.replace.board" : state.plan.intent.kind === "screen" ? "meeting.replace.share" : "meeting.replace.document");
-        const replacesBoard = state.plan.previous?.type === "markdown-board" || state.plan.previous?.type === "whiteboard";
+        const { intent, previous, label, replace } = state.plan;
+        const clear = intent.kind === "clear-board";
+        const owner = previous && input.participantName?.(previous.ownerParticipantId);
+        const old = meetingContentLabel(previous?.type ?? "", previous?.filename) + (owner ? ` · ${safeLabel(owner)}` : "");
+        const next = intent.kind === "document" ? meetingContentLabel(intent.objectType, intent.filename)
+          : meetingContentLabel(intent.kind === "sticky" ? "markdown-board" : intent.kind === "screen" ? "screen-share" : "whiteboard");
+        const replacesBoard = previous?.type === "markdown-board" || previous?.type === "whiteboard";
         const boardMessage = state.plan.keepsWhiteboardStrokes
           ? t("meeting.replace.keepStrokes")
           : replacesBoard ? t("meeting.replace.removeStrokes") : "";
-        explanation.textContent = t("meeting.replace.question", { old, next, surface: safeLabel(state.plan.label) }) + boardMessage;
-        confirm.textContent = t(state.plan.intent.kind === "screen" ? "meeting.replace.chooseScreen" : "meeting.replace.confirm");
+        const surface = safeLabel(label) || t("nav.surfaceFallback");
+        title.textContent = t(clear ? "meeting.board.clearTitle" : "meeting.replace.title");
+        explanation.textContent = clear ? t("meeting.board.clearExplanation", { surface })
+          : t(replace ? "meeting.replace.question" : "meeting.replace.selectQuestion", { old, next, surface }) + boardMessage;
+        confirm.textContent = t(clear ? "meeting.board.clear" : intent.kind === "screen" ? "meeting.replace.chooseScreen"
+          : replace ? "meeting.replace.confirm" : "meeting.replace.select");
         if (!dialog.open) { restoreFocus = document.activeElement as HTMLElement | null; dialog.showModal(); cancel.focus(); }
       } else if (dialog.open) { dialog.close(); restore(); }
       statusState = state;

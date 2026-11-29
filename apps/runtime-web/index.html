@@ -114,6 +114,13 @@
             <button id="stand-up" type="button" hidden data-i18n="audio.standUp">Stand up</button>
           </div>
         </header>
+        <div class="meeting-shows">
+          <details id="meeting-active-shows" hidden>
+            <summary></summary>
+            <ul id="meeting-active-shows-list"></ul>
+          </details>
+          <p id="meeting-show-stop-status" class="meeting-tool-status" role="status"></p>
+        </div>
         <div class="meeting-workspace">
           <nav id="meeting-nav" class="meeting-nav" aria-label="Meeting tools" data-i18n-aria-label="nav.label">
             <div class="meeting-panel-header meeting-compact-only">
@@ -262,33 +269,33 @@
             <p id="meeting-presentation-target" class="meeting-target-status"></p>
             <button id="meeting-use-presentation-surface" type="button" aria-describedby="meeting-presentation-target" hidden>Use presentation surface</button>
           <div id="documents-panel" class="documents-panel" hidden>
-            <div class="documents-title">Documents</div>
-            <label for="document-upload-input">Upload PDF, image, video, or text</label>
+            <div class="documents-title" data-i18n="meeting.media.library">Room library</div>
+            <label for="document-upload-input" data-i18n="meeting.media.import">Upload PDF, image, video, or text</label>
             <input id="document-upload-input" type="file" aria-describedby="document-upload-policy" accept="application/pdf,image/png,image/jpeg,image/webp,video/mp4,video/webm,text/plain,.pdf,.png,.jpg,.jpeg,.webp,.mp4,.webm,.txt" />
             <p id="document-upload-policy" class="document-upload-policy">Checking server upload limits…</p>
-            <button id="document-upload-button" type="button">Upload document</button>
-            <label for="document-select">Room library</label>
+            <button id="document-upload-button" type="button" data-i18n="meeting.media.upload">Upload document</button>
+            <label for="document-select" data-i18n="meeting.media.library">Room library</label>
             <select id="document-select" disabled>
               <option value="">No documents</option>
             </select>
             <div class="documents-actions">
-              <button id="document-download-button" type="button" disabled>Download selected</button>
-              <button id="document-surface-button" type="button" disabled>Select for surface</button>
-              <button id="document-delete-button" type="button" disabled>Delete selected</button>
-              <button id="document-refresh-button" type="button">Refresh library</button>
+              <button id="document-download-button" type="button" disabled data-i18n="meeting.media.download">Download selected</button>
+              <button id="document-delete-button" type="button" disabled data-i18n="meeting.media.delete">Delete selected</button>
+              <button id="document-refresh-button" type="button" data-i18n="meeting.media.refresh">Refresh library</button>
             </div>
+            <button id="document-surface-button" type="button" disabled>Select for surface</button>
             <progress id="document-operation-progress" aria-label="Document operation" hidden></progress>
             <div id="document-status" class="audio-device-status" role="status" aria-live="polite">Documents loading...</div>
             <div id="presentation-controls" class="presentation-controls" hidden>
-              <div class="presentation-controls-title">PDF presentation</div>
+              <div class="presentation-controls-title" data-i18n="meeting.replace.pdf">PDF presentation</div>
               <div class="documents-actions">
-                <button id="presentation-prev" type="button" disabled>Previous</button>
+                <button id="presentation-prev" type="button" disabled data-i18n="meeting.media.prev">Previous</button>
                 <span id="presentation-page-label">Page 1 / 1</span>
-                <button id="presentation-next" type="button" disabled>Next</button>
+                <button id="presentation-next" type="button" disabled data-i18n="meeting.media.next">Next</button>
                 <button id="presentation-large" type="button" disabled aria-pressed="false">Large mode</button>
-                <button id="presentation-stop" type="button" disabled>Stop presentation</button>
+                <button id="presentation-stop" type="button" disabled data-i18n="meeting.media.pdfStop">Stop presentation</button>
               </div>
-              <div id="presentation-thumbnails" class="presentation-thumbnails" aria-label="Slide thumbnails"></div>
+              <div id="presentation-thumbnails" class="presentation-thumbnails" aria-label="Slide thumbnails" data-i18n-aria-label="meeting.media.slides"></div>
               <div id="presentation-status" class="audio-device-status" role="status" aria-live="polite">Presentation idle</div>
             </div>
             <div id="document-media-controls" class="presentation-controls" hidden>
@@ -296,17 +303,17 @@
               <div class="documents-actions">
                 <button id="document-media-play" type="button" disabled>Play</button>
                 <button id="document-media-fit" type="button" disabled>Cover</button>
-                <label id="document-media-loop-label"><input id="document-media-loop" type="checkbox" disabled /> Loop</label>
-                <button id="document-media-stop" type="button" disabled>Stop media</button>
+                <label id="document-media-loop-label"><input id="document-media-loop" type="checkbox" disabled /> <span data-i18n="meeting.media.loop">Loop</span></label>
+                <button id="document-media-stop" type="button" disabled data-i18n="meeting.media.stop">Stop media</button>
               </div>
-              <input id="document-media-seek" type="range" min="0" max="1000" value="0" disabled aria-label="Video position" />
+              <input id="document-media-seek" type="range" min="0" max="1000" value="0" disabled aria-label="Video position" data-i18n-aria-label="meeting.media.videoPosition" />
               <div id="document-media-time" class="audio-device-status">00:00 / 00:00</div>
               <div id="document-media-status" class="audio-device-status" role="status" aria-live="polite">Media idle</div>
             </div>
           </div>
            <div class="controls meeting-share-controls">
              <button id="start-share" disabled>Start Share</button>
-            <button id="stop-share" disabled>Stop Share</button>
+            <button id="stop-share" disabled data-i18n="meeting.media.shareStop">Stop screen share</button>
           </div>
           <div id="surface-audio-control" class="surface-audio-control" hidden>
             <label class="surface-audio-toggle" for="surface-audio-enabled">
@@ -367,22 +374,23 @@
             <p id="meeting-board-status" class="meeting-tool-status"></p>
             <p id="meeting-board-target" class="meeting-target-status"></p>
             <button id="meeting-use-board-surface" type="button" aria-describedby="meeting-board-target" hidden>Use board surface</button>
+            <p id="meeting-drawing-status" class="meeting-tool-status"></p>
           <div class="controls">
-            <button id="start-whiteboard" disabled>Start Board</button>
+            <button id="start-whiteboard" disabled data-i18n="meeting.board.start">Start Board</button>
             <button id="draw-whiteboard" disabled aria-pressed="false">Draw: Off</button>
-            <button id="clear-whiteboard" disabled>Clear Board</button>
-            <button id="stop-whiteboard" disabled>Stop Board</button>
-            <button id="start-markdown-board" disabled>Start Sticky Board</button>
+            <button id="clear-whiteboard" disabled data-i18n="meeting.board.clear">Clear whiteboard</button>
+            <button id="stop-whiteboard" disabled data-i18n="meeting.board.stop">Stop Board</button>
+            <button id="start-markdown-board" disabled data-i18n="meeting.board.stickyStart">Start Sticky Board</button>
           </div>
           <div id="markdown-board-control" class="markdown-board-panel" hidden>
-            <label for="markdown-board-note-text">Sticky note Markdown</label>
+            <label for="markdown-board-note-text" data-i18n="meeting.board.stickyText">Sticky note Markdown</label>
             <textarea id="markdown-board-note-text" rows="3" maxlength="2000" placeholder="# Decision\n- next step"></textarea>
             <div class="controls compact-controls">
-              <button id="add-sticky-note" type="button" disabled>Add Note</button>
-              <button id="update-sticky-note" type="button" disabled>Update Last</button>
-              <button id="move-sticky-note" type="button" disabled>Move Last</button>
-              <button id="delete-sticky-note" type="button" disabled>Delete Last</button>
-              <button id="stop-markdown-board" type="button" disabled>Stop Sticky Board</button>
+              <button id="add-sticky-note" type="button" disabled data-i18n="meeting.board.stickyAdd">Add Note</button>
+              <button id="update-sticky-note" type="button" disabled data-i18n="meeting.board.stickyUpdateLast">Update Last</button>
+              <button id="move-sticky-note" type="button" disabled data-i18n="meeting.board.stickyMoveLast">Move Last</button>
+              <button id="delete-sticky-note" type="button" disabled data-i18n="meeting.board.stickyDeleteLast">Delete Last</button>
+              <button id="stop-markdown-board" type="button" disabled data-i18n="meeting.board.stickyStop">Stop Sticky Board</button>
             </div>
             <div id="markdown-board-status" class="audio-device-status" role="status" aria-live="polite">Sticky board idle</div>
           </div>

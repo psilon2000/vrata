@@ -177,8 +177,8 @@ test("M1.8 screen share and whiteboard run on independent surfaces", async ({ br
       const hostDebug = await readDebug(host);
       const memberDebug = await readDebug(member);
       return {
-        hostStrokes: hostDebug?.whiteboard?.strokeCount ?? null,
-        memberStrokes: memberDebug?.whiteboard?.strokeCount ?? null,
+        hostStrokes: whiteboardStrokeCount(hostDebug, WHITEBOARD_SURFACE_ID),
+        memberStrokes: whiteboardStrokeCount(memberDebug, WHITEBOARD_SURFACE_ID),
         inputSurface: memberDebug?.surfaceInput?.lastEvent?.surfaceId ?? null,
         inputSource: memberDebug?.surfaceInput?.lastEvent?.source ?? null
       };
@@ -192,14 +192,15 @@ test("M1.8 screen share and whiteboard run on independent surfaces", async ({ br
       inputSource: "xr-controller"
     });
 
-    await openMeetingPanel(host, "present");
-    await host.click("#stop-share");
+    await host.locator("#meeting-active-shows summary").click();
+    await host.locator(`#meeting-active-shows [data-stop-surface="${MAIN_SURFACE_ID}"]`).click();
+    await expect(host.locator("#media-surface-select")).toHaveValue(WHITEBOARD_SURFACE_ID);
     await expect.poll(async () => {
       const debug = await readDebug(member);
       return {
         mainObject: surfaceObjectType(debug, MAIN_SURFACE_ID),
         boardObject: surfaceObjectType(debug, WHITEBOARD_SURFACE_ID),
-        strokes: debug?.whiteboard?.strokeCount ?? null
+        strokes: whiteboardStrokeCount(debug, WHITEBOARD_SURFACE_ID)
       };
     }, {
       timeout: 10000,
@@ -212,12 +213,13 @@ test("M1.8 screen share and whiteboard run on independent surfaces", async ({ br
 
     await openMeetingPanel(host, "board");
     await host.click("#clear-whiteboard");
+    await host.click("#meeting-replace-confirm");
     await expect.poll(async () => {
       const debug = await readDebug(member);
       return {
         mainObject: surfaceObjectType(debug, MAIN_SURFACE_ID),
         boardObject: surfaceObjectType(debug, WHITEBOARD_SURFACE_ID),
-        strokes: debug?.whiteboard?.strokeCount ?? null
+        strokes: whiteboardStrokeCount(debug, WHITEBOARD_SURFACE_ID)
       };
     }, {
       timeout: 10000,
@@ -315,6 +317,8 @@ test("M1.8 screen shares run independently on any default surface", async ({ pag
   await expect(page.locator("#start-share")).toBeEnabled();
   await openMeetingPanel(page, "present");
   await page.click("#start-share");
+  await expect.poll(async () => activeScreenShareCount(await readDebug(page))).toBe(1);
+  await expect(page.locator("#meeting-transition-status")).toHaveAttribute("aria-busy", "false");
 
   await selectSurface(page, LAPTOP_SURFACE_ID);
   await expect(page.locator("#start-share")).toBeEnabled();
@@ -336,9 +340,12 @@ test("M1.8 screen shares run independently on any default surface", async ({ pag
     activeShares: 2
   });
 
-  await selectSurface(page, LAPTOP_SURFACE_ID);
-  await expect(page.locator("#stop-share")).toBeEnabled();
-  await page.click("#stop-share");
+  await selectSurface(page, MAIN_SURFACE_ID);
+  await page.locator("#meeting-active-shows summary").click();
+  const localStops = page.locator("#meeting-active-shows [data-stop-surface]");
+  await expect(localStops).toHaveCount(2);
+  await page.locator(`#meeting-active-shows button[data-stop-surface="${LAPTOP_SURFACE_ID}"]`).click();
+  await expect(page.locator("#media-surface-select")).toHaveValue(MAIN_SURFACE_ID);
 
   await expect.poll(async () => {
     const debug = await readDebug(page);

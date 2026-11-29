@@ -245,6 +245,7 @@ test("M1.5 guest cannot draw and host clear syncs", async ({ browser }) => {
     await expect(host.locator("#clear-whiteboard")).toBeEnabled();
     await openMeetingPanel(host, "board");
     await host.click("#clear-whiteboard");
+    await host.click("#meeting-replace-confirm");
     await waitForWhiteboard(member, 0);
     await waitForWhiteboard(guest, 0);
   } finally {

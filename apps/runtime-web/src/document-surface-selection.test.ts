@@ -1,253 +1,213 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createDocumentSurfaceActions } from "./document-surface-actions.js";
-import { accepted, commandsFor, createHarness, deferred, kinds, makeDocument, makeObject } from "./testing/document-surface-actions-harness.js";
+import type { MediaObjectInstance } from "@vrata/shared-types";
+import { DocumentSurfaceGuardRejection, type DocumentSurfaceGuard, type DocumentSurfaceWrite } from "./document-surface-guard.js";
+import { createDocumentSurfaceTransaction, documentSurfaceType } from "./document-surface-transaction.js";
 import type { RuntimeDocumentRecord } from "./index.js";
+import { surfaceObjectAddress } from "./meeting/meeting-surface-object.js";
 import type { SurfaceCommandResult } from "./room-state-client.js";
+import { accepted, deferred, kinds, makeDocument, makeObject, type DocumentKind } from "./testing/document-surface-actions-harness.js";
 
-test("document actions construction does not read live bindings or perform operations", () => {
-  const h = createHarness();
-  for (const name of ["roomDocuments", "selectedMediaSurfaceId", "roomStateAccessToken", "presentationActionInFlight"]) {
-    Object.defineProperty(h.context, name, { get() { throw new Error(`early read: ${name}`); } });
-  }
-  const actions = createDocumentSurfaceActions(h.context);
-  assert.equal(Object.keys(actions).length, 11);
-  assert.deepEqual(h.events, []);
-});
-
-test("selection without a document does not check permissions or update the UI", async () => {
-  const h = createHarness(); h.state.selected = null;
-  await h.actions.selectDocumentForSurface();
-  assert.deepEqual(h.events.map((event) => event.name), ["selectedDocument"]);
-});
-
-for (const reason of ["permission", "missing-kind", "unsupported-kind"] as const) {
-  test(`selection guard preserves ${reason} rejection`, async () => {
-    const h = createHarness();
-    if (reason === "permission") h.state.canPresent = false;
-    else h.state.selected!.metadata = reason === "missing-kind" ? {} : { kind: "text" as "pdf" };
-    await h.actions.selectDocumentForSurface();
-    assert.deepEqual(h.calls("status"), [["Presentable document and presenter role required", "document_not_presentable"]]);
-    assert.equal(h.context.presentationActionInFlight, false);
-    assert.deepEqual(h.calls("link"), []);
-  });
-}
-
-for (const kind of kinds) {
-  const [create, patch, stop] = commandsFor[kind];
-  test(`${kind}: creates and selects with exact patch fields and call order`, async () => {
-    const h = createHarness(kind);
-    const other = { ...makeDocument(kind, "other"), linkedSurfaceId: "other-surface" };
-    h.context.roomDocuments.push({ ...makeDocument(kind, "previous"), linkedSurfaceId: "selected-surface" }, other);
-    await h.actions.selectDocumentForSurface();
-    const expected = { documentId: "selected", filename: `selected.${kind}`, checksum: "checksum-selected" };
-    const expectedPatch = kind === "pdf"
-      ? { type: "select-document", ...expected, pageCount: 7, inputEventId: "pdf:select-document" }
-      : kind === "image"
-        ? { type: "select-image", ...expected, contentType: "image/png", widthPx: 640, heightPx: 480, inputEventId: "media:select-image" }
-        : { type: "select-video", ...expected, contentType: "video/mp4", widthPx: 640, heightPx: 480, durationMs: 9000, inputEventId: "media:select-video" };
-    assert.deepEqual(h.calls(create), [["selected-surface"]]);
-    assert.deepEqual(h.calls(patch), [["created", "selected-surface", 3, expectedPatch]]);
-    assert.deepEqual(h.events.filter((e) => [create, patch, "link"].includes(e.name)).map((e) => e.name), [create, "link", patch]);
-    assert.equal(h.context.roomDocuments[0]!.linkedSurfaceId, "selected-surface");
-    assert.equal(h.context.roomDocuments[1]!.linkedSurfaceId, null);
-    assert.equal(h.context.roomDocuments[2], other);
-    assert.deepEqual(h.calls(stop), []);
-    assert.deepEqual(h.calls("renderDocuments"), [[`Document selected for surface: selected.${kind}`, true], ["Selecting document for surface...", false]]);
-  });
-
-  test(`${kind}: reuses the existing object and its surface/revision`, async () => {
-    const h = createHarness(kind); h.setObject(kind);
-    h.state.occupied = h.state[kind];
-    await h.actions.selectDocumentForSurface();
-    assert.deepEqual(h.calls(create), []);
-    assert.deepEqual(h.calls(patch)[0]!.slice(0, 3), [`${kind}-object`, "object-surface", 12]);
-    assert.equal(h.calls("link")[0]![3], "selected-surface");
-  });
-
-  test(`${kind}: patch rejection stops a newly created object and unlinks metadata`, async (t) => {
-    t.mock.method(console, "warn", () => undefined);
-    const h = createHarness(kind);
-    h.hooks.commands[patch] = async () => accepted({ accepted: false, blockedReason: "patch:denied" });
-    await h.actions.selectDocumentForSurface();
-    assert.deepEqual(h.calls(stop), [["created", "selected-surface"]]);
-    assert.deepEqual(h.calls("link").map((args) => [args[2], args[3]]), [["selected", "selected-surface"], ["selected", null]]);
-    assert.equal(h.context.roomDocuments[0]!.linkedSurfaceId, null);
-    assert.equal(h.context.presentationActionInFlight, false);
-    assert.deepEqual(h.calls("status").at(-1), ["Document surface selection failed: patch:denied", "patch:denied"]);
-  });
-
-  test(`${kind}: failed metadata linking stops creation without unlinking`, async (t) => {
-    t.mock.method(console, "warn", () => undefined);
-    const h = createHarness(kind); const before = h.context.roomDocuments;
-    h.hooks.link = async () => { throw new Error("link_failed"); };
-    await h.actions.selectDocumentForSurface();
-    assert.deepEqual(h.calls(stop), [["created", "selected-surface"]]);
-    assert.equal(h.calls("link").length, 1);
-    assert.deepEqual(h.calls(patch), []);
-    assert.equal(h.context.roomDocuments, before);
-  });
-
-  test(`${kind}: failed replacement restores the previous document without stopping the reused object`, async (t) => {
-    t.mock.method(console, "warn", () => undefined);
-    const h = createHarness(kind); h.setObject(kind);
-    h.context.roomDocuments.push({ ...makeDocument(kind, "previous"), linkedSurfaceId: "selected-surface" });
-    h.hooks.commands[patch] = async () => { throw new Error("patch_failed"); };
-    await h.actions.selectDocumentForSurface();
-    assert.deepEqual(h.calls(stop), []);
-    assert.deepEqual(h.calls("link").map((a) => [a[2], a[3]]), [["selected", "selected-surface"], ["selected", null], ["previous", "selected-surface"]]);
-    assert.equal(h.context.roomDocuments[1]!.linkedSurfaceId, "selected-surface");
-  });
-}
-
-test("an occupied surface rejects selection before creation or metadata changes", async (t) => {
-  t.mock.method(console, "warn", () => undefined);
-  const h = createHarness(); h.state.occupied = makeObject("image");
-  await h.actions.selectDocumentForSurface();
-  assert.deepEqual(h.calls("link"), []);
-  assert.deepEqual(h.calls("createPdfPresentationObjectOnSurface"), []);
-  assert.equal(h.context.documentStatusEl.textContent, "Document surface selection failed: surface-occupied");
-});
-
-for (const response of [accepted({ accepted: false }), accepted({ objectId: "" }), accepted({ accepted: false, blockedReason: "create_denied" })]) {
-  test(`selection handles rejected/missing creation: ${JSON.stringify(response)}`, async (t) => {
-    t.mock.method(console, "warn", () => undefined);
-    const h = createHarness(); h.hooks.commands.createPdfPresentationObjectOnSurface = async () => response;
-    await h.actions.selectDocumentForSurface();
-    assert.equal(h.calls("link").length, 0);
-    assert.equal(h.calls("stopPdfPresentationObject").length, 0);
-    assert.equal(h.context.documentStatusEl.textContent, `Document surface selection failed: ${response.blockedReason ?? "document_media_create_rejected"}`);
-  });
-}
-
-test("selection continues observing surface/token/documents after each await", async () => {
-  const h = createHarness(); const create = deferred<SurfaceCommandResult>(); const link = deferred<RuntimeDocumentRecord>();
-  h.hooks.commands.createPdfPresentationObjectOnSurface = () => create.promise;
-  h.hooks.link = () => link.promise;
-  const pending = h.actions.selectDocumentForSurface();
-  assert.equal(h.context.presentationActionInFlight, true);
-  h.context.selectedMediaSurfaceId = "after-create"; h.context.roomStateAccessToken = "token-2";
-  create.resolve(accepted({ objectId: "new", revision: null }));
-  await Promise.resolve();
-  assert.deepEqual(h.calls("link"), [["https://example.invalid", "room", "selected", "after-create", "token-2"]]);
-  const replacement = { ...makeDocument("pdf", "replacement"), linkedSurfaceId: "after-link" };
-  h.context.roomDocuments = [makeDocument("pdf"), replacement]; h.context.selectedMediaSurfaceId = "after-link";
-  link.resolve({ ...makeDocument("pdf"), metadata: {}, linkedSurfaceId: "after-create" });
-  await pending;
-  assert.deepEqual(h.calls("patchPdfPresentationObject")[0]!.slice(0, 3), ["new", "after-create", 0]);
-  assert.equal((h.calls("patchPdfPresentationObject")[0]![3] as { pageCount: number }).pageCount, 7);
-  assert.equal(h.context.roomDocuments[1]!.linkedSurfaceId, null);
-});
-
-test("rollback suppresses asynchronous cleanup failures but retains the mapped original error", async (t) => {
-  const warnings: unknown[][] = []; t.mock.method(console, "warn", (...args: unknown[]) => warnings.push(args));
-  const h = createHarness(); const original = new Error("original:failure:detail:extra");
-  h.hooks.commands.patchPdfPresentationObject = async () => { throw original; };
-  h.hooks.commands.stopPdfPresentationObject = async () => { throw new Error("stop_failed"); };
-  h.hooks.link = async (id, surface) => { if (surface === null) throw new Error("unlink_failed"); return makeDocument("pdf", id); };
-  await h.actions.selectDocumentForSurface();
-  assert.equal(warnings[0]![1], h.context.documentErrorCode(original));
-  assert.equal(h.context.documentStatusEl.textContent, "Document surface selection failed: original:failure:detail");
-  assert.equal(h.context.presentationActionInFlight, false);
-});
-
-test("synchronous cleanup exceptions still escape through finally", async () => {
-  const h = createHarness(); const failure = new Error("sync_cleanup");
-  h.hooks.commands.patchPdfPresentationObject = async () => { throw new Error("patch"); };
-  h.hooks.commands.stopPdfPresentationObject = () => { throw failure; };
-  await assert.rejects(h.actions.selectDocumentForSurface(), (error: unknown) => error === failure);
-  assert.equal(h.context.presentationActionInFlight, false);
-  assert.equal(h.calls("renderDocuments").length, 1);
-});
-
-for (const kind of kinds) {
-  test(`${kind}: missing metadata retains zero/default patch values`, async () => {
-    const h = createHarness(kind); h.state.selected!.metadata = { kind };
-    h.hooks.link = async () => ({ ...makeDocument(kind), metadata: { kind } });
-    await h.actions.selectDocumentForSurface();
-    const patch = h.calls(commandsFor[kind][1])[0]![3] as Record<string, unknown>;
-    if (kind === "pdf") assert.equal(patch.pageCount, 0);
-    else { assert.equal(patch.widthPx, 0); assert.equal(patch.heightPx, 0); }
-    if (kind === "video") assert.equal(patch.durationMs, 0);
-  });
-}
-
-for (const previous of [null, "", "selected"]) {
-  test(`rollback does not restore an absent or identical previous document: ${String(previous)}`, async (t) => {
-    t.mock.method(console, "warn", () => undefined);
-    const h = createHarness(); h.setObject("pdf", previous);
-    h.hooks.commands.patchPdfPresentationObject = async () => accepted({ accepted: false });
-    await h.actions.selectDocumentForSurface();
-    assert.equal(h.calls("link").length, 2);
-    assert.equal(h.context.documentStatusEl.textContent, "Document surface selection failed: presentation_select_rejected");
-  });
-}
-
-test("failed restoration leaves the latest list intact and reports the selection failure", async (t) => {
-  t.mock.method(console, "warn", () => undefined);
-  const h = createHarness(); h.setObject("pdf");
-  h.context.roomDocuments.push({ ...makeDocument("pdf", "previous"), linkedSurfaceId: "selected-surface" });
-  h.hooks.commands.patchPdfPresentationObject = async () => { throw new Error("patch_failed"); };
-  h.hooks.link = async (id, surface) => {
-    if (id === "previous") throw new Error("restore_failed");
-    return { ...makeDocument("pdf", id), linkedSurfaceId: surface };
+function fixture(kind: DocumentKind = "pdf", initial: MediaObjectInstance | null = null) {
+  const document = makeDocument(kind);
+  const state = { object: initial, token: "token", allowed: true, assignment: null as string | null, library: [document] };
+  const calls: Array<[string, ...unknown[]]> = [];
+  const bound = { ...document, linkedSurfaceId: "screen" };
+  const hooks = {
+    read: async (): Promise<DocumentSurfaceGuard> => {
+      const object = state.object;
+      const content = object?.state as { documentId?: string; checksum?: string } | undefined;
+      return { version: 1, surfaceId: "screen", generation: "2", stamp: "original-stamp", binding: "original-binding",
+        assignment: state.assignment, linkedSurfaceId: state.library[0].linkedSurfaceId ?? null,
+        object: object ? { objectId: object.objectId, type: object.type, revision: object.revision,
+          documentId: content?.documentId ?? null, checksum: content?.checksum ?? null } : null };
+    },
+    write: async (request: DocumentSurfaceWrite) => {
+      if (request.action === "bind") {
+        state.assignment = "bound-assignment";
+        state.library = [bound];
+      } else {
+        state.assignment = "new-assignment";
+        state.library = [document];
+      }
+      return { version: 1 as const, binding: "new-binding", assignment: state.assignment, document: state.library[0], restored: null };
+    },
+    select: async (address: Partial<SurfaceCommandResult>): Promise<SurfaceCommandResult> => {
+      state.object = { ...state.object!, revision: state.object!.revision + 1, state: { documentId: document.documentId, checksum: document.checksum } };
+      return accepted(address);
+    },
+    stop: async (): Promise<void> => { state.object = null; }
   };
-  await h.actions.selectDocumentForSurface();
-  assert.equal(h.calls("link").length, 3);
-  assert.equal(h.context.roomDocuments[1]!.linkedSurfaceId, null);
-  assert.equal(h.context.documentStatusEl.textContent, "Document surface selection failed: patch_failed");
-});
-
-test("selection deliberately retains the pre-existing absence of a busy guard", async () => {
-  const h = createHarness(); h.context.presentationActionInFlight = true;
-  await h.actions.selectDocumentForSurface();
-  assert.equal(h.calls("createPdfPresentationObjectOnSurface").length, 1);
-  assert.equal(h.context.presentationActionInFlight, false);
-});
-
-test("pinned selection keeps the target across creation, linking and UI selection changes", async () => {
-  const h = createHarness(); const create = deferred<SurfaceCommandResult>(); const link = deferred<RuntimeDocumentRecord>();
-  h.hooks.commands.createPdfPresentationObjectOnSurface = () => create.promise; h.hooks.link = () => link.promise;
-  const pending = h.actions.selectDocumentForSurfaceAt({ surfaceId: "pinned-main", documentId: "selected", assertActive() {} });
-  h.context.selectedMediaSurfaceId = "changed-wall"; create.resolve(accepted({ objectId: "owned", revision: 2 }));
-  await Promise.resolve(); assert.equal(h.calls("link")[0]![3], "pinned-main");
-  h.context.selectedMediaSurfaceId = "another-surface"; link.resolve({ ...makeDocument("pdf"), linkedSurfaceId: "pinned-main" });
-  assert.equal(await pending, true);
-  assert.deepEqual(h.calls("patchPdfPresentationObject")[0]!.slice(0, 3), ["owned", "pinned-main", 2]);
-  assert.equal(h.context.selectedMediaSurfaceId, "another-surface");
-});
-
-for (const boundary of ["create", "link"] as const) {
-  test(`pinned selection compensates a late ${boundary} ACK after generation invalidation`, async t => {
-    t.mock.method(console, "warn", () => undefined);
-    const h = createHarness(); let active = true;
-    if (boundary === "create") h.hooks.commands.createPdfPresentationObjectOnSurface = async () => { active = false; return accepted({ objectId: "owned" }); };
-    if (boundary === "link") h.hooks.link = async () => { active = false; return { ...makeDocument("pdf"), linkedSurfaceId: "pinned-main" }; };
-    assert.equal(await h.actions.selectDocumentForSurfaceAt({ surfaceId: "pinned-main", documentId: "selected", assertActive() { if (!active) throw new Error("stale-generation"); } }), false);
-    assert.deepEqual(h.calls("stopPdfPresentationObject"), [[boundary === "create" ? "owned" : "created", "pinned-main"]]);
-    assert.equal(h.calls("patchPdfPresentationObject").length, 0);
-    assert.equal(h.context.presentationActionInFlight, false);
-    if (boundary !== "create") assert.equal(h.calls("link").at(-1)![3], null);
+  let stopId = 0;
+  const actions = createDocumentSurfaceTransaction({
+    current: () => state.object, participantId: () => "participant", token: () => state.token, inputEventId: kind => `event:${kind}`,
+    refreshLibrary: async () => { calls.push(["refresh"]); return state.library; },
+    guard: {
+      read: async (...args) => { calls.push(["read", ...args]); return hooks.read(); },
+      write: async (...args) => { calls.push(["write", ...args]); return hooks.write(args[3]); }
+    },
+    commands: {
+      async createObjectOnSurface(surfaceId, objectType, reason) {
+        calls.push(["create", surfaceId, objectType, reason]);
+        state.object = { ...makeObject(kind, null), state: { documentId: null, checksum: null }, objectId: "created", surfaceId,
+          ownerParticipantId: "participant", revision: 3 };
+        return accepted({ commandId: "create-1", objectId: "created", objectType, surfaceId, revision: 3 });
+      },
+      async patchObjectState(objectId, surfaceId, revision, patch, reason, commandId) {
+        calls.push(["select", objectId, surfaceId, revision, patch, reason, commandId]);
+        return hooks.select({ objectId, surfaceId, revision: revision + 1, commandId });
+      }
+    },
+    async stopObject(address, reason) {
+      calls.push(["stop", address, reason]);
+      await hooks.stop();
+      return accepted({ ...address, commandId: `stop-${++stopId}` });
+    }
   });
+  const assertActive = () => { if (!state.allowed) throw new Error("context-changed"); };
+  const present = (previous = initial && surfaceObjectAddress(initial)) => actions.present({
+    document, surfaceId: "screen", previous, assertActive, stopped: () => calls.push(["previous-stopped"])
+  });
+  return { document, bound, state, hooks, calls, actions, present, assertActive, names: () => calls.map(([name]) => name),
+    writes: () => calls.filter(([name]) => name === "write").map(call => call[4] as DocumentSurfaceWrite) };
 }
 
-test("pinned document is read from the catalog, not a changed UI selection", async () => {
-  const h = createHarness(); h.state.selected = makeDocument("pdf", "different");
-  assert.equal(await h.actions.selectDocumentForSurfaceAt({ surfaceId: "pinned-main", documentId: "selected", checksum: "checksum-selected", assertActive() {} }), true);
-  assert.equal(h.calls("link")[0]![2], "selected");
+function previous(kind: DocumentKind = "pdf", id = "previous"): MediaObjectInstance {
+  return { ...makeObject(kind, id), surfaceId: "screen" };
+}
+
+for (const kind of kinds) test(`${kind}: GET fences creation, bind and addressed select with the original data`, async () => {
+  const h = fixture(kind);
+  await h.present();
+  assert.deepEqual(h.names(), ["read", "create", "write", "select", "refresh"]);
+  assert.deepEqual(h.calls[1], ["create", "screen", documentSurfaceType(h.document), "document-create"]);
+  assert.deepEqual(h.writes(), [{
+    action: "bind", generation: "2", stamp: "original-stamp", binding: "original-binding", assignment: null,
+    objectId: "created", revision: 3, createCommandId: "create-1", stopCommandId: undefined
+  }]);
+  const select = h.calls[3];
+  assert.deepEqual(select.slice(1, 4), ["created", "screen", 3]);
+  assert.equal(select[6], "vrata-bind:bound-assignment");
+  const patch = select[4] as Record<string, unknown>;
+  const common = { documentId: "selected", filename: h.document.filename, checksum: h.document.checksum };
+  const media = { ...common, contentType: h.document.contentType, widthPx: 640, heightPx: 480 };
+  assert.deepEqual(patch, kind === "pdf"
+    ? { ...common, type: "select-document", pageCount: 7, inputEventId: "event:select-document" }
+    : kind === "image" ? { ...media, type: "select-image", inputEventId: "event:select-image" }
+      : { ...media, type: "select-video", durationMs: 9000, inputEventId: "event:select-video" });
 });
 
-for (const reused of [false, true]) test(`accepted document patch commits metadata despite a late context change: reused=${reused}`, async () => {
-  const h = createHarness(); if (reused) { h.setObject("pdf"); h.state.occupied = h.state.pdf; }
-  let active = true; h.hooks.commands.patchPdfPresentationObject = async () => { active = false; h.state.selected = makeDocument("pdf", "different"); return accepted(); };
-  assert.equal(await h.actions.selectDocumentForSurfaceAt({ surfaceId: "pinned-main", documentId: "selected", assertActive() { if (!active) throw new Error("stale"); } }), true);
-  assert.equal(h.calls("link").length, 1); assert.equal(h.calls("stopPdfPresentationObject").length, 0);
-  assert.equal(h.context.roomDocuments[0].linkedSurfaceId, "pinned-main");
+test("cross-type replacement passes both confirmed commands and the GET before stop", async () => {
+  const old = previous("image");
+  const h = fixture("pdf", old);
+  h.state.assignment = "initial-assignment";
+  await h.present();
+  assert.deepEqual(h.names(), ["read", "stop", "previous-stopped", "create", "write", "select", "refresh"]);
+  assert.deepEqual(h.calls[1], ["stop", surfaceObjectAddress(old), "meeting-replace"]);
+  assert.deepEqual(h.writes(), [{
+    action: "bind", generation: "2", stamp: "original-stamp", binding: "original-binding", assignment: "initial-assignment",
+    objectId: "created", revision: 3, stopCommandId: "stop-1", createCommandId: "create-1"
+  }]);
 });
 
-for (const kind of kinds) test(`replacement unlinks the stopped ${kind} document through its existing metadata owner`, async () => {
-  const h = createHarness(kind); const object = makeObject(kind, "selected");
-  await h.actions.unlinkStoppedDocument(object);
-  assert.deepEqual(h.calls("link").map(args => args.slice(2, 4)), [["selected", null]]);
-  assert.equal(h.context.roomDocuments[0].linkedSurfaceId, null);
+for (const existing of [false, true]) test(`ordinary explicit select rejection rolls back only its bind (existing: ${existing})`, async () => {
+  const h = fixture("pdf", existing ? previous() : null);
+  h.hooks.select = async address => accepted({ ...address, accepted: false, blockedReason: "missing-permission" });
+  await assert.rejects(h.present(), { message: "document-rejected" });
+  assert.deepEqual(h.names(), existing ? ["read", "write", "select", "write", "refresh"]
+    : ["read", "create", "write", "select", "stop", "write", "refresh"]);
+  assert.deepEqual(h.writes()[1], { action: "rollback", assignment: "bound-assignment", stopCommandId: existing ? undefined : "stop-1" });
+  const stop = h.calls.find(([name]) => name === "stop");
+  if (stop) assert.deepEqual(stop[1], { objectId: "created", roomId: "room", surfaceId: "screen", type: "pdf-presentation", revision: 3, ownerParticipantId: "participant" });
+  assert.equal(h.state.library[0].linkedSurfaceId, null);
+});
+
+for (const rejected of [false, true]) test(`only definitive bind rejection can stop a created empty object (${rejected})`, async () => {
+  const h = fixture();
+  h.hooks.write = async () => {
+    if (rejected) throw new DocumentSurfaceGuardRejection(409, "surface_guard_changed");
+    throw new Error("lost bind response");
+  };
+  await assert.rejects(h.present(), { message: rejected ? "surface-changed" : "outcome-unknown" });
+  assert.deepEqual(h.names(), rejected ? ["read", "create", "write", "stop", "refresh"] : ["read", "create", "write", "read", "refresh"]);
+});
+
+test("unavailable guard makes both presentation and document stop fail before mutating", async () => {
+  const object = previous("pdf");
+  const h = fixture("pdf", object);
+  h.hooks.read = async () => { throw new DocumentSurfaceGuardRejection(404, "unsupported"); };
+  await assert.rejects(h.present(), { message: "guard-unavailable" });
+  await assert.rejects(h.actions.stopAndUnlink(object, h.assertActive), { message: "guard-unavailable" });
+  assert.deepEqual(h.names(), ["read", "read"]);
+});
+
+test("lost successful select reads the actual show and library without writing again", async () => {
+  const h = fixture();
+  const select = h.hooks.select;
+  h.hooks.select = async address => { await select(address); throw new Error("lost select response"); };
+  await assert.rejects(h.present(), { message: "document-current" });
+  assert.deepEqual(h.names(), ["read", "create", "write", "select", "read", "refresh"]);
+  assert.equal(h.state.library[0], h.bound);
+  assert.equal(h.state.object?.objectId, "created");
+});
+
+for (const reuse of ["same-object", "same-file", "new-binding"] as const) test(`late refusal does not undo a competing show: ${reuse}`, async () => {
+  const h = fixture("pdf", reuse === "same-object" ? null : previous());
+  const seen = deferred<Partial<SurfaceCommandResult>>(), release = deferred<SurfaceCommandResult>();
+  h.hooks.select = async address => { seen.resolve(address); return release.promise; };
+  const attempt = h.present();
+  const address = await seen.promise;
+  const original = h.state.object!;
+  h.state.assignment = "newer-assignment";
+  const displaced: RuntimeDocumentRecord = { ...makeDocument("pdf", "previous"), linkedSurfaceId: null };
+  h.state.library = [{ ...h.bound }, displaced];
+  const competing = reuse === "new-binding" ? original
+    : { ...original, objectId: reuse === "same-file" ? "another-object" : original.objectId,
+      revision: original.revision + 1, state: { documentId: "selected", checksum: h.document.checksum } };
+  h.state.object = competing;
+  const library = h.state.library;
+  const write = h.hooks.write;
+  h.hooks.write = request => request.action === "rollback" && request.assignment !== h.state.assignment
+    ? Promise.reject(new DocumentSurfaceGuardRejection(409, "surface_guard_changed")) : write(request);
+  release.resolve(accepted({ ...address, accepted: false, blockedReason: "revision-mismatch" }));
+  await assert.rejects(attempt, { message: "outcome-unknown" });
+  assert.equal(h.names().includes("stop"), false);
+  assert.deepEqual(h.writes().slice(1), reuse === "new-binding" ? [{ action: "rollback", assignment: "bound-assignment", stopCommandId: undefined }] : []);
+  assert.equal(h.state.object, competing);
+  assert.equal(h.state.library, library);
+  assert.equal(displaced.linkedSurfaceId, null);
+});
+
+test("stale session during GET and revoked rights after bind send no further mutation", async () => {
+  const h = fixture();
+  const read = h.hooks.read;
+  h.hooks.read = async () => { const next = await read(); h.state.allowed = false; return next; };
+  await assert.rejects(h.present(), { message: "context-changed" });
+  assert.deepEqual(h.names(), ["read"]);
+  const revoked = fixture();
+  const write = revoked.hooks.write;
+  revoked.hooks.write = async input => { const result = await write(input); revoked.state.allowed = false; return result; };
+  await assert.rejects(revoked.present(), { message: "outcome-unknown" });
+  assert.deepEqual(revoked.names(), ["read", "create", "write"]);
+});
+
+test("a bearer refresh within the same session cannot change the proof for this bind", async () => {
+  const h = fixture();
+  const read = h.hooks.read;
+  h.hooks.read = async () => { const next = await read(); h.state.token = "refreshed"; return next; };
+  await h.present();
+  assert.equal(h.calls.find(([name]) => name === "write")?.[3], "token");
+});
+
+for (const lost of [false, true]) test(`unlink uses the guard before an exact confirmed stop (response lost: ${lost})`, async () => {
+  const object = previous("image", "selected");
+  const h = fixture("image", object);
+  h.state.library = [h.bound];
+  if (lost) h.hooks.stop = async () => { h.state.object = null; throw new Error("lost stop response"); };
+  const attempt = h.actions.stopAndUnlink(object, h.assertActive);
+  if (lost) await assert.rejects(attempt, { message: "stop-unconfirmed" });
+  else await attempt;
+  assert.deepEqual(h.calls[1], ["stop", surfaceObjectAddress(object), "document-stop"]);
+  assert.deepEqual(h.writes(), lost ? [] : [{ action: "unlink", generation: "2", stamp: "original-stamp",
+    binding: "original-binding", assignment: null, stopCommandId: "stop-1" }]);
 });

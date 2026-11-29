@@ -187,11 +187,53 @@ canvas {
 .meeting-nav,
 .meeting-work-panel,
 .meeting-personal,
+#meeting-active-shows,
+#meeting-show-stop-status:not(:empty),
 #meeting-scene-actions button {
   pointer-events: auto;
   background: var(--bg);
   box-shadow: var(--room-outline);
   border-radius: 12px;
+}
+
+.meeting-shows {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.meeting-shows:has(#meeting-active-shows[hidden]):has(#meeting-show-stop-status:empty) { display: none; }
+
+#meeting-active-shows,
+#meeting-show-stop-status:not(:empty) { padding: 0 12px; }
+
+#meeting-show-stop-status:not(:empty) { padding-block: 8px; margin-block: 4px 0; }
+
+#meeting-active-shows summary {
+  cursor: pointer;
+  min-height: 48px;
+  align-content: center;
+}
+
+#meeting-active-shows-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0 0 8px;
+  max-height: 24dvh;
+  overflow: auto;
+}
+
+#meeting-active-shows-list li {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  overflow-wrap: anywhere;
+}
+
+@media (width < 960px) {
+  .meeting-shows { margin-inline: 8px; max-width: calc(100% - 16px); }
 }
 
 .meeting-identity {

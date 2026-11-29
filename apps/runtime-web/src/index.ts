@@ -717,22 +717,6 @@ export async function deleteRoomDocument(apiBaseUrl: string, roomId: string, doc
   return ((await response.json()) as { document: RuntimeDocumentRecord }).document;
 }
 
-export async function selectRoomDocumentSurface(apiBaseUrl: string, roomId: string, documentId: string, surfaceId: string | null, sessionToken: string): Promise<RuntimeDocumentRecord> {
-  const response = await fetch(new URL(`/api/rooms/${roomId}/documents/${documentId}/surface`, apiBaseUrl), {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "authorization": `Bearer ${sessionToken}`
-    },
-    body: JSON.stringify({ surfaceId })
-  });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({})) as { reason?: string; error?: string };
-    throw new Error(`failed_to_select_document_surface:${response.status}:${payload.reason ?? payload.error ?? "unknown"}`);
-  }
-  return ((await response.json()) as { document: RuntimeDocumentRecord }).document;
-}
-
 export async function fetchRoomNote(apiBaseUrl: string, roomId: string, scope: RuntimeNoteScope, sessionToken: string): Promise<RuntimeNoteRecord> {
   const response = await fetch(new URL(`/api/rooms/${roomId}/notes/${scope}`, apiBaseUrl), {
     headers: {

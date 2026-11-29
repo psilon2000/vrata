@@ -36,7 +36,11 @@ for (const staging of [false]) for (const mobile of [false, true]) test(`${stagi
     mark("sticky-input"); await page.locator("#markdown-board-note-text").fill("Keep the current decisions until confirmed");
     mark("sticky-add");
     await page.locator("#add-sticky-note").click(); await expect(page.locator("#markdown-board-status")).toContainText("1 note");
-    mark("replacement-request"); await page.locator("#media-surface-select").selectOption("debug-main"); await page.locator("#start-whiteboard").click({ noWaitAfter: true });
+    mark("replacement-request");
+    await page.locator("#media-surface-select").selectOption("debug-main");
+    await expect(page.locator("#start-whiteboard")).toBeDisabled();
+    await page.locator("#media-surface-select").selectOption("whiteboard-wall");
+    await page.locator("#start-whiteboard").click({ noWaitAfter: true });
     mark("dialog-assertions");
     const dialog = page.getByRole("dialog", { name: "Replace surface content?" }); await expect(dialog).toBeVisible();
     const status = page.locator("#meeting-transition-status");

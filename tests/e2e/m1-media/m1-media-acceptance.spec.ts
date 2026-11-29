@@ -214,6 +214,7 @@ test("M1.10 acceptance covers screen share, whiteboard, XR input, permissions, a
     await selectSurface(host, WHITEBOARD_SURFACE_ID);
     await expect(host.locator("#clear-whiteboard")).toBeEnabled();
     await host.click("#clear-whiteboard");
+    await host.click("#meeting-replace-confirm");
 
     await expect.poll(async () => {
       const memberDebug = await readDebug(member);

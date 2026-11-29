@@ -1,7 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Browser, type Page, type TestInfo } from "@playwright/test";
 import { PDFDocument, rgb } from "pdf-lib";
 import type { RuntimeTestApi } from "../../apps/runtime-web/src/testing/runtime-test-api";
 import { completeGuestEntry } from "./guest-entry";
+import { startLocalLiveKitFixture } from "./local-livekit-fixture";
 import { chooseMeetingPanel, confirmPersonAction, meetingRequest, personAction } from "./meeting-tools-acceptance";
 import { startReferenceTemplateFixture } from "./reference-template-fixture";
 import { createLegacyStagingRoom, enterStagingRoomAsHost, releaseLegacyStagingRoom, stagingInvitation } from "./staging-legacy-room";
@@ -57,6 +58,50 @@ async function upload(page: Page, path: string, ownerParticipantId: string,
 async function showSelectedDocument(page: Page, surfaceId: string) {
   await page.locator("#media-surface-select").selectOption(surfaceId);
   await page.locator("#document-surface-button").click();
+}
+
+function barrier() {
+  let release!: () => void;
+  const untilReleased = new Promise<void>(resolve => { release = resolve; });
+  return { release, untilReleased };
+}
+
+function observeSelect(page: Page, roomId: string) {
+  let mode: "pass" | "reject" | "drop" = "pass";
+  const commands: Array<{ type: string; surfaceId?: string; commandId?: string; patch?: { type: string; widthPx?: number } }> = [];
+  const outcomes: boolean[] = [];
+  const replies: Array<{ accepted: boolean; blockedReason?: string; objectId?: string; surfaceId?: string }> = [];
+  const ready = page.routeWebSocket(url => url.searchParams.get("roomId") === roomId && url.searchParams.has("accessToken"), socket => {
+    const server = socket.connectToServer();
+    let intercepted: string | undefined;
+    let drop = false;
+    socket.onMessage(data => {
+      if (typeof data !== "string") { server.send(data); return; }
+      const command = JSON.parse(data);
+      if (command.type.startsWith("surface_")) commands.push(command);
+      if (mode !== "pass" && command.commandId?.startsWith("vrata-bind:")) {
+        intercepted = command.commandId;
+        drop = mode === "drop";
+        if (mode === "reject") command.patch.widthPx = 0; // Real WS rejection, original command ID.
+        mode = "pass";
+        server.send(JSON.stringify(command));
+      } else server.send(data);
+    });
+    server.onMessage(data => {
+      if (typeof data === "string") {
+        const reply = JSON.parse(data);
+        if (reply.result?.surfaceId) replies.push({ accepted: reply.result.accepted, blockedReason: reply.result.blockedReason,
+          objectId: reply.result.objectId, surfaceId: reply.result.surfaceId });
+        if (intercepted && reply.result?.commandId === intercepted) {
+          outcomes.push(reply.result.accepted);
+          intercepted = undefined;
+          if (drop) return;
+        }
+      }
+      socket.send(data);
+    });
+  });
+  return { ready, commands, outcomes, replies, next(value: typeof mode) { mode = value; } };
 }
 
 async function openInvitation(page: Page, origin: string, link: string) {
@@ -150,20 +195,42 @@ function colorOf(rgb: Rgb | null) {
   return "other";
 }
 
-test("room controls: two physical document screens and same-file rebind after stop", async ({ browser, playwright }, testInfo) => {
-  test.setTimeout(240_000);
+test("room controls: addressed stop from Notes on two physical document screens", async ({ browser, playwright }, testInfo) => {
+  test.setTimeout(300_000);
   const postgresUrl = process.env.VRATA_TEST_POSTGRES_URL;
   expect(Boolean(postgresUrl), "a dedicated local fixture PostgreSQL is required").toBe(true);
-  const fixture = await startReferenceTemplateFixture(postgresUrl!, { devRoleQuery: false });
-  let disposeRequest: (() => Promise<void>) | undefined;
+  const livekit = await startLocalLiveKitFixture();
+  let fixture: Awaited<ReturnType<typeof startReferenceTemplateFixture>> | undefined;
+  let request: APIRequestContext | undefined;
   let runFailed = false;
   try {
-    const request = await playwright.request.newContext({ baseURL: fixture.origin });
-    disposeRequest = () => request.dispose();
-    await runTwoScreens();
+    fixture = await startReferenceTemplateFixture(postgresUrl!, { devRoleQuery: false, livekitUrl: livekit.url });
+    request = await playwright.request.newContext({ baseURL: fixture.origin });
+    await runTwoScreens(browser, request, fixture.origin, fixture.adminToken, testInfo);
+  } catch (error) {
+    runFailed = true;
+    throw error;
+  } finally {
+    const cleanup = await Promise.allSettled([request?.dispose(), fixture?.close(), livekit.close()]);
+    const cleaned = cleanup.every(result => result.status === "fulfilled");
+    if (runFailed) {
+      if (!cleaned) console.warn("two_screen_fixture_cleanup_unconfirmed");
+    } else {
+      expect(cleaned, "dispose API context and close isolated fixture").toBe(true);
+    }
+  }
+});
 
-    async function runTwoScreens() {
-      const headers = { "x-vrata-admin-token": fixture.adminToken };
+test("room controls: addressed stop from Notes on two physical document screens @staging-extended",
+  async ({ browser, request }, testInfo) => {
+    test.setTimeout(300_000);
+    const base = process.env.BASE_URL, token = process.env.STAGING_ADMIN_TOKEN;
+    expect(Boolean(base && token), "the published test needs the staging URL and admin token").toBe(true);
+    await runTwoScreens(browser, request, new URL(base!).origin, token!, testInfo);
+  });
+
+async function runTwoScreens(browser: Browser, request: APIRequestContext, origin: string, token: string, testInfo: TestInfo) {
+      const headers = { "x-vrata-admin-token": token };
       const created = await meetingRequest(() => createLegacyStagingRoom(request, "documents", { headers, data: {
         tenantId: "demo-tenant", templateId: "meeting-room-basic", name: "Two document screens", visibility: "private"
       } }));
@@ -173,9 +240,10 @@ test("room controls: two physical document screens and same-file rebind after st
       const path = `/api/rooms/${roomId}/documents`;
       const contexts: Array<Awaited<ReturnType<typeof browser.newContext>>> = [];
       const invitations: Array<Awaited<ReturnType<typeof stagingInvitation>>> = [];
-      const query = { debug: "1", scenefit: "0" };
+      const query = { debug: "1", scenefit: "0", audiomock: "1" };
+      const releaseUnlink = barrier();
       async function newPage() {
-        const context = await browser.newContext({ baseURL: fixture.origin, viewport: { width: 960, height: 600 }, deviceScaleFactor: .5 });
+        const context = await browser.newContext({ baseURL: origin, viewport: { width: 960, height: 600 }, deviceScaleFactor: .5 });
         contexts.push(context);
         return context.newPage();
       }
@@ -199,16 +267,25 @@ test("room controls: two physical document screens and same-file rebind after st
         const host = await newPage();
         // The helper already revokes a Host invitation if entry fails.
         try {
-          invitations.push(await enterStagingRoomAsHost(hostInvitationPage(host, fixture.origin), request, roomId, headers, "Two screens host", query));
+          invitations.push(await enterStagingRoomAsHost(hostInvitationPage(host, origin), request, roomId, headers, "Two screens host", query));
         } catch {
           throw new Error("host_invitation_entry_failed");
         }
         const presenter = await newPage();
+        const wire = observeSelect(presenter, roomId);
+        await wire.ready;
+        const guards: Array<{ action: string; status: number }> = [];
+        presenter.on("response", response => {
+          if (new URL(response.url()).pathname.endsWith("/surface-guard")) guards.push({
+            action: response.request().method() === "GET" ? "read" : response.request().postDataJSON()?.action,
+            status: response.status()
+          });
+        });
         const memberInvite = await meetingRequest(() => stagingInvitation(request, roomId, headers, "member", query));
         invitations.push(memberInvite);
         // Neither navigation nor incomplete onboarding should report the URL.
         try {
-          await openInvitation(presenter, fixture.origin, memberInvite.link);
+          await openInvitation(presenter, origin, memberInvite.link);
           await completeGuestEntry(presenter, "Two screens presenter");
         } catch {
           throw new Error("member_invitation_entry_failed");
@@ -236,6 +313,25 @@ test("room controls: two physical document screens and same-file rebind after st
         const pdf = await upload(host, path, hostId, { name: "main-screen.pdf", mimeType: "application/pdf", buffer: await makePdf() });
         await showSelectedDocument(host, main);
         await expect(host.locator("#presentation-next")).toBeEnabled();
+        const originalPdf = (await readScreen(host, main)).material!;
+        const otherPdf = await upload(host, path, hostId, { name: "alternate-main.pdf", mimeType: "application/pdf", buffer: await makePdf() });
+        await expect.poll(() => readScreen(presenter, main)).toMatchObject({ material: originalPdf });
+        const dialog = host.locator("#meeting-replace-dialog");
+        await showSelectedDocument(host, main);
+        await expect(dialog).toBeVisible();
+        await expect(dialog).toContainText("main-screen.pdf");
+        await expect(dialog).toContainText("alternate-main.pdf");
+        await expect(host.locator("#meeting-replace-cancel")).toBeFocused();
+        await host.locator("#meeting-replace-cancel").click();
+        expect((await readScreen(host, main)).material).toEqual(originalPdf);
+        expect(await linkedSurface(otherPdf.documentId)).toBeNull();
+        await showSelectedDocument(host, main);
+        await host.locator("#meeting-replace-confirm").click();
+        await expect.poll(() => readScreen(presenter, main)).toMatchObject({ material: { objectId: originalPdf.objectId, documentId: otherPdf.documentId } });
+        await host.locator("#document-select").selectOption(pdf.documentId);
+        await showSelectedDocument(host, main);
+        await host.locator("#meeting-replace-confirm").click();
+        await expect.poll(() => readScreen(presenter, main)).toMatchObject({ material: { objectId: originalPdf.objectId, documentId: pdf.documentId } });
         await host.locator("#presentation-next").click();
 
         await chooseMeetingPanel(host, "people", false);
@@ -249,7 +345,22 @@ test("room controls: two physical document screens and same-file rebind after st
         await expect(presenter.locator("#document-upload-button")).toBeEnabled();
         const png = await upload(presenter, path, presenterId, { name: "laptop-screen.png", mimeType: "image/png",
           buffer: await makePng(presenter, ["#d824d8", "#24d8d8"]) });
+        wire.next("reject");
         await showSelectedDocument(presenter, laptop);
+        await expect(presenter.locator("#meeting-transition-status")).toContainText("The selected document was not started.").catch(async error => {
+          await testInfo.attach("guarded-selection", { contentType: "application/json", body: JSON.stringify({ guards, replies: wire.replies,
+            commands: wire.commands.map(({ type, surfaceId }) => ({ type, surfaceId })), screen: await readScreen(presenter, laptop) }) });
+          throw error;
+        });
+        expect(wire.outcomes).toEqual([false]);
+        await expect.poll(() => readScreen(host, laptop)).toMatchObject({ visible: true, material: null });
+        await expect.poll(() => linkedSurface(png.documentId)).toBeNull();
+
+        wire.next("drop");
+        await showSelectedDocument(presenter, laptop);
+        await expect(presenter.locator("#meeting-transition-status")).toContainText("The selected document is currently on this surface", { timeout: 25_000 });
+        expect(wire.outcomes).toEqual([false, true]);
+        expect(wire.commands.filter(command => command.type === "surface_stop_object" && command.surfaceId === laptop)).toHaveLength(1);
         for (const client of [host, presenter]) {
           await client.locator("#meeting-panel-close").click();
           await expect(client.locator("#meeting-work-panel")).toBeHidden();
@@ -289,19 +400,60 @@ test("room controls: two physical document screens and same-file rebind after st
         expect(await linkedSurface(pdf.documentId)).toBe(main);
         expect(await linkedSurface(png.documentId)).toBe(laptop);
 
-        async function stopLaptop(documentId: string) {
+        const stops = presenter.locator('#meeting-active-shows-list button[data-stop-surface="laptop-screen"]');
+        async function showStopFromNotes() {
           await chooseMeetingPanel(presenter, "present", false);
-          await presenter.locator("#document-media-stop").click();
+          await presenter.locator("#media-surface-select").selectOption(main);
+          await expect(presenter.locator("#document-media-controls")).toBeHidden();
+          await chooseMeetingPanel(presenter, "notes", false);
+          await expect(presenter.locator("#notes-scope-select")).toBeEnabled();
+          await presenter.locator("#notes-scope-select").selectOption("private");
+          await expect(presenter.locator("#notes-editor")).toBeEditable();
+          await presenter.locator("#notes-editor").fill("Keep my private meeting note");
+          const summary = presenter.locator("#meeting-active-shows summary");
+          if (await presenter.locator("#meeting-active-shows").getAttribute("open") === null) await summary.click();
+          await expect(stops).toBeVisible();
+          await expect(presenter.locator('#meeting-active-shows [data-stop-surface="debug-main"]')).toHaveCount(0);
+          await stops.click();
+          await expect(presenter.locator("#notes-editor")).toHaveValue("Keep my private meeting note");
+          await expect(presenter.locator("#meeting-notes")).toBeVisible();
+          await expect(presenter.locator("#join-audio")).toBeEnabled();
+          await expect(presenter.locator("#media-surface-select")).toHaveValue(main);
+        }
+        const microphone = presenter.locator("#join-audio");
+        await expect(microphone).toBeEnabled();
+        await microphone.click();
+        await expect(microphone).toHaveText("Turn on microphone", { timeout: 25_000 });
+        await microphone.click();
+        await expect(microphone).toHaveText("Turn off microphone", { timeout: 25_000 });
+        async function stopLaptop(documentId: string) {
+          await showStopFromNotes();
           for (const [index, client] of clients.entries()) {
             await expect.poll(() => readScreen(client, laptop)).toMatchObject({ visible: true, material: null });
             expect(await readScreen(client, main)).toEqual(evidence[index]!.mainScreen);
+            const shows = client.locator("#meeting-active-shows");
+            if (await shows.getAttribute("open") !== null) await shows.locator("summary").click();
+            const close = client.locator("#meeting-panel-close");
+            if (await close.isVisible()) await close.click();
+            let scene: Awaited<ReturnType<typeof sampleScene>> = [];
+            await expect.poll(async () => {
+              scene = await sampleScene(client);
+              return scene.map(({ texture, canvas, unobstructed }) => [colorOf(texture), colorOf(canvas), unobstructed]);
+            }, { timeout: 30_000 }).toEqual([
+              ["green", "green", true], ["green", "green", true], [null, "other", true], [null, "other", true]
+            ]);
+            expect((await sampleComposite(client, scene.map(({ point }) => point!))).map(colorOf)).toEqual(["green", "green", "other", "other"]);
           }
           await expect.poll(() => linkedSurface(documentId)).toBeNull();
         }
         await stopLaptop(png.documentId);
+        await expect(microphone).toHaveText("Turn off microphone");
+        await microphone.click();
+        await expect(microphone).toHaveText("Turn on microphone");
 
         // Separate file from the simultaneous-show proof. Re-select the same
         // document for the same surface after stop; the new object is distinct.
+        await chooseMeetingPanel(presenter, "present", false);
         const rebind = await upload(presenter, path, presenterId, { name: "rebind-probe.png", mimeType: "image/png",
           buffer: await makePng(presenter, ["#24d8d8", "#d824d8"]) });
         await showSelectedDocument(presenter, laptop);
@@ -319,17 +471,56 @@ test("room controls: two physical document screens and same-file rebind after st
         const original = await readBothBindings();
         await stopLaptop(rebind.documentId);
         const stoppedLink = await linkedSurface(rebind.documentId);
+        await chooseMeetingPanel(presenter, "present", false);
         await expect(presenter.locator("#document-select")).toHaveValue(rebind.documentId);
         await showSelectedDocument(presenter, laptop);
         const rebound = await readBothBindings();
         expect(rebound.objectId).not.toBe(original.objectId);
+        await chooseMeetingPanel(presenter, "room", false);
+        await presenter.locator("#language-select").selectOption("ru");
+        await expect(presenter.locator("#meeting-active-shows summary")).toHaveText("Активные показы: 2");
+        await expect(stops).toHaveText("Остановить мой показ");
+        await presenter.locator("#language-select").selectOption("en");
+        await expect(presenter.locator("#meeting-active-shows summary")).toHaveText("Active shows: 2");
+        let unlinkStatus = 0;
+        let unlinks = 0;
+        await presenter.route(`**${path}/${rebind.documentId}/surface-guard`, async route => {
+          if (route.request().method() !== "POST" || route.request().postDataJSON()?.action !== "unlink") return route.continue();
+          unlinks++;
+          await releaseUnlink.untilReleased;
+          const response = await route.fetch({ maxRetries: 0 });
+          unlinkStatus = response.status();
+          await route.fulfill({ response });
+        });
+        await showStopFromNotes();
+        await expect.poll(() => unlinks).toBe(1);
+        await expect.poll(() => readScreen(host, laptop)).toMatchObject({ visible: true, material: null });
+        await chooseMeetingPanel(host, "present", false);
+        await host.locator("#document-refresh-button").click();
+        await host.locator("#document-select").selectOption(rebind.documentId);
+        await showSelectedDocument(host, laptop);
+        await expect.poll(() => readScreen(host, laptop)).toMatchObject({ material: { ...rebindMaterial, owner: hostId } });
+        const competing = await readScreen(host, laptop);
+        releaseUnlink.release();
+        await expect(presenter.locator("#meeting-show-stop-status")).toContainText("The library assignment could not be cleared or has since changed.");
+        expect(unlinkStatus).toBe(409);
+        expect(unlinks).toBe(1);
+        expect(wire.commands.filter(command => command.type === "surface_stop_object" && command.surfaceId === laptop)).toHaveLength(4);
+        for (const [index, client] of clients.entries()) {
+          await expect.poll(() => readScreen(client, laptop)).toEqual(competing);
+          expect(await readScreen(client, main)).toEqual(evidence[index]!.mainScreen);
+        }
+        expect(await linkedSurface(rebind.documentId)).toBe(laptop);
+        await expect(stops).toHaveCount(0); // Uploader is not the current WS owner.
+        await expect(presenter.locator("#notes-editor")).toHaveValue("Keep my private meeting note");
         await testInfo.attach("two-screen-baseline", { contentType: "application/json", body: JSON.stringify({
-          roomId, templateVersion: room.templateVersion, evidence, rebind: { original, stoppedLink, rebound }
+          roomId, templateVersion: room.templateVersion, evidence, rebind: { original, stoppedLink, rebound, competing, unlinkStatus }
         }, null, 2) });
       } catch (error) {
         scenarioFailed = true;
         throw error;
       } finally {
+        releaseUnlink.release();
         const [clients, invites] = await Promise.all([
           Promise.allSettled(contexts.map(context => context.close())),
           Promise.allSettled(invitations.map(invitation => meetingRequest(() => invitation.revoke())))
@@ -345,17 +536,4 @@ test("room controls: two physical document screens and same-file rebind after st
           expect(cleanup).toEqual({ clientsClosed: true, invitesRevoked: true, roomReleased: true });
         }
       }
-    }
-  } catch (error) {
-    runFailed = true;
-    throw error;
-  } finally {
-    const cleanup = await Promise.allSettled([disposeRequest?.(), fixture.close()]);
-    const cleaned = cleanup.every(result => result.status === "fulfilled");
-    if (runFailed) {
-      if (!cleaned) console.warn("two_screen_fixture_cleanup_unconfirmed");
-    } else {
-      expect(cleaned, "dispose API context and close isolated fixture").toBe(true);
-    }
-  }
-});
+}
