@@ -151,7 +151,7 @@ for (const mobile of [false, true]) {
   });
 }
 
-for (const mobile of [false, true]) test(`meeting room ${mobile ? "Android viewport" : "desktop"}: a seated participant stands up from the room status without opening Audio`, async ({ browser, request }) => {
+for (const mobile of [false, true]) test(`meeting room ${mobile ? "Android viewport" : "desktop"}: a seated participant stands up after scrolling the HUD without opening Audio`, async ({ browser, request }) => {
   test.setTimeout(180_000);
   let context: BrowserContext | undefined;
   try {
@@ -171,14 +171,19 @@ for (const mobile of [false, true]) test(`meeting room ${mobile ? "Android viewp
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.currentSeatId), { timeout: 15_000 }).toBe("seat-01");
     await expect(page.locator("#status-line")).toContainText("Seated at");
     await expect(standUp).toBeVisible();
+    const scrollTop = await page.locator(".hud-content").evaluate(scrollArea => {
+      scrollArea.scrollTop = scrollArea.scrollHeight;
+      return scrollArea.scrollTop;
+    });
+    expect(scrollTop).toBeGreaterThan(0);
     expect(await standUp.evaluate(button => {
-      const rect = button.getBoundingClientRect(), content = button.closest(".hud-content")!.getBoundingClientRect();
+      const rect = button.getBoundingClientRect(), hud = button.closest(".hud")!.getBoundingClientRect();
       const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
       return { inAudio: !!button.closest("#meeting-audio"), inToolPanel: !!button.closest(".meeting-panel"),
-        afterStatus: button.previousElementSibling?.id ?? null, audioOpen: (document.getElementById("meeting-audio") as HTMLDetailsElement).open,
+        inScrollArea: !!button.closest(".hud-content"), audioOpen: (document.getElementById("meeting-audio") as HTMLDetailsElement).open,
         inViewport: rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth,
-        inHudView: rect.top >= content.top && rect.bottom <= content.bottom, uncovered: hit === button, tallEnough: rect.height >= 48 };
-    })).toEqual({ inAudio: false, inToolPanel: false, afterStatus: "status-line", audioOpen: false,
+        inHudView: rect.top >= hud.top && rect.bottom <= hud.bottom, uncovered: hit === button, tallEnough: rect.height >= 48 };
+    })).toEqual({ inAudio: false, inToolPanel: false, inScrollArea: false, audioOpen: false,
       inViewport: true, inHudView: true, uncovered: true, tallEnough: true });
     if (mobile) await standUp.tap(); else await standUp.click();
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.currentSeatId ?? null), { timeout: 15_000 }).toBeNull();
