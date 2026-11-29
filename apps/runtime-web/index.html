@@ -84,7 +84,9 @@
         <summary class="hud-summary">
           <span class="brand">Vrata</span>
         </summary>
-        <div class="hud-content">
+        <div class="hud-body">
+          <button id="stand-up" class="stand-up-button" type="button" hidden data-i18n="audio.standUp">Stand up</button>
+          <div class="hud-content">
           <div class="room-actions">
             <button id="leave-space" type="button" disabled data-i18n="leave.button">Leave the space</button>
             <select id="language-select" class="language-select" data-i18n-aria-label="language.label" aria-label="Language">
@@ -103,7 +105,6 @@
           <div class="room-meta">
             <h1 id="room-name">Loading room...</h1>
             <div id="status-line">Connecting...</div>
-            <button id="stand-up" class="stand-up-button" type="button" hidden data-i18n="audio.standUp">Stand up</button>
             <div id="branding-line"></div>
             <div id="room-state-line"></div>
             <div id="report-line" hidden></div>
@@ -377,6 +378,7 @@
           </details>
           <div id="meeting-action-descriptions" class="visually-hidden"></div>
           <div id="meeting-announcement" class="visually-hidden" role="status" aria-live="polite"></div>
+          </div>
         </div>
       </details>
       <div id="scene"></div>
