@@ -69,6 +69,11 @@ export interface NotesRuntimeContext {
   downloadBlob: (blob: Blob, filename: string) => void;
 }
 
+export interface NoteDraft {
+  scope: RuntimeApi.RuntimeNoteScope;
+  content: string;
+}
+
 // Read replaceable permissions, feature flags and session tokens when each operation runs.
 export function createNotesRuntime(context: NotesRuntimeContext) {
   const { state, apiBaseUrl, roomId, debugState, downloadBlob } = context;
@@ -96,9 +101,35 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
   let generation = 0;
   let editorScope: RuntimeApi.RuntimeNoteScope | null = null;
   let changingScope = false;
+  let saving: { draft: NoteDraft; finished: Promise<void> } | null = null;
+  let saveUnconfirmed = false;
+  let autosavePaused = false;
+  let autosaveDeferred = false;
 
-  function getUnsavedNote(): { scope: RuntimeApi.RuntimeNoteScope; content: string } | null {
-    return notesEditor.value !== state.notesLastSavedContent ? { scope: editorScope ?? state.activeNotesScope, content: notesEditor.value } : null;
+  function currentDraft(): NoteDraft {
+    return { scope: editorScope ?? state.activeNotesScope, content: notesEditor.value };
+  }
+
+  function matchesDraft(left: NoteDraft, right: NoteDraft): boolean {
+    return left.scope === right.scope && left.content === right.content;
+  }
+
+  function getUnsavedNote(): NoteDraft | null {
+    const draft = currentDraft();
+    // The editor may have reverted to the last saved text while a different write is in flight.
+    return saveUnconfirmed || draft.content !== state.notesLastSavedContent || (saving && !matchesDraft(saving.draft, draft)) ? draft : null;
+  }
+
+  function pauseNotesAutosave(): (resume: boolean) => void {
+    autosavePaused = true;
+    autosaveDeferred = state.notesAutosaveTimer !== null;
+    if (state.notesAutosaveTimer !== null) window.clearTimeout(state.notesAutosaveTimer);
+    state.notesAutosaveTimer = null;
+    return resume => {
+      autosavePaused = false;
+      if (resume && autosaveDeferred && getUnsavedNote()) scheduleNotesAutosave();
+      autosaveDeferred = false;
+    };
   }
 
   async function changeNotesScope(scope: RuntimeApi.RuntimeNoteScope): Promise<boolean> {
@@ -268,6 +299,7 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
       if (loadSeq !== state.notesLoadSeq) return;
       notesEditor.value = note.content;
       editorScope = loadingScope;
+      saveUnconfirmed = false;
       state.notesLastSavedContent = note.content;
       state.notesLastUpdatedAt = note.updatedAt;
       setNotesSaveState("load_ok", note.updatedAt ? "Notes saved" : "Notes ready");
@@ -318,6 +350,10 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
     }
     setNotesSaveState("edit", "Notes pending save");
     renderNotesPreview();
+    if (autosavePaused) {
+      autosaveDeferred = true;
+      return;
+    }
     state.notesAutosaveTimer = window.setTimeout(() => {
       state.notesAutosaveTimer = null;
       void saveActiveNote();
@@ -325,31 +361,62 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
   }
 
   async function saveActiveNote(): Promise<void> {
+    await saveDraft(currentDraft(), generation);
+  }
+
+  async function saveDepartureNote(draft: NoteDraft, isCurrent: () => boolean): Promise<boolean> {
+    const originalGeneration = generation;
+    await saveDraft(draft, originalGeneration, isCurrent);
+    return isCurrent() && originalGeneration === generation && matchesDraft(currentDraft(), draft) && !getUnsavedNote();
+  }
+
+  async function saveDraft(draft: NoteDraft, originalGeneration: number, isCurrent: () => boolean = () => !autosavePaused): Promise<void> {
+    while (saving) {
+      const priorWrite = saving;
+      await priorWrite.finished;
+      // A retry of the same write is an explicit action after this one has settled.
+      if (matchesDraft(priorWrite.draft, draft)) return;
+    }
+    if (!isCurrent() || originalGeneration !== generation || !matchesDraft(currentDraft(), draft)) return;
     if (!context.runtimeFlags.notesEnabled || !canEditNotes()) {
       syncNotesAccessUi();
       return;
     }
-    const content = notesEditor.value;
-    const savingScope = editorScope ?? state.activeNotesScope;
-    if (content === state.notesLastSavedContent) {
+    const { scope: savingScope, content } = draft;
+    if (!saveUnconfirmed && content === state.notesLastSavedContent) {
       setNotesSaveState("save_ok", state.notesLastUpdatedAt ? "Notes saved" : "Notes ready");
       return;
     }
+    const finished = publishNote(draft);
+    const operation = { draft, finished };
+    saving = operation;
+    try {
+      await finished;
+    } finally {
+      if (saving === operation) saving = null;
+    }
+  }
+
+  async function publishNote({ scope: savingScope, content }: NoteDraft): Promise<void> {
     const saveSeq = ++state.notesSaveSeq;
     setNotesSaveState("save_start", "Saving notes...");
     try {
       const note = await saveRoomNote(apiBaseUrl, roomId, savingScope, context.roomStateAccessToken, content);
       if (saveSeq !== state.notesSaveSeq) return;
+      if (note.roomId !== roomId || note.scope !== savingScope || note.content !== content) throw new Error("notes_write_unconfirmed");
+      saveUnconfirmed = false;
       editorScope = savingScope;
       state.notesLastSavedContent = content;
       state.notesLastUpdatedAt = note.updatedAt;
-      setNotesSaveState("save_ok", "Notes saved");
       void loadActiveNoteVersions();
       if (notesEditor.value !== content) {
         scheduleNotesAutosave();
+      } else {
+        setNotesSaveState("save_ok", "Notes saved");
       }
     } catch (error) {
       if (saveSeq !== state.notesSaveSeq) return;
+      saveUnconfirmed = true;
       const code = notesErrorCode(error);
       console.warn("notes_save_failed", error);
       setNotesSaveState("save_failed", "Notes save failed; retry available", code);
@@ -425,6 +492,8 @@ export function createNotesRuntime(context: NotesRuntimeContext) {
     loadActiveNote,
     scheduleNotesAutosave,
     saveActiveNote,
+    saveDepartureNote,
+    pauseNotesAutosave,
     restoreSelectedNoteVersion,
     exportActiveNote,
     exportRoomNotesJson

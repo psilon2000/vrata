@@ -193,5 +193,6 @@ export function createMeetingToolTransition(input: {
     return execute(plan);
   }
   return { request, confirm, sync, invalidate, cancel: () => invalidate("cancelled"),
+    hasLocalCapture: () => Boolean(captured?.getTracks().some(track => track.readyState === "live")),
     busy: () => running, snapshot: () => state };
 }

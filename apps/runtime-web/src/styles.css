@@ -372,6 +372,7 @@ canvas {
 
 .meeting-personal {
   display: flex;
+  flex-wrap: wrap;
   align-self: flex-start;
   max-width: 100%;
   gap: 4px;
@@ -379,10 +380,10 @@ canvas {
   background: var(--bg);
 }
 
-#primary-controls {
-  display: flex;
-  min-width: 0;
-  gap: 4px;
+#local-audio-status:not(.visually-hidden) {
+  flex: 0 0 100%;
+  grid-column: 1 / -1;
+  font-size: 0.8125rem;
 }
 
 #meeting-shell #leave-space { border-inline-start-color: var(--line); }
@@ -443,8 +444,7 @@ canvas {
     padding: 4px;
   }
 
-  #primary-controls { flex: 1 1 0; }
-  #primary-controls > button { flex: 1 1 0; }
+  #join-audio { flex: 1 1 0; min-width: 0; }
   #meeting-shell .meeting-personal button {
     padding: 4px 5px;
     font-size: 0.8125rem;
@@ -463,9 +463,8 @@ canvas {
 @media (width < 360px) {
   .meeting-personal {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
   }
-  #primary-controls { grid-column: 1 / -1; }
 }
 
 .meeting-panel :is(input:not([type="checkbox"]), select, textarea) {

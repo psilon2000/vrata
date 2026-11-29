@@ -93,14 +93,22 @@ test("a Russian guest gets the room in Russian, switches language in place, and 
     await page.locator("#guest-name-input").fill("Аня");
     await page.locator("#guest-enter-without-audio").click({ noWaitAfter: true });
     await expect.poll(async () => (await debug(page)).connected, { timeout: 60_000 }).toBe(true);
-    await expect(page.locator("#leave-space")).toHaveText("Покинуть пространство");
+    await expect(page.locator("#leave-space")).toHaveText("Выйти");
+    await expect(page.locator("#join-audio")).toHaveAccessibleName("Подключить звук без микрофона");
+    await expect(page.locator("#meeting-nav-audio")).toHaveAccessibleName("Настроить звук");
     await expect(page.locator("#meeting-nav-people")).toHaveText("Участники");
+    const desktop = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator("#meeting-nav-audio")).toHaveAccessibleName("Звук");
+    await expect(page.locator(".meeting-personal button:visible")).toHaveCount(4);
+    await page.setViewportSize(desktop);
     const roomUrl = page.url();
     const { participantId } = await debug(page);
 
     await openMeetingPanel(page, "room");
     await page.locator("#language-select").selectOption("en");
-    await expect(page.locator("#leave-space")).toHaveText("Leave the space");
+    await expect(page.locator("#leave-space")).toHaveText("Leave");
+    await expect(page.locator("#meeting-nav-audio")).toHaveAccessibleName("Audio settings");
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
     expect(page.url()).toBe(roomUrl);
     expect(await debug(page)).toEqual({ connected: true, participantId });
@@ -109,7 +117,7 @@ test("a Russian guest gets the room in Russian, switches language in place, and 
     await expect.poll(async () => (await debug(page)).connected, { timeout: 60_000 }).toBe(true);
     expect((await debug(page)).participantId).toBe(participantId);
     await expect(page.locator("#guest-onboarding")).toBeHidden();
-    await expect(page.locator("#leave-space")).toHaveText("Leave the space", { timeout: 1000 });
+    await expect(page.locator("#leave-space")).toHaveText("Leave", { timeout: 1000 });
   } finally {
     await context.close();
   }

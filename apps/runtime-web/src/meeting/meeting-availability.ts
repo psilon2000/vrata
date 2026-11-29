@@ -24,7 +24,7 @@ export interface MeetingAvailabilityContext {
 
 const actions = {
   "join-audio": { permission: "audio.join", feature: "audio", capability: "microphone" },
-  "toggle-mute": { permission: "audio.join", feature: "audio", joined: true },
+  "leave-audio": { permission: "audio.join", feature: "audio", joined: true },
   "speaker-select": { feature: "audio", capability: "speakerSelection" },
   "document-upload-button": { permission: "document.upload", feature: "documents" },
   "document-download-button": { permission: "document.download", feature: "documents", document: "any" },

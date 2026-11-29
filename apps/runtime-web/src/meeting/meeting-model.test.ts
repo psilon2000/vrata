@@ -37,7 +37,7 @@ test("meeting states distinguish joining, blocked session, role, feature, device
 
 test("audio explanations preserve user intent and identify unsupported device selection", () => {
   const state = context();
-  assert.match(meetingActionReason("toggle-mute", disabled, state)!, /Join Audio/);
+  assert.match(meetingActionReason("leave-audio", disabled, state)!, /Connect audio/);
   state.audioBusy = true; assert.match(meetingActionReason("join-audio", disabled, state)!, /connecting or changing/);
   state.capabilities.speakerSelection = false; assert.match(meetingActionReason("speaker-select", disabled, state)!, /system default/);
   state.capabilities.microphone = false; assert.match(meetingActionReason("join-audio", disabled, state)!, /Microphone input is unavailable/);

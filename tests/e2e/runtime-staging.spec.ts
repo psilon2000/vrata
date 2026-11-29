@@ -584,8 +584,8 @@ test.describe("@staging room workspace and space selector", () => {
           spatialAudioLevelPresent: true
         });
 
-        await expect(source.locator("#toggle-mute")).toContainText("Mute");
-        await source.click("#toggle-mute");
+        await expect(source.locator("#join-audio")).toHaveText("Turn off microphone");
+        await source.click("#join-audio");
 
         await expect.poll(async () => {
           const listenerDebug = await listener.evaluate(() => (window as Window & {
@@ -625,8 +625,8 @@ test.describe("@staging room workspace and space selector", () => {
           remoteMicStatusMuted: true
         });
 
-        await expect(source.locator("#toggle-mute")).toContainText("Unmute");
-        await source.click("#toggle-mute");
+        await expect(source.locator("#join-audio")).toHaveText("Turn on microphone");
+        await source.click("#join-audio");
 
         await expect.poll(async () => {
           const listenerDebug = await listener.evaluate(() => (window as Window & {
@@ -660,8 +660,8 @@ test.describe("@staging room workspace and space selector", () => {
           remoteMicStatusLive: true
         });
 
-        await expect(source.locator("#join-audio")).toContainText("Leave Audio");
-        await source.click("#join-audio");
+        await openMeetingPanel(source, "audio");
+        await source.click("#leave-audio");
 
         await expect.poll(async () => {
           const listenerDebug = await listener.evaluate(() => (window as Window & {
@@ -684,7 +684,7 @@ test.describe("@staging room workspace and space selector", () => {
           listenerSubscribedAudioCount: 0
         });
 
-        await expect(source.locator("#join-audio")).toContainText("Join Audio");
+        await expect(source.locator("#join-audio")).toHaveText("Connect audio");
         await source.click("#join-audio");
 
         await expect.poll(async () => {

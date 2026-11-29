@@ -642,6 +642,7 @@ test("image and video documents render and synchronize playback", async ({ page,
 });
 
 test("personal room mode opens owner room, restores pose, and allows invite guest", async ({ page, request, browser }) => {
+  test.setTimeout(90_000);
   const ownerId = `owner-e2e-${Date.now()}`;
   await page.addInitScript((id) => {
     localStorage.setItem("vrata.personalOwnerId", id);
@@ -652,7 +653,18 @@ test("personal room mode opens owner room, restores pose, and allows invite gues
   await page.goto("/rooms/demo-room");
   await openMeetingPanel(page, "room");
   await expect(page.locator("#open-personal-room")).toBeVisible({ timeout: 10000 });
-  await page.click("#open-personal-room");
+  let started = false;
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/personal-room", async route => { started = true; await wait; await route.continue(); }, { times: 1 });
+  try {
+    await page.click("#open-personal-room");
+    await expect.poll(() => started).toBe(true);
+    await page.locator("#leave-space").click();
+    await expect(page.locator("#space-left")).toBeHidden();
+    await expect(page.locator("#meeting-departure")).toBeHidden();
+    expect(new URL(page.url()).pathname).toBe("/rooms/demo-room");
+  } finally { release(); }
   await page.waitForURL(/\/rooms\/personal-[a-f0-9]{16}$/,{ timeout: 15000 });
   await expect(page.locator("#status-line")).toContainText("Joined as", { timeout: 10000 });
 
@@ -823,8 +835,8 @@ test("guest onboarding makes a muted audio join explicit and shows how to speak"
   await expect(page.locator("#status-line")).toContainText("Joined as Muted Audio Guest");
 
   await expect(page.locator("#join-muted")).toBeChecked();
-  await expect(page.locator("#join-audio")).toHaveText("Join Audio Muted");
-  await expect(page.locator("#join-audio")).toHaveAttribute("title", /Unmute to speak/);
+  await expect(page.locator("#join-audio")).toHaveText("Connect audio muted");
+  await expect(page.locator("#join-audio")).toHaveAttribute("title", /turn it on to speak/);
   await expect.poll(() => page.evaluate(() => {
     const media = (window as any).__VRATA_DEBUG__?.media;
     return { joined: media?.audioJoined ?? false, published: media?.publishedAudio ?? false };
@@ -832,7 +844,7 @@ test("guest onboarding makes a muted audio join explicit and shows how to speak"
 
   await openMeetingPanel(page, "audio");
   await page.locator("#join-muted").uncheck();
-  await expect(page.locator("#join-audio")).toHaveText("Join Audio");
+  await expect(page.locator("#join-audio")).toHaveText("Connect audio");
   await expect(page.locator("#join-audio")).toHaveAttribute("title", "Connect and publish your microphone");
 });
 
@@ -2111,7 +2123,7 @@ test("Room space selector lists guest-safe spaces and marks current room", async
   expect(optionTexts).not.toContain(privateRoomName);
 });
 
-test("Room space selector navigates to another space", async ({ page, request }) => {
+test("Room space selector saves the current private note before navigating", async ({ page, request }) => {
   const targetRoomResponse = await request.post("/api/rooms", {
     headers: {
       "x-vrata-admin-token": "test-admin-token"
@@ -2127,9 +2139,27 @@ test("Room space selector navigates to another space", async ({ page, request })
   const targetRoom = (await targetRoomResponse.json()) as { roomId: string; roomLink: string };
 
   await page.goto("/rooms/demo-room");
-  await page.waitForTimeout(3000);
+  await openMeetingPanel(page, "notes");
+  await expect(page.locator("#notes-scope-select")).toBeEnabled();
+  await page.locator("#notes-scope-select").selectOption("private");
+  await expect(page.locator("#notes-editor")).toBeEnabled();
   await openMeetingPanel(page, "room");
-  await page.selectOption("#space-select", { value: targetRoom.roomLink });
+  await expect(page.locator("#space-select")).toBeEnabled({ timeout: 15_000 });
+  const text = "Save to the original room before switching.";
+  await page.locator("#space-select").evaluate((selector: HTMLSelectElement, { text, target }) => {
+    const editor = document.querySelector<HTMLTextAreaElement>("#notes-editor")!;
+    editor.value = text;
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    selector.value = target;
+    selector.dispatchEvent(new Event("change", { bubbles: true }));
+  }, { text, target: targetRoom.roomLink });
+  await expect(page.locator("#meeting-departure")).toHaveAccessibleName("Switch rooms?");
+  const write = page.waitForResponse(response => new URL(response.url()).pathname === "/api/rooms/demo-room/notes/private"
+    && response.request().method() === "PUT");
+  await page.locator("#meeting-departure-confirm").click();
+  const saved = await write;
+  expect(saved.ok()).toBe(true);
+  expect((await saved.json()).note).toMatchObject({ roomId: "demo-room", scope: "private", content: text });
   await page.waitForURL(`**/rooms/${targetRoom.roomId}`);
   await expect(page.locator("#room-name")).toContainText(`showroom-basic - ${targetRoom.roomId}`);
 });
@@ -3523,7 +3553,7 @@ test("fault-injected mic denied keeps room usable without audio", async ({ page,
   await expect(page.locator("#status-line")).toContainText("Joined as", { timeout: 30000 });
   await page.click("#join-audio");
 
-  await expect(page.locator("#status-line")).toContainText("Microphone blocked", { timeout: 30000 });
+  await expect(page.locator("#local-audio-status")).toContainText("Microphone blocked", { timeout: 30000 });
 
   const debug = await page.evaluate(() => (window as Window & {
     __VRATA_DEBUG__?: { issueCode?: string | null; degradedMode?: string; audioState?: string; lastReportId?: string | null; lastReportRequestId?: string | null };

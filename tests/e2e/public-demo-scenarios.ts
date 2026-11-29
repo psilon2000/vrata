@@ -1016,7 +1016,7 @@ async function runStrictStagingAudio(host: DemoClient, member: DemoClient): Prom
       if (new URL(response.url()).pathname === "/api/tokens/media") mediaTokenStatuses.push({ role: client.role, status: response.status() });
     });
     await expect(client.page.locator("#join-muted")).toBeChecked();
-    await expect(client.page.locator("#join-audio")).toHaveText("Join Audio Muted");
+    await expect(client.page.locator("#join-audio")).toHaveText("Connect audio muted");
     await activateButton(client.page, "#join-audio");
     try {
       await expect.poll(() => client.page.evaluate(() => ({
@@ -1029,8 +1029,8 @@ async function runStrictStagingAudio(host: DemoClient, member: DemoClient): Prom
       ]);
       throw new Error(`public_demo_muted_join_timeout:${JSON.stringify({ role: client.role, mediaTokenStatuses, hostState, memberState })}`);
     }
-    await expect(client.page.locator("#toggle-mute")).toHaveText("Unmute");
-    await activateButton(client.page, "#toggle-mute");
+    await expect(client.page.locator("#join-audio")).toHaveText("Turn on microphone");
+    await activateButton(client.page, "#join-audio");
   }
 
   try {
@@ -1072,7 +1072,7 @@ async function runStrictStagingAudio(host: DemoClient, member: DemoClient): Prom
     throw new Error(`public_demo_audio_progress_timeout:${JSON.stringify({ hostBaseline, memberBaseline, hostState, memberState })}`);
   }
 
-  await activateButton(member.page, "#toggle-mute");
+  await activateButton(member.page, "#join-audio");
   await expect.poll(async () => {
     const [hostState, memberState] = await Promise.all([
       readAudioSnapshot(host, member.participantId),
@@ -1088,7 +1088,7 @@ async function runStrictStagingAudio(host: DemoClient, member: DemoClient): Prom
 
   const mutedBaseline = await readAudioSnapshot(host, member.participantId);
   const unmutedProgress = createAudioProgressTracker(mutedBaseline.freshAudio);
-  await activateButton(member.page, "#toggle-mute");
+  await activateButton(member.page, "#join-audio");
   await expect.poll(async () => {
     const hostState = await readAudioSnapshot(host, member.participantId);
     const memberState = await readAudioSnapshot(member, host.participantId);

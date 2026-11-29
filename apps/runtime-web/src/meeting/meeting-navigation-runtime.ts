@@ -8,7 +8,7 @@ import { createMeetingWorkspace, isMeetingActionHidden, requireMeetingElement, t
 const sections = ["audio", "present", "board", "notes", "people"] as const;
 type Section = typeof sections[number];
 const actionSection = (action: MeetingAction): Section => action === "notes-editor" ? "notes"
-  : ["join-audio", "toggle-mute", "speaker-select"].includes(action) ? "audio"
+  : ["join-audio", "leave-audio", "speaker-select"].includes(action) ? "audio"
     : ["start-whiteboard", "draw-whiteboard", "clear-whiteboard", "stop-whiteboard", "start-markdown-board"].includes(action) ? "board"
       : ["grant-presenter", "revoke-presenter", "remove-participant", "transfer-host"].includes(action) ? "people" : "present";
 
@@ -71,7 +71,7 @@ export function createMeetingNavigationRuntime(input: {
     if (disposed) return;
     const context = input.context(), reasons = new Map<Section, Set<string>>(sections.map(section => [section, new Set<string>()]));
     for (const [id, element] of producers) {
-      const reason = meetingActionReason(id, { disabled: element.matches(":disabled"), hidden: isMeetingActionHidden(element, workspace.navigation) }, context);
+      const reason = meetingActionReason(id, { disabled: element.matches(":disabled, [aria-disabled='true']"), hidden: isMeetingActionHidden(element, workspace.navigation) }, context);
       text(reasonElements.get(id)!, reason ?? "");
       if (reason) reasons.get(actionSection(id))!.add(reason);
     }
@@ -142,7 +142,7 @@ export function createMeetingNavigationRuntime(input: {
       if (!workspace.navigation.has(ancestor)) monitored.add(ancestor);
     }
   }
-  for (const element of monitored) observer.observe(element, { attributes: true, attributeFilter: ["hidden", "disabled"] });
+  for (const element of monitored) observer.observe(element, { attributes: true, attributeFilter: ["hidden", "disabled", "aria-disabled"] });
   listeners.push(onLocaleChange(requestSync));
   const onPageHide = (event: PageTransitionEvent) => { if (!event.persisted) dispose(); };
   const onPageShow = () => requestSync();

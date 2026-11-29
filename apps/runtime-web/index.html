@@ -15,6 +15,20 @@
         <button id="meeting-replace-confirm" type="button">Stop and replace</button>
       </div>
     </dialog>
+    <dialog id="meeting-departure" class="meeting-replace-dialog" aria-labelledby="meeting-departure-title"
+      aria-describedby="meeting-departure-scope">
+      <h2 id="meeting-departure-title"></h2>
+      <p id="meeting-departure-scope" data-i18n="departure.scope">Only you will leave. The meeting continues for everyone else.</p>
+      <p id="meeting-departure-capture" data-i18n="departure.capture" hidden>Your screen share will stop.</p>
+      <p id="meeting-departure-note" hidden></p>
+      <p id="meeting-departure-status" role="status"></p>
+      <div class="controls">
+        <button id="meeting-departure-cancel" type="button" data-i18n="departure.cancel" autofocus>Stay in the room</button>
+        <button id="meeting-departure-confirm" type="button"></button>
+        <button id="meeting-departure-download" type="button" data-i18n="departure.download" hidden>Download a copy</button>
+        <button id="meeting-departure-copy-confirmed" type="button" hidden></button>
+      </div>
+    </dialog>
     <dialog id="session-upgrade-dialog" aria-labelledby="session-upgrade-title" aria-describedby="session-upgrade-message">
       <h1 id="session-upgrade-title" tabindex="-1" data-i18n="upgrade.title">Update required to rejoin this room</h1>
       <p id="session-upgrade-message"></p>
@@ -146,11 +160,11 @@
             <ul id="scene-attributions-list"></ul>
           </div>
           <div class="space-picker">
-            <label for="space-select">Space</label>
+            <label for="space-select" data-i18n="departure.space">Space</label>
             <select id="space-select" disabled>
               <option>Loading spaces...</option>
             </select>
-            <button id="open-personal-room" type="button" disabled>Open my room</button>
+            <button id="open-personal-room" type="button" data-i18n="departure.personalRoom" disabled>Open my room</button>
             <div id="space-select-status" class="space-select-status">Loading spaces...</div>
           </div>
           <details id="room-recovery-panel" class="room-recovery-panel">
@@ -324,7 +338,8 @@
               <span data-i18n="audio.speakerLevel">Speaker level</span>
               <div class="audio-meter"><div id="speaker-level-fill" class="audio-meter-fill"></div></div>
             </div>
-            <div id="audio-device-status" class="audio-device-status">Audio devices idle</div>
+            <div id="audio-device-status" class="audio-device-status"></div>
+            <button id="leave-audio" type="button" data-i18n="audio.leave" disabled>Disconnect audio</button>
           </div>
           </section>
           <section id="meeting-board" class="meeting-panel" aria-labelledby="meeting-panel-heading" hidden>
@@ -384,13 +399,11 @@
           </div>
         </div>
         <div class="meeting-personal" role="group" aria-label="Personal controls" data-i18n-aria-label="nav.personal">
-          <div id="primary-controls">
-            <button id="join-audio" type="button">Join Audio</button>
-            <button id="toggle-mute" type="button" disabled>Mute</button>
-          </div>
+          <button id="join-audio" type="button" aria-describedby="local-audio-status" disabled>Connect audio</button>
           <button id="meeting-nav-audio" type="button" aria-controls="meeting-audio" aria-expanded="false"><span class="meeting-label-wide" data-i18n="nav.audioSettings">Audio settings</span><span class="meeting-compact-only" data-i18n="nav.audio">Audio</span></button>
           <button id="meeting-tools-toggle" type="button" class="meeting-compact-only" aria-controls="meeting-nav" aria-expanded="false" data-i18n="nav.tools">Tools</button>
           <button id="leave-space" type="button" disabled data-i18n="leave.button">Leave</button>
+          <span id="local-audio-status" class="visually-hidden" role="status"></span>
         </div>
         <div id="meeting-action-descriptions" hidden></div>
         <div id="meeting-announcement" class="visually-hidden" role="status" aria-live="polite"></div>

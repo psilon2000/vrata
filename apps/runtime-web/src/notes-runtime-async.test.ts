@@ -222,7 +222,7 @@ test("save preserves submitted content, refreshes history without waiting, and r
   assert.equal(h.state.notesSaveState, "saving");
   assert.deepEqual(h.calls[0].args, ["https://example.test", "room", "shared", "token-1", "submitted"]);
   h.elements.notesEditor.value = "new edit";
-  pending.resolve(note("server normalized", "saved-time"));
+  pending.resolve(note("submitted", "saved-time"));
   await run;
   assert.equal(h.state.notesLastSavedContent, "submitted");
   assert.equal(h.state.notesLastUpdatedAt, "saved-time");
@@ -236,7 +236,7 @@ test("save preserves submitted content, refreshes history without waiting, and r
 });
 
 for (const outcome of ["success", "failure"] as const) {
-  test(`superseded save ${outcome} is ignored`, async (t) => {
+  test(`new edits are sent after the previous save settles (${outcome})`, async (t) => {
     const h = notesHarness(t);
     const older = deferred<RuntimeNoteRecord>();
     h.elements.notesEditor.value = "old";
@@ -244,17 +244,57 @@ for (const outcome of ["success", "failure"] as const) {
     const oldRun = h.runtime.saveActiveNote();
     h.elements.notesEditor.value = "latest";
     h.handlers.saveRoomNote = async () => note("latest");
-    await h.runtime.saveActiveNote();
+    const newRun = h.runtime.saveActiveNote();
+    assert.equal(h.calls.filter(call => call.name === "saveRoomNote").length, 1);
     if (outcome === "success") older.resolve(note("old"));
     else older.reject(new Error("stale save"));
-    await oldRun;
+    await Promise.all([oldRun, newRun]);
     await settle();
     assert.equal(h.state.notesLastSavedContent, "latest");
     assert.equal(h.state.notesSaveState, "saved");
-    assert.equal(h.calls.filter((call) => call.name === "listRoomNoteVersions").length, 1);
-    assert.deepEqual(h.warnings, []);
+    assert.equal(h.calls.filter((call) => call.name === "listRoomNoteVersions").length, outcome === "success" ? 2 : 1);
+    assert.equal(h.warnings.length, outcome === "success" ? 0 : 1);
   });
 }
+
+test("departure retries the captured text after autosave, and ignores a newer edit until it is explicitly saved", async t => {
+  const h = notesHarness(t);
+  await h.runtime.changeNotesScope("private");
+  const older = deferred<RuntimeNoteRecord>();
+  h.elements.notesEditor.value = "old";
+  h.handlers.saveRoomNote = () => older.promise;
+  const oldSave = h.runtime.saveActiveNote();
+  h.elements.notesEditor.value = "intermediate";
+  const resume = h.runtime.pauseNotesAutosave();
+  const departure = h.runtime.saveDepartureNote(h.runtime.getUnsavedNote()!, () => true);
+  h.elements.notesEditor.value = "new";
+  older.resolve({ ...note("old"), scope: "private" });
+  await oldSave;
+  assert.equal(await departure, false);
+  assert.deepEqual(h.runtime.getUnsavedNote(), { scope: "private", content: "new" });
+  assert.equal(h.calls.filter(call => call.name === "saveRoomNote").length, 1);
+  h.handlers.saveRoomNote = async () => ({ ...note("new"), scope: "private" });
+  assert.equal(await h.runtime.saveDepartureNote(h.runtime.getUnsavedNote()!, () => true), true);
+  assert.deepEqual(h.calls.filter(call => call.name === "saveRoomNote").map(call => [call.args[2], call.args[4]]),
+    [["private", "old"], ["private", "new"]]);
+  resume(false);
+});
+
+test("a mismatched or lost save does not prove that the reverted text is saved", async t => {
+  const h = notesHarness(t);
+  await h.runtime.loadActiveNote();
+  const pending = deferred<RuntimeNoteRecord>();
+  h.elements.notesEditor.value = "attempted change";
+  h.handlers.saveRoomNote = () => pending.promise;
+  const write = h.runtime.saveActiveNote();
+  h.elements.notesEditor.value = "stored";
+  pending.resolve({ ...note("attempted change"), scope: "private" });
+  await write;
+  assert.deepEqual(h.runtime.getUnsavedNote(), { scope: "shared", content: "stored" });
+  h.handlers.saveRoomNote = async () => note("stored");
+  assert.equal(await h.runtime.saveDepartureNote(h.runtime.getUnsavedNote()!, () => true), true);
+  assert.equal(h.calls.filter(call => call.name === "saveRoomNote").length, 2);
+});
 
 for (const [error, expected] of [[new Error("save:a:b:c"), "save:a:b"], ["", "notes_error"], [0, "0"], [null, "null"]] as const) {
   test(`save failure retains original error normalization (${expected})`, async (t) => {

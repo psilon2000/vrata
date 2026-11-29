@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -176,6 +176,171 @@ async function roomFixture(request: any) {
   return { fixture, roomId, invite, admit, service, enableAudio, activateV2 };
 }
 
+test("personal audio recovers muted and leaving with a local share preserves the other participant", async ({ page, browser, request }) => {
+  test.setTimeout(240_000);
+  const h = await roomFixture(request);
+  const viewport = { width: 640, height: 480 };
+  const peer = await browser.newPage({ viewport, deviceScaleFactor: 0.5 });
+  try {
+    await page.setViewportSize(viewport);
+    await captureSetup(page);
+    await page.addInitScript(() => {
+      const microphone = { denied: false, calls: 0, streams: [] as MediaStream[] };
+      (window as any).__personalMic = microphone;
+      const acquire = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async constraints => {
+        if (constraints?.audio) {
+          microphone.calls++;
+          if (microphone.denied) throw new DOMException("Test microphone denied", "NotAllowedError");
+        }
+        const stream = await acquire(constraints);
+        if (constraints?.audio) microphone.streams.push(stream);
+        return stream;
+      };
+    });
+    let signalSocket: WebSocketRoute | undefined;
+    let resumedSocket: WebSocketRoute | undefined;
+    let holdReconnect = false;
+    const endpoint = new URL(livekit.url);
+    await page.routeWebSocket(url => url.host === endpoint.host && url.pathname.startsWith("/rtc"), socket => {
+      if (holdReconnect) { resumedSocket = socket; return; }
+      signalSocket = socket;
+      socket.connectToServer();
+    });
+    const enterWithoutAudio = async (client: Page, role: "host" | "member", name: string) => {
+      const invitation = await h.invite(role);
+      try { await client.goto(`${invitation.inviteLink}&debug=1`); } catch { throw new Error("personal_controls_invitation_failed"); }
+      await client.locator("#guest-name-input").fill(name);
+      await client.locator("#guest-enter-without-audio").click();
+      await expect.poll(() => client.evaluate(() => (window as any).__VRATA_DEBUG__?.roomStateConnected), { timeout: 30_000 }).toBe(true);
+      await expect(client.locator("#join-audio")).toBeEnabled({ timeout: 20_000 });
+    };
+    await enterWithoutAudio(peer, "host", "Continuing host");
+    await openMeetingPanel(peer, "audio");
+    await peer.locator("#join-muted").uncheck();
+    const peerToken = peer.waitForResponse(response => new URL(response.url()).pathname === "/api/tokens/media");
+    await peer.locator("#join-audio").click();
+    expect((await peerToken).status()).toBe(200);
+    try {
+      await expect(peer.locator("#join-audio")).toHaveText("Turn off microphone", { timeout: 40_000 });
+    } catch (error) {
+      const media = await peer.evaluate(() => {
+        const d = (window as any).__VRATA_DEBUG__;
+        return { issue: d.issueCode, audio: d.audioState, lastAction: d.lastRecoveryAction, lifecycle: d.mediaLifecycle };
+      });
+      await test.info().attach("peer-audio-state", { body: JSON.stringify(media), contentType: "application/json" });
+      throw error;
+    }
+    await enterWithoutAudio(page, "member", "Leaving participant");
+    const participant = (client: Page) => client.evaluate(() => (window as any).__VRATA_DEBUG__.participantId) as Promise<string>;
+    const [actorId, peerId] = await Promise.all([participant(page), participant(peer)]);
+    const mediaRoom = `vrata-${h.roomId}`;
+    const actorMicrophones = () => h.service.getParticipant(mediaRoom, actorId)
+      .then((item: { tracks: { source: number; muted: boolean }[] }) => item.tracks.filter(track => track.source === 2));
+
+    const audio = page.locator("#join-audio");
+    await openMeetingPanel(page, "audio");
+    const speaker = await page.locator("#speaker-select").inputValue();
+    await chooseMeetingPanel(page, "notes", false);
+    expect(await page.evaluate(() => (window as any).__personalMic.calls)).toBe(0);
+    await audio.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+    await expect(audio).toHaveText("Turn on microphone", { timeout: 20_000 });
+    expect(await actorMicrophones()).toHaveLength(0);
+    expect(await page.evaluate(() => (window as any).__personalMic.calls)).toBe(0);
+    const received = () => page.evaluate(() => (window as any).__VRATA_DEBUG__.media.subscribedAudioCount);
+    await expect.poll(received, { timeout: 20_000 }).toBe(1);
+
+    await page.evaluate(() => { (window as any).__personalMic.denied = true; });
+    await audio.click();
+    await expect(page.locator("#local-audio-status")).toContainText("Microphone blocked. You can still hear others.");
+    await expect(audio).toHaveText("Turn on microphone");
+    await expect.poll(received).toBe(1);
+    expect(await page.locator("#speaker-select").inputValue()).toBe(speaker);
+    expect(await actorMicrophones()).toHaveLength(0);
+
+    await page.evaluate(() => { (window as any).__personalMic.denied = false; });
+    await audio.click();
+    await expect(audio).toHaveText("Turn off microphone", { timeout: 20_000 });
+    expect(await actorMicrophones()).toMatchObject([{ muted: false }]);
+    await openMeetingPanel(page, "audio");
+    const mic = page.locator("#mic-select");
+    await expect.poll(() => mic.locator("option").count(), { timeout: 15_000 }).toBeGreaterThan(1);
+    const device = await mic.locator("option").evaluateAll(options => options.map(option => (option as HTMLOptionElement).value).find(value => !["default", "communications"].includes(value)));
+    expect(device).toBeTruthy();
+    await mic.selectOption(device!);
+    await expect.poll(() => page.evaluate(() => (window as any).__personalMic.streams.at(-1)?.getAudioTracks()[0]?.getSettings().deviceId)).toBe(device);
+    await chooseMeetingPanel(page, "notes", false);
+    await page.locator("#notes-scope-select").selectOption("private");
+    await audio.click();
+    await expect(page.locator("#meeting-notes")).toBeVisible();
+    await expect(audio).toHaveText("Turn on microphone");
+    await expect.poll(actorMicrophones).toMatchObject([{ muted: true }]);
+
+    expect(signalSocket).toBeDefined();
+    holdReconnect = true;
+    await signalSocket!.close({ code: 4001, reason: "local reconnect test" });
+    await expect(audio).toHaveText("Reconnecting audio…", { timeout: 20_000 });
+    await expect(audio).toBeDisabled();
+    await expect.poll(() => Boolean(resumedSocket), { timeout: 20_000 }).toBe(true);
+    holdReconnect = false;
+    resumedSocket!.connectToServer();
+    await expect(audio).toHaveText("Turn on microphone", { timeout: 30_000 });
+    expect(await actorMicrophones()).toMatchObject([{ muted: true }]);
+    await audio.click();
+    await expect.poll(actorMicrophones).toMatchObject([{ muted: false }]);
+
+    // Explicitly disconnect voice while keeping room data and the ability to share.
+    await openMeetingPanel(page, "audio");
+    await page.locator("#leave-audio").click();
+    await expect.poll(actorMicrophones).toHaveLength(0);
+    await expect.poll(received).toBe(0);
+    await expect(audio).toHaveText("Connect audio muted");
+
+    await chooseMeetingPanel(peer, "board", false);
+    await peer.locator("#meeting-use-board-surface").click();
+    await peer.locator("#start-whiteboard").click();
+    const board = () => peer.evaluate(() => (window as any).__VRATA_DEBUG__.mediaObjects.objects.find((entry: any) => entry.surfaceId === "whiteboard-wall"));
+    await expect.poll(async () => (await board())?.type).toBe("whiteboard");
+    const boardBefore = await board();
+    expect(boardBefore.ownerParticipantId).toBe(peerId);
+    expect((await request.post(`${h.fixture.origin}/api/rooms/${h.roomId}/presenters/${actorId}/grant`,
+      { headers: { "x-vrata-admin-token": h.fixture.adminToken } })).status()).toBe(200);
+    await chooseMeetingPanel(page, "present", false);
+    await page.locator("#start-share").click();
+    await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__.screenShare.localPublishing)).toBe(true);
+    await page.locator("#media-surface-select").selectOption("whiteboard-wall");
+    await expect(page.locator("#media-surface-select")).toHaveValue("whiteboard-wall");
+    await chooseMeetingPanel(page, "notes", false);
+    await audio.click();
+    await expect(audio).toHaveText("Turn on microphone", { timeout: 20_000 });
+    await audio.click();
+    await expect.poll(actorMicrophones).toMatchObject([{ muted: false }]);
+    await page.locator("#notes-editor").fill("Saved from personal exit");
+    const leave = page.locator("#leave-space");
+    await leave.click();
+    await expect(page.locator("#meeting-departure-capture")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(leave).toBeFocused();
+    expect(await page.evaluate(() => (window as any).__sourceCapture.streams[0].getVideoTracks()[0].readyState)).toBe("live");
+    await expect(page.locator("#notes-editor")).toHaveValue("Saved from personal exit");
+    await leave.click();
+    await page.locator("#meeting-departure-confirm").click();
+    await expect(page.locator("#space-left-rejoin")).toBeFocused({ timeout: 20_000 });
+    expect(await page.evaluate(() => {
+      const w = window as any;
+      const tracks = [w.__sourceCapture.streams[0], w.__personalMic.streams.at(-1)]
+        .flatMap((stream: MediaStream) => stream.getTracks());
+      return tracks.length >= 2 && tracks.every((track: MediaStreamTrack) => track.readyState === "ended");
+    })).toBe(true);
+    await expect.poll(() => peer.evaluate(actorId => (window as any).__VRATA_DEBUG__.remoteParticipants.some((entry: any) => entry.participantId === actorId), actorId)).toBe(false);
+    expect(await board()).toEqual(boardBefore);
+    await expect(peer.locator("#join-audio")).toHaveText("Turn off microphone");
+  } finally {
+    await peer.close();
+    await h.fixture.close();
+  }
+});
+
 test("v2 Presenter revoke retires the screen independently of UI polling, denies old sockets and preserves microphone", async ({ page, browser, request }) => {
   test.setTimeout(180_000); const h = await roomFixture(request), receiver = await browser.newPage(), runtimeViewer = await browser.newPage({ viewport: { width: 640, height: 400 } });
   const { WebSocket } = createRequire(resolve("apps/room-state/package.json"))("ws");
@@ -196,7 +361,7 @@ test("v2 Presenter revoke retires the screen independently of UI polling, denies
     await expect.poll(() => runtimeViewer.evaluate(() => (window as any).__VRATA_DEBUG__?.audioState), { timeout: 30_000 }).toBe("connected-passive");
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.roomStateConnected), { timeout: 20_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.audioState), { timeout: 30_000 }).toBe("connected-passive");
-    await page.locator("#join-audio").click(); await expect(page.locator("#toggle-mute")).toBeEnabled({ timeout: 20_000 });
+    await page.locator("#join-audio").click(); await expect(page.locator("#join-audio")).toHaveText("Turn off microphone", { timeout: 20_000 });
     await expect.poll(() => signal(receiver, "microphone"), { timeout: 20_000 }).toBe(true);
     expect((await request.post(`${h.fixture.origin}/api/rooms/${h.roomId}/presenters/${proof.participantId}/grant`,
       { headers: { "x-vrata-admin-token": h.fixture.adminToken } })).status()).toBe(200);
@@ -205,7 +370,7 @@ test("v2 Presenter revoke retires the screen independently of UI polling, denies
     await page.reload();
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.roomStateConnected), { timeout: 20_000 }).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.audioState), { timeout: 30_000 }).toBe("connected-passive");
-    await page.locator("#join-audio").click(); await expect(page.locator("#toggle-mute")).toBeEnabled({ timeout: 20_000 });
+    await page.locator("#join-audio").click(); await expect(page.locator("#join-audio")).toHaveText("Turn off microphone", { timeout: 20_000 });
     await openMeetingPanel(page, "present");
     await expect(page.locator("#start-share")).toBeEnabled({ timeout: 20_000 }); await page.locator("#start-share").click();
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.screenShare?.localPublishing), { timeout: 30_000 }).toBe(true);
@@ -348,7 +513,7 @@ test("v2 normal UI hands off two Presenters: own PDFs, native RTC and microphone
         expect(await actor.page.evaluate(() => (window as any).__handoffMicrophoneCalls.length)).toBe(0);
         const joinStartedAt = Date.now();
         await actor.page.locator("#join-muted").uncheck(); await actor.page.locator("#join-audio").click();
-        try { await expect(actor.page.locator("#toggle-mute")).toBeEnabled({ timeout: microphoneReadyTimeoutMs }); }
+        try { await expect(actor.page.locator("#join-audio")).toHaveText("Turn off microphone", { timeout: microphoneReadyTimeoutMs }); }
         catch (error) {
           try {
             const sampleStartedAtMs = Date.now();
@@ -592,9 +757,9 @@ test("v2 overlapping source classes play one remote microphone without self echo
     }).length, { timeout: 10_000 }).toBe(1);
     expect(await viewer.evaluate(() => (window as any).__VRATA_DEBUG__?.media?.subscribedAudioCount)).toBe(1);
     await expect.poll(receive, { timeout: 10_000 }).toBe(true);
-    await page.locator("#toggle-mute").click();
+    await page.locator("#join-audio").click();
     await expect.poll(() => viewer.evaluate(() => (window as any).__VRATA_DEBUG__?.media?.subscribedAudioCount), { timeout: 10_000 }).toBe(0);
-    await page.locator("#toggle-mute").click();
+    await page.locator("#join-audio").click();
     await expect.poll(() => viewer.evaluate(() => (window as any).__VRATA_DEBUG__?.media?.subscribedAudioCount), { timeout: 10_000 }).toBe(1);
     await expect.poll(receive, { timeout: 10_000 }).toBe(true);
   } finally {
@@ -649,7 +814,7 @@ for (const mode of ["host", "promotion-live", "promotion-muted", "promotion-deni
       }
       await page.locator("#join-audio").click();
       expect(await page.evaluate(() => (window as any).__sourceJoinClicks)).toBe(1);
-      await expect(page.locator("#toggle-mute")).toBeEnabled({ timeout: 20_000 });
+      await expect(page.locator("#join-audio")).toHaveText(mode === "promotion-muted" ? "Turn on microphone" : "Turn off microphone", { timeout: 20_000 });
       const participantId = await page.evaluate(() => (window as any).__VRATA_DEBUG__.participantId) as string;
       const before = await h.service.getParticipant(`vrata-${h.roomId}`, participantId);
       const initialRequests = requests;
@@ -699,9 +864,9 @@ for (const mode of ["host", "promotion-live", "promotion-muted", "promotion-deni
         expect(after.sid === before.sid).toBe(mode === "host");
         expect(after.tracks.some((track: any) => track.source === 2 && !track.muted)).toBe(mode !== "promotion-muted");
         if (mode === "promotion-muted") {
-          await expect(page.locator("#toggle-mute")).toHaveText("Unmute");
+          await expect(page.locator("#join-audio")).toHaveText("Turn on microphone");
           expect(after.tracks.some((track: any) => track.source === 2 && !track.muted)).toBe(false);
-          await page.locator("#toggle-mute").click();
+          await page.locator("#join-audio").click();
         }
         await expect.poll(() => signal(receiver, "microphone"), { timeout: 20_000 }).toBe(true);
       }

@@ -1,4 +1,5 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import { startReferenceTemplateFixture } from "./reference-template-fixture";
 import { chooseMeetingPanel as choosePanel } from "./meeting-tools-acceptance";
 import { admitInvitation } from "./staging-identity";
@@ -59,6 +60,96 @@ async function enter(page: Page, invitation: string, displayName: string) {
   return issued;
 }
 
+test("personal departures preserve the newest note and never open a cancelled personal room", async ({ page, request }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 640, height: 480 });
+  const headers = { "x-vrata-admin-token": fixture.adminToken };
+  const makeRoom = async (name: string) => {
+    const response = await request.post(`${fixture.origin}/api/rooms`, { headers,
+      data: { tenantId: "demo-tenant", templateId: "meeting-room-basic", name } });
+    expect(response.status()).toBe(201);
+    return (await response.json()).roomId as string;
+  };
+  const room = await makeRoom("Departure original");
+  const destination = await makeRoom("Departure destination");
+  const invitation = await request.post(`${fixture.origin}/api/rooms/${room}/invites`, { headers, data: { role: "host", expiresInSeconds: 600 } });
+  expect(invitation.status()).toBe(201);
+  await enter(page, (await invitation.json()).inviteLink, "Notes author");
+  const writes: string[] = [];
+  let finishFirst!: () => void;
+  const firstResponse = new Promise<void>(resolve => { finishFirst = resolve; });
+  let firstWasCommitted = false;
+  let personalRequests = 0;
+  await page.route("**/api/personal-room", async route => { personalRequests++; await route.abort(); });
+  await page.route(`**/api/rooms/${room}/notes/*`, async route => {
+    if (route.request().method() !== "PUT") { await route.continue(); return; }
+    writes.push(route.request().postDataJSON().content);
+    if (writes.length === 1) {
+      const response = await route.fetch();
+      firstWasCommitted = response.ok();
+      await firstResponse;
+      await route.fulfill({ response });
+    } else {
+      await route.fulfill({ status: 503, json: { error: "test_save_unavailable" } });
+    }
+  });
+  const dialog = page.locator("#meeting-departure");
+  const cancel = page.locator("#meeting-departure-cancel");
+  const editor = page.locator("#notes-editor");
+  const personal = page.locator("#open-personal-room");
+  try {
+    await choosePanel(page, "notes", false);
+    await page.locator("#notes-scope-select").selectOption("private");
+    await expect(editor).toBeEnabled({ timeout: 25_000 });
+    await editor.fill("Earlier revision");
+    await expect.poll(() => firstWasCommitted, { timeout: 20_000 }).toBe(true);
+    await editor.fill("Latest private revision");
+
+    await choosePanel(page, "room", false);
+    const selector = page.locator("#space-select");
+    const selectedBefore = await selector.inputValue();
+    await selector.selectOption({ label: "Departure destination" });
+    await expect(dialog).toHaveAccessibleName("Switch rooms?");
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(selector).toHaveValue(selectedBefore);
+    await expect(selector).toBeFocused();
+
+    await personal.click();
+    await expect(dialog).toHaveAccessibleName("Open your personal room?");
+    await cancel.click();
+    await expect(personal).toBeFocused();
+    expect(personalRequests).toBe(0);
+    expect(new URL(page.url()).pathname).toBe(`/rooms/${room}`);
+    expect(new URL(page.url()).pathname).not.toBe(`/rooms/${destination}`);
+
+    await page.locator("#leave-space").click();
+    await expect(dialog).toHaveAccessibleName("Leave this room?");
+    await expect(dialog).toHaveAccessibleDescription(/Only you will leave.*personal note has unsaved changes/);
+    const save = page.locator("#meeting-departure-confirm");
+    await save.click();
+    await expect(save).toBeDisabled();
+    expect(writes).toEqual(["Earlier revision"]);
+    finishFirst();
+    await expect(page.locator("#meeting-departure-status")).toContainText("not confirmed as saved");
+    await expect(save).toHaveText(/Retry saving/);
+    expect(writes).toEqual(["Earlier revision", "Latest private revision"]);
+    await expect(page.locator("#space-left")).toBeHidden();
+
+    const download = page.waitForEvent("download");
+    await page.locator("#meeting-departure-download").click();
+    const copy = await download;
+    expect(copy.suggestedFilename()).toBe("note-private.md");
+    expect(await readFile((await copy.path())!, "utf8")).toBe("Latest private revision");
+    await expect(dialog).toBeVisible();
+    await page.locator("#meeting-departure-copy-confirmed").click();
+    await expect(page.locator("#space-left-rejoin")).toBeFocused();
+    expect(writes).toEqual(["Earlier revision", "Latest private revision"]);
+    expect(await page.evaluate(room => sessionStorage.getItem(`vrata.session-upgrade.${encodeURIComponent(room)}.drafts`), room)).toBeNull();
+  } finally { finishFirst(); }
+});
+
 for (const mobile of [false, true]) {
   // Roles differ only in permission texts; the Android viewport keeps one touch pass on the host.
   for (const role of (mobile ? ["host"] : ["host", "member", "guest"]) as ("host" | "member" | "guest")[]) test(`meeting tools ${mobile ? "Android viewport" : "desktop"}: ${role} finds tools without capture or implicit surface changes`, async ({ browser, request }) => {
@@ -77,7 +168,9 @@ for (const mobile of [false, true]) {
       await expect(page.getByRole("navigation", { name: "Meeting tools" })).toBeVisible({ visible: !mobile });
       await expect(page.locator("#meeting-work-panel")).toBeHidden();
       await expect(page.locator("#join-audio")).toBeVisible();
-      await expect(page.locator("#toggle-mute")).toBeVisible();
+      await expect(page.locator(".meeting-personal button:visible")).toHaveCount(mobile ? 4 : 3);
+      await expect(page.locator(".meeting-personal #leave-audio")).toHaveCount(0);
+      await expect(page.locator("#meeting-nav-audio")).toBeVisible();
       await expect(page.locator("#leave-space")).toBeVisible();
       await expect(page.locator("#media-surface-select")).toHaveValue("debug-main");
       const sockets: string[] = [];

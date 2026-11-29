@@ -791,7 +791,7 @@ function microphoneFailureTry() {
   const ast = ts.createSourceFile("spec.ts", spec, ts.ScriptTarget.ES2022, true);
   const matches: ts.TryStatement[] = [];
   const visit = (node: ts.Node) => {
-    if (ts.isTryStatement(node) && node.tryBlock.statements.length === 1 && node.tryBlock.getText(ast).includes('locator("#toggle-mute")')
+    if (ts.isTryStatement(node) && node.tryBlock.statements.length === 1 && node.tryBlock.getText(ast).includes('locator("#join-audio")')
       && node.tryBlock.getText(ast).includes("microphoneReadyTimeoutMs")) matches.push(node);
     ts.forEachChild(node, visit);
   };
@@ -816,12 +816,13 @@ test("actual F1 mic failure before Guest projects once after original 60s assert
       Date: { now: () => ++nodeNow }, console: { warn: (label: string, raw: string) => {
         assert.equal(assertionFailed, true); if (mode === "console-throws") throw new Error("private-diagnostic-error");
         messages.push({ label, ...JSON.parse(raw) });
-      } }, actor: { page: { locator: (selector: string) => { assert.equal(selector, "#toggle-mute"); return selector; },
+      } }, actor: { page: { locator: (selector: string) => { assert.equal(selector, "#join-audio"); return selector; },
         evaluate: async (expression: string) => {
           evaluations++; assert.equal(assertionFailed, true);
           if (mode === "evaluate-rejects") throw new Error("private-browser-error");
           return JSON.parse(JSON.stringify(runInNewContext(expression, failureBrowser(debug))));
-        } } }, expect: () => ({ toBeEnabled: async (options: any) => {
+         } } }, expect: () => ({ toHaveText: async (text: string, options: { timeout: number }) => {
+         assert.equal(text, "Turn off microphone");
         assert.equal(options.timeout, 60_000); assert.equal(evaluations, 0); assert.equal(reads, 0); assert.equal(messages.length, 0);
         if (mode !== "success") { assertionFailed = true; throw primary; }
       } })
