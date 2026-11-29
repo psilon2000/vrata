@@ -1562,11 +1562,6 @@ const roomStateRenewal = createRoomStateRenewalCutover<RoomStateClient, MeetingT
 });
 let roomPageSuspended = false;
 let roomStateRefreshOnRestore: RoomStateClient | null = null;
-let admittedNotesCredential: string | null = null;
-const storedRoomIdentity = () => {
-  try { return sessionStorage.getItem(`vrata.identity.v2.${encodeURIComponent(roomId)}`); }
-  catch { return null; }
-};
 
 function roomStateAuthorityKey(): string | null {
   const revision = authorityRevision();
@@ -2017,7 +2012,7 @@ window.addEventListener("pagehide", event => {
   if (event.isTrusted && roomEntered) {
     // The cached page can be painted before pageshow checks this tab's current admission.
     if (event.persisted) document.documentElement.setAttribute("data-room-notes-suspended", "");
-    const draft = admittedNotesCredential ? getUnsavedNote() : null;
+    const draft = activeIdentityProtocolVersion === 2 ? getUnsavedNote() : null;
     if (draft) sessionUpgradeUi.preserveDraft(draft);
   }
   meetingDeparture.invalidate();
@@ -2027,13 +2022,12 @@ window.addEventListener("pagehide", event => {
 });
 window.addEventListener("pageshow", event => {
   if (document.documentElement.hasAttribute("data-room-notes-suspended")) {
-    if (!admittedNotesCredential || storedRoomIdentity() !== admittedNotesCredential) {
-      clearNotesSession();
-      sessionUpgradeUi.endAdmission();
-      window.location.reload();
-      return;
-    }
-    document.documentElement.removeAttribute("data-room-notes-suspended");
+    // Storage can still hold the old credential after a different admission
+    // failed to persist. Only a new admission may mount the editor or drafts.
+    clearNotesSession();
+    sessionUpgradeUi.endAdmission();
+    window.location.reload();
+    return;
   }
   roomPageSuspended = false;
   if (event.persisted && !sessionControlBlocked && !runtimeSessionGate.reason) {
@@ -2078,7 +2072,6 @@ function startIdentitySessionRenewal(expiresInSeconds: number): void {
           return;
         }
         roomIdentityTab.rememberIdentity(renewed.identityCredential);
-        admittedNotesCredential = renewed.identityCredential;
         const previousRole = debugState.access.role;
         const previousAuthority = roomStateAuthorityKey();
         const previousSocket = roomStateClient;
@@ -8563,7 +8556,6 @@ async function main(): Promise<void> {
     try { sessionStorage.setItem("vrata.participantId", participantId); } catch { /* tab storage may be disabled */ }
   }
   activeIdentityProtocolVersion = boot.identityProtocolVersion ?? null;
-  admittedNotesCredential = boot.identityCredential ?? null;
   sessionUpgradeUi.admit(boot.identityProtocolVersion === 2 ? participantId : null);
   startIdentitySessionRenewal(boot.access.expiresInSeconds);
   templatePreferences.setTemplate(boot.templateSettings);

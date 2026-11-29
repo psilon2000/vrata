@@ -318,6 +318,23 @@ test("a v2 draft follows the admitted author and original scope across accounts 
       await expect(copy).toHaveValue(reloadDraft);
       expect(await page.evaluate(() => (window as any).__VRATA_DEBUG__.participantId)).toBe(author.id);
     });
+    await test.step("a cached page with the same stored credential still requires admission", async () => {
+      const navigating = page.waitForEvent("framenavigated", frame => frame === page.mainFrame());
+      void navigating.catch(() => undefined);
+      const oldDocument = await page.evaluate(() => {
+        const root = document.documentElement;
+        root.setAttribute("data-room-notes-suspended", "");
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        return {
+          stillMasked: root.hasAttribute("data-room-notes-suspended"),
+          copyPresent: Boolean(document.getElementById("session-upgrade-draft-private")),
+        };
+      });
+      expect(oldDocument).toEqual({ stillMasked: true, copyPresent: false });
+      await navigating;
+      await openNotes();
+      await expect(copy).toHaveValue("Reload before autosave");
+    });
     expect(await page.evaluate(key => sessionStorage.getItem(key), legacyKey)).toBe(legacyRecord);
     expect(requestBodies).toEqual([authorDraft]);
   } finally {
