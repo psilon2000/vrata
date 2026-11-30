@@ -12,6 +12,15 @@ export interface SceneBundleSpawnPoint {
 
 export type SceneBundleRenderProfile = "neutral-pbr" | "baked-pbr-v1";
 
+export interface SceneBundleMirrorAnchor {
+  /** Centre of the reflective face, in runtime world metres. */
+  position: FloorPoint;
+  /** Horizontal unit vector pointing from the glass into the room. */
+  normal: FloorPoint;
+  widthM: number;
+  heightM: number;
+}
+
 export interface SceneBundleSeatAnchor {
   id: string;
   position: {
@@ -86,6 +95,7 @@ export interface SceneBundleManifest {
     floorAreas?: SceneFloorArea[];
     floorLinks?: SceneFloorLink[];
     seatAnchors: SceneBundleSeatAnchor[];
+    mirror?: SceneBundleMirrorAnchor;
   };
   mediaSurfaces?: SceneBundleMediaSurface[];
   materialOverrides?: Array<{
@@ -123,6 +133,21 @@ function assertString(value: unknown, errorCode: string): string {
     throw new Error(errorCode);
   }
   return value;
+}
+
+function parseMirrorAnchor(value: unknown): SceneBundleMirrorAnchor {
+  const error = "invalid_scene_bundle_mirror";
+  const mirror = assertObject(value, error);
+  if (!isFloorPoint(mirror.position) || !isFloorPoint(mirror.normal) || mirror.normal.y !== 0 ||
+    Math.abs(Math.hypot(mirror.normal.x, mirror.normal.z) - 1) > 1e-6) {
+    throw new Error(error);
+  }
+  return {
+    position: mirror.position,
+    normal: mirror.normal,
+    widthM: parsePositiveNumber(mirror.widthM, error),
+    heightM: parsePositiveNumber(mirror.heightM, error)
+  };
 }
 
 function assertHttpUrl(value: unknown, errorCode: string): string {
@@ -418,6 +443,7 @@ export function parseSceneBundleManifest(input: unknown): SceneBundleManifest {
     const parsedAnchors: NonNullable<SceneBundleManifest["anchors"]> = {
       seatAnchors: Array.isArray(seatAnchorsRaw) ? seatAnchorsRaw.map((entry, index) => parseSeatAnchor(entry, index)) : []
     };
+    if (anchors.mirror !== undefined) parsedAnchors.mirror = parseMirrorAnchor(anchors.mirror);
     if (anchors.teleportFloorY !== undefined) {
       if (!isFiniteNumber(anchors.teleportFloorY)) {
         throw new Error("invalid_scene_bundle_teleport_floor_y");

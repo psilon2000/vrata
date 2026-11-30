@@ -1,17 +1,22 @@
 import * as THREE from "three";
 
+import { disposeSceneObject } from "../scene-dispose.js";
 import {
   createAvatarFailedDiagnostics,
   createAvatarLoadedDiagnostics,
   type AvatarDiagnostics
 } from "./avatar-debug.js";
-import { applyProceduralMouthState, createProceduralAvatarHead } from "./avatar-instance.js";
+import { applyProceduralMouthState, computeAvatarBlink, createProceduralAvatarHead } from "./avatar-instance.js";
 import { computeAvatarAnimationPose, selectAvatarAnimationClip } from "./avatar-animation.js";
 import type { AvatarLipsyncSourceState } from "./avatar-lipsync.js";
 import { resolveAvatarLocomotion } from "./avatar-locomotion.js";
 import { solveUpperBodyPose, type AvatarPosePoint } from "./avatar-ik.js";
 import type { AvatarInputMode, LoadedAvatarPreset, LocalAvatarSnapshotV1 } from "./avatar-types.js";
-import { resolveAvatarViewProfile } from "./avatar-visibility.js";
+import { resolveAvatarViewProfile, type AvatarSelfVisibility } from "./avatar-visibility.js";
+import type { AvatarModelLoader } from "./avatar-loader.js";
+import { createAvatarModelSlot } from "./avatar-model-slot.js";
+import { rootRelativeGrip } from "./avatar-grip.js";
+import { avatarOrientationFromQuaternion, type AvatarHandOrientation } from "./avatar-xr-hands.js";
 
 export interface AvatarSelectionStorage {
   getItem(key: string): string | null;
@@ -23,6 +28,8 @@ export interface LocalAvatarController {
   selectedAvatarId: string;
   diagnostics: AvatarDiagnostics;
   snapshot: LocalAvatarSnapshotV1;
+  selectAvatar(avatarId: string): boolean;
+  setReflectionView(active: boolean): void;
   update(input: {
     deltaSeconds: number;
     inputMode: AvatarInputMode;
@@ -34,6 +41,8 @@ export interface LocalAvatarController {
     headPitch?: number;
     leftHand?: AvatarPosePoint | null;
     rightHand?: AvatarPosePoint | null;
+    leftGrip?: AvatarHandOrientation | null;
+    rightGrip?: AvatarHandOrientation | null;
     moveX: number;
     moveZ: number;
     turnRate: number;
@@ -53,6 +62,7 @@ interface LocalAvatarVisual {
   torso: THREE.Mesh;
   lowerBody: THREE.Mesh;
   head: THREE.Mesh;
+  hair: THREE.Mesh;
   mouth: THREE.Mesh;
   leftHand: THREE.Mesh;
   rightHand: THREE.Mesh;
@@ -109,7 +119,17 @@ function createLocalAvatarVisual(preset: LoadedAvatarPreset): LocalAvatarVisual 
   aura.position.y = 0.02;
   root.add(aura);
 
-  return { root, torso, lowerBody, head, mouth, leftHand, rightHand, aura };
+  return { root, torso, lowerBody, head, hair: headVisual.hair, mouth, leftHand, rightHand, aura };
+}
+
+function updateLocalAvatarPalette(visual: LocalAvatarVisual, preset: LoadedAvatarPreset): void {
+  const { primary, skin, accent } = preset.recipe.palette;
+  (visual.torso.material as THREE.MeshStandardMaterial).color.set(primary);
+  (visual.lowerBody.material as THREE.MeshStandardMaterial).color.set(primary);
+  (visual.head.material as THREE.MeshStandardMaterial).color.set(skin);
+  (visual.hair.material as THREE.MeshStandardMaterial).color.set(accent);
+  // The two procedural hand meshes share one material.
+  (visual.leftHand.material as THREE.MeshStandardMaterial).color.set(accent);
 }
 
 function resolveSelectedAvatarPreset(input: {
@@ -169,17 +189,19 @@ export function createLocalAvatarController(input: {
   };
   storage?: AvatarSelectionStorage;
   preferredAvatarId?: string;
+  models?: AvatarModelLoader;
 }): LocalAvatarController {
-  const selectedPreset = resolveSelectedAvatarPreset(input);
-  if (!selectedPreset) {
+  const initialPreset = resolveSelectedAvatarPreset(input);
+  if (!initialPreset) {
     throw new Error("avatar_catalog_has_no_presets");
   }
 
-  input.storage?.setItem(AVATAR_SELECTION_KEY, selectedPreset.preset.avatarId);
-  input.storage?.setItem(LEGACY_AVATAR_SELECTION_KEY, selectedPreset.preset.avatarId);
-
+  let selectedPreset = initialPreset;
   const visual = createLocalAvatarVisual(selectedPreset);
   let animationElapsedSeconds = 0;
+  const modelSlot = createAvatarModelSlot(visual.root);
+  let disposed = false;
+  let reflectProceduralHands = false;
   const diagnostics = createAvatarLoadedDiagnostics({
     ...input.diagnosticsInput,
     selectedAvatarId: selectedPreset.preset.avatarId,
@@ -208,11 +230,55 @@ export function createLocalAvatarController(input: {
     updatedAt: new Date(0).toISOString()
   };
 
+  function applySelection(preset: LoadedAvatarPreset): void {
+    const avatarId = preset.preset.avatarId;
+    selectedPreset = preset;
+    input.storage?.setItem(AVATAR_SELECTION_KEY, avatarId);
+    input.storage?.setItem(LEGACY_AVATAR_SELECTION_KEY, avatarId);
+    visual.root.name = `self-avatar:${avatarId}`;
+    updateLocalAvatarPalette(visual, preset);
+    snapshot.avatarId = avatarId;
+    diagnostics.selectedAvatarId = avatarId;
+    modelSlot.select(preset, input.models, (state) => {
+      diagnostics.modelState = state;
+      // Loader errors can contain signed asset URLs.
+      diagnostics.modelError = state === "failed" ? "avatar_model_load_failed" : null;
+    });
+  }
+
+  function setFallbackVisibility(visibility: AvatarSelfVisibility, reflection = false): void {
+    const model = modelSlot.instance;
+    const bodyVisible = visibility === "full-body" || visibility === "upper-body";
+    const handsVisible = visibility !== "hidden";
+    visual.torso.visible = bodyVisible && !model;
+    visual.lowerBody.visible = visibility === "full-body" && !model;
+    visual.head.visible = visual.mouth.visible = bodyVisible && !model;
+    visual.leftHand.visible = handsVisible && (!model || (visibility === "hands-only" && !model.hasLeftPalm));
+    visual.rightHand.visible = handsVisible && (!model || (visibility === "hands-only" && !model.hasRightPalm));
+    visual.aura.visible = bodyVisible && !reflection;
+  }
+
+  applySelection(initialPreset);
+
   return {
     root: visual.root,
-    selectedAvatarId: selectedPreset.preset.avatarId,
+    get selectedAvatarId() { return selectedPreset.preset.avatarId; },
     diagnostics,
     snapshot,
+    selectAvatar(avatarId): boolean {
+      if (disposed || selectedPreset.preset.avatarId === avatarId) return false;
+      const preset = input.presets.find((entry) => entry.preset.avatarId === avatarId);
+      if (!preset) return false;
+      applySelection(preset);
+      return true;
+    },
+    setReflectionView(active): void {
+      const visibility = active ? "upper-body" : snapshot.visibilityState;
+      modelSlot.instance?.setRenderVisibility(visibility, active && reflectProceduralHands);
+      setFallbackVisibility(visibility, active);
+      // The primary renderer has already updated the scene matrices when it asks for the reflection.
+      visual.root.updateMatrixWorld(true);
+    },
     update(frame): void {
       animationElapsedSeconds += Math.max(0, frame.deltaSeconds);
       const viewProfile = resolveAvatarViewProfile({
@@ -252,6 +318,7 @@ export function createLocalAvatarController(input: {
         turnRate: frame.turnRate
       });
       const vrDirectTracking = frame.xrPresenting && (frame.inputMode === "vr-controller" || frame.inputMode === "vr-hand");
+      reflectProceduralHands = !vrDirectTracking;
       const mouthAmount = THREE.MathUtils.clamp(frame.mouthAmount ?? 0, 0, 1);
       const speakingActive = Boolean(frame.speakingActive);
       const headPitch = frame.headPitch ?? 0;
@@ -272,7 +339,6 @@ export function createLocalAvatarController(input: {
       visual.head.rotation.y = (frame.headYaw ?? frame.yaw) - frame.yaw;
       visual.head.rotation.z = pose.headTilt;
       applyProceduralMouthState(visual.mouth, mouthAmount);
-      visual.mouth.visible = visibility === "full-body" || visibility === "upper-body";
       visual.leftHand.position.set(
         solve.leftHandLocal.x,
         solve.leftHandLocal.y + (vrDirectTracking ? 0 : pose.leftHandYOffset),
@@ -289,12 +355,25 @@ export function createLocalAvatarController(input: {
         ? 0.14
         : 0.18 + Math.min(0.18, locomotion.speed * 0.08) + (speakingActive ? 0.12 : 0);
 
-      visual.torso.visible = visibility === "full-body" || visibility === "upper-body";
-      visual.lowerBody.visible = visibility === "full-body";
-      visual.head.visible = visibility === "full-body" || visibility === "upper-body";
-      visual.leftHand.visible = visibility !== "hidden";
-      visual.rightHand.visible = visibility !== "hidden";
-      visual.aura.visible = visibility === "full-body" || visibility === "upper-body";
+      const leftGrip = rootRelativeGrip(frame.leftGrip, frame.yaw);
+      const rightGrip = rootRelativeGrip(frame.rightGrip, frame.yaw);
+      const model = modelSlot.instance;
+      if (model) {
+        model.update({
+          head: visual.head.position,
+          headRotation: visual.head.rotation,
+          mouthAmount,
+          blinkAmount: computeAvatarBlink(animationElapsedSeconds),
+          leftHand: visual.leftHand.position,
+          rightHand: visual.rightHand.position,
+          leftGrip,
+          rightGrip,
+          deltaSeconds: frame.deltaSeconds,
+          visibility
+        });
+      }
+      const handsVisible = visibility !== "hidden";
+      setFallbackVisibility(visibility);
 
       diagnostics.inputMode = frame.inputMode;
       diagnostics.locomotionState = locomotion.state;
@@ -350,18 +429,23 @@ export function createLocalAvatarController(input: {
         x: visual.leftHand.position.x,
         y: visual.leftHand.position.y,
         z: visual.leftHand.position.z,
-        visible: visual.leftHand.visible
+        orientation: leftGrip ? avatarOrientationFromQuaternion(leftGrip) : undefined,
+        visible: handsVisible
       };
       snapshot.rightHand = {
         x: visual.rightHand.position.x,
         y: visual.rightHand.position.y,
         z: visual.rightHand.position.z,
-        visible: visual.rightHand.visible
+        orientation: rightGrip ? avatarOrientationFromQuaternion(rightGrip) : undefined,
+        visible: handsVisible
       };
       snapshot.updatedAt = new Date().toISOString();
     },
     dispose(): void {
-      visual.root.removeFromParent();
+      if (disposed) return;
+      disposed = true;
+      modelSlot.clear();
+      disposeSceneObject(visual.root);
     }
   };
 }

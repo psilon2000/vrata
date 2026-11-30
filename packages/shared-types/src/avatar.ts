@@ -26,6 +26,7 @@ export interface AvatarCatalogPreset {
   avatarId: string;
   label: string;
   recipeId: string;
+  modelUrl?: string;
   thumbnailUrl?: string;
   validation: {
     triangleCount: number;

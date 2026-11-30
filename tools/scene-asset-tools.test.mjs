@@ -123,14 +123,16 @@ test("snapshot-scene-assets creates immutable version directory without copying 
 
 test("public asset checker blocks non-allowlisted scene bundles", async () => {
   const root = await mkdtemp(join(tmpdir(), "vrata-public-assets-"));
+  await mkdir(join(root, "avatar-fitting-room-v1"));
+  await mkdir(join(root, "avatar-fitting-room-v2"));
   await mkdir(join(root, "livadia-nicholas-office-v1"));
   await mkdir(join(root, "the-hall-v1"));
   await mkdir(join(root, "the-office-v1"));
   await mkdir(join(root, "sense-private-scene"));
 
   const sceneDirs = await listSceneBundleDirs(root);
-  assert.deepEqual(sceneDirs, ["livadia-nicholas-office-v1", "sense-private-scene", "the-hall-v1", "the-office-v1"]);
-  assert.deepEqual(findBlockedPublicSceneDirs(sceneDirs), ["sense-private-scene"]);
+  assert.deepEqual(sceneDirs, ["avatar-fitting-room-v1", "avatar-fitting-room-v2", "livadia-nicholas-office-v1", "sense-private-scene", "the-hall-v1", "the-office-v1"]);
+  assert.deepEqual(findBlockedPublicSceneDirs(sceneDirs), ["avatar-fitting-room-v2", "sense-private-scene"]);
 });
 
 test("private scene asset exporter copies sense bundles and writes a manifest", async () => {
