@@ -1,5 +1,6 @@
 """North's cranial sections, feature sculpture and swept silver bob."""
 
+from dataclasses import dataclass
 from math import asin, cos, exp, pi, sin
 
 from geometry import Surface, colour, interpolate, mix, ring, smoothstep, tint
@@ -10,6 +11,28 @@ WARM = colour("BC503C")
 SHADOW = colour("81432E")
 LIGHT = colour("D68A58")
 GOLD = colour("FFC56D")
+
+
+@dataclass(frozen=True)
+class FacePalette:
+    skin: tuple = SKIN
+    warm: tuple = WARM
+    shadow: tuple = SHADOW
+    light: tuple = LIGHT
+    lids: tuple = (colour("9C614F"), colour("C37B55"))
+    ink: tuple = colour("361F20")
+    brows: tuple = (colour("352127"), colour("664451"))
+    lips: tuple = (colour("934638"), colour("BA654B"), colour("68312D"), colour("DA8B68"))
+    brow_arch: float = .015
+    brow_thickness: float = .014
+    brow_height: float = 1.689
+    eyeliner: float = 1
+    lip_width: float = .057
+    lip_thickness: float = 1
+    smile_corner: float = .015
+
+
+NORTH = FacePalette()
 
 # Height, half-width, front depth, back depth, longitudinal centre.
 SKULL = [
@@ -64,12 +87,12 @@ def face_y(x, z):
     return skull_point(z, asin(max(-1.0, min(1.0, x / width))))[1]
 
 
-def skin_tone(x, z):
+def skin_tone(x, z, palette):
     cheek = gaussian(abs(x) - .100, .038) * gaussian(z - 1.594, .035)
     nose = gaussian(x, .040) * gaussian(z - 1.588, .024)
     eye = gaussian(abs(x) - .074, .053) * gaussian(z - 1.656, .027)
-    base = tint(SKIN, LIGHT, .25 * gaussian(x, .105) * gaussian(z - 1.686, .095))
-    return tint(tint(base, WARM, .45*cheek + .2*nose), SHADOW, .29*eye)
+    base = tint(palette.skin, palette.light, .25 * gaussian(x, .105) * gaussian(z - 1.686, .095))
+    return tint(tint(base, palette.warm, .45*cheek + .2*nose), palette.shadow, .29*eye)
 
 
 def jaw(point):
@@ -83,23 +106,23 @@ def feature(point, color, closed=None, speaking=None):
     return point, color, closed or point, speaking or point
 
 
-def face_surface():
+def face_surface(palette=NORTH, cranial_sections=(33, 48)):
     face = Surface()
 
     def cranial(t, u):
         z = interpolate([(0, 1.452), (.20, 1.525), (.76, 1.728), (1, 1.850)], t)[0]
         angle = 2*pi*u - .30*sin(2*pi*u)
         point = skull_point(z, angle)
-        color = tint(SKIN, skin_tone(point[0], z), smoothstep(.1, .65, cos(angle)))
+        color = tint(palette.skin, skin_tone(point[0], z, palette), smoothstep(.1, .65, cos(angle)))
         talk = jaw(point) if cos(angle) > .45 else point
         return feature(point, color, speaking=talk)
 
-    face.loft(33, 48, cranial)
+    face.loft(*cranial_sections, cranial)
     for side in (-1, 1):
-        add_eye(face, side)
-        add_ear(face, side)
-        add_nostril(face, side)
-    add_mouth(face)
+        add_eye(face, side, palette)
+        add_ear(face, side, palette)
+        add_nostril(face, side, palette)
+    add_mouth(face, palette)
     return face
 
 
@@ -109,12 +132,12 @@ def eye_edges(u):
     return mid - .019*width**.82, mid + .025*width**.78
 
 
-def add_eye(face, side):
+def add_eye(face, side, palette):
     center, radius = .073, .051
     white, outer_white = colour("F6E8D6"), colour("B59587")
     iris, amber, dark = colour("744520"), colour("AD7136"), colour("1A1215")
-    upper_lid, lower_lid = colour("9C614F"), colour("C37B55")
-    liner, brow_base, brow_light = colour("361F20"), colour("352127"), colour("664451")
+    upper_lid, lower_lid = palette.lids
+    brow_base, brow_light = palette.brows
 
     def place(u, z, depth):
         x = side * (center + radius*u)
@@ -177,7 +200,7 @@ def add_eye(face, side):
         closed_z = mix(meeting, z, v) if upper else mix(meeting, z, v*.65)
         closed_depth = mix(.0065, .0001, v) + .002*sin(pi*v)
         closed = (x, face_y(x, closed_z) - closed_depth, closed_z)
-        pigment = tint(upper_lid if upper else lower_lid, skin_tone(x, z), smoothstep(0, .9, v))
+        pigment = tint(upper_lid if upper else lower_lid, skin_tone(x, z, palette), smoothstep(0, .9, v))
         return feature((x, y, z), pigment, closed=closed)
 
     face.grid(3, 16, lambda v, t: lid(v, t, True), flip=side < 0)
@@ -186,50 +209,56 @@ def add_eye(face, side):
     def eyeliner(v, t):
         u = mix(-.98, 1.13, t)
         lower, upper = eye_edges(min(1, u))
-        wing = .010 * smoothstep(.8, 1.13, u)
-        thickness = mix(.002, .008, smoothstep(-1, .8, u)) * (1-smoothstep(.85, 1.13, u))
+        wing = .010 * smoothstep(.8, 1.13, u) * palette.eyeliner
+        thickness = mix(.002, .008, smoothstep(-1, .8, u)) * (1-smoothstep(.85, 1.13, u)) * palette.eyeliner
         z = upper + wing + v*thickness
         line = mix(lower, upper, .22) + wing + v*thickness*.57
-        return feature(place(u, z, .011), liner, closed=place(u, line, .0085))
+        return feature(place(u, z, .011), palette.ink, closed=place(u, line, .0085))
 
     face.grid(2, 16, eyeliner, flip=side < 0)
 
     def eyebrow(v, t):
         x = mix(.030, .126, t)
-        peak = (sin(pi*t) ** .78)*.015 + .007*t - .012*smoothstep(.55, 1, t)
-        thickness = .014 * (sin(pi*(.10+.89*t))**.55) * mix(1.17, .44, t)
-        z = 1.689 + peak + thickness*v + (.002 if side == 1 else 0)
+        peak = (sin(pi*t) ** .78)*palette.brow_arch + .007*t - .012*smoothstep(.55, 1, t)
+        thickness = palette.brow_thickness * (sin(pi*(.10+.89*t))**.55) * mix(1.17, .44, t)
+        z = palette.brow_height + peak + thickness*v + (.002 if side == 1 else 0)
         pigment = tint(brow_base, brow_light, .17 + .25*sin(pi*v) + .11*cos(82*t+7*v))
         return feature((side*x, face_y(x, z)-.003-.002*sin(pi*v), z), pigment)
 
     face.grid(3, 16, eyebrow, flip=side < 0)
 
 
-def add_mouth(face):
-    upper, lower = colour("934638"), colour("BA654B")
-    corners, inside = colour("68312D"), colour("421C23")
-    lip_light, teeth, tongue = colour("DA8B68"), colour("F5DFCE"), colour("C26963")
+def add_mouth(face, palette):
+    upper, lower, corners, lip_light = palette.lips
+    inside, teeth, tongue = colour("421C23"), colour("F5DFCE"), colour("C26963")
+
+    def lip_line(u):
+        return 1.539 + palette.smile_corner*u*u + .0025*u
 
     def mouth(v, t, layer):
         u = mix(-1, 1, t)
-        x = .057*u
+        x = palette.lip_width*u
         width = max(.001, 1-u*u)**.75
-        line = 1.539 + .015*u*u + .0025*u
+        line = lip_line(u)
         cupid = .0037*gaussian(abs(u)-.26, .17)
         if layer == "upper":
-            neutral = line + width*(.0016 + v*(.010+cupid))
+            neutral = line + width*(.0016 + v*(.010+cupid)*palette.lip_thickness)
             open_z = neutral + .003*width
-            depth = .003 + width*(.005*sin(pi*v) + .006*(1-v))
+            depth = .0024 + width*(.004*sin(pi*v) + .006*(1-v))
             color = tint(upper, corners, .62*abs(u)+.22*(1-v))
         elif layer == "lower":
-            neutral = line - width*(.0013 + v*.013)
+            neutral = line - width*(.0013 + v*.013*palette.lip_thickness)
             open_z = neutral - .025*width
-            depth = .003 + width*(.006*sin(pi*v) + .007*(1-v))
+            depth = .0024 + width*(.004*sin(pi*v) + .007*(1-v))
             color = tint(tint(lower, lip_light, .43*sin(pi*v)), corners, abs(u)*.65)
         else:
             neutral = line + width*mix(-.0021, .0023, v)
             open_z = line + width*mix(-.0268, .0047, v)
             depth, color = .004, inside
+        if layer != "inside":
+            # Let pigment and thickness die into the face instead of leaving a
+            # dark ridge around both lips in side light.
+            color = tint(color, skin_tone(x, neutral, palette), .54*smoothstep(.58, 1, v))
         point = (x, face_y(x, neutral) - depth, neutral)
         opened = (x*.93, face_y(x, open_z) - depth - .0008, open_z)
         return feature(point, color, speaking=opened)
@@ -240,9 +269,9 @@ def add_mouth(face):
 
     def interior(v, t, top):
         u = mix(-.78, .78, t)
-        x = .053*u
+        x = .93*palette.lip_width*u
         width = (1-u*u)**.75
-        line = 1.539 + .014*u*u + .0025*u
+        line = lip_line(u)
         z = line + width*mix(-.008, .003, v) if top else line + width*mix(-.025, -.017, v)
         closed = (x, face_y(x, line)+.009, line + (v-.5)*.0002)
         opened = (x, face_y(x, z)-(.0078 if top else .0068), z)
@@ -252,26 +281,26 @@ def add_mouth(face):
     face.grid(2, 12, lambda v, t: interior(v, t, False))
 
 
-def add_nostril(face, side):
+def add_nostril(face, side, palette):
     def sample(t, u):
         angle = -u*2*pi
         t = max(.002, t)
         radius = max(.002, t)
         x = side*(.024 + .008*radius*cos(angle))
         z = 1.582 + .003*radius*sin(angle) + .0014*radius*cos(angle)
-        pigment = tint(colour("64382C"), skin_tone(x, z), smoothstep(.48, 1, t))
+        pigment = tint(colour("64382C"), skin_tone(x, z, palette), smoothstep(.48, 1, t))
         return feature((x, face_y(x, z)-.0022, z), pigment)
     face.disk(2, 12, sample, flip=side < 0)
 
 
-def add_ear(face, side):
+def add_ear(face, side, palette):
     def sample(t, u):
         angle = -u*2*pi
         x = side*(.143 + .028*t*cos(angle) + .008*t*sin(angle))
         z = 1.618 + .047*t*sin(angle)
         helix = gaussian(t-.83, .14)
         y = -.012 - .012*helix + .025*t*cos(angle)
-        pigment = tint(tint(WARM, SHADOW, .47*gaussian(t-.24, .22)), SKIN, .36+.56*helix)
+        pigment = tint(tint(palette.warm, palette.shadow, .47*gaussian(t-.24, .22)), palette.skin, .36+.56*helix)
         return feature((x, y, z), pigment)
     face.disk(4, 14, sample, flip=side < 0)
 

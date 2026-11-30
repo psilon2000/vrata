@@ -5,11 +5,11 @@ from math import exp
 from mathutils import Vector
 
 from geometry import Surface, mix, smoothstep, tint, tube
-from portrait import LIGHT, SHADOW, SKIN, WARM
+from portrait import NORTH
 from wardrobe import ARMS
 
 
-def hand_surface(side):
+def hand_surface(side, palette=NORTH):
     sculpture = Surface()
     palm = [
         (0, 0, .000, -.025, .026, .018),
@@ -19,7 +19,7 @@ def hand_surface(side):
         (.88, -.003, .002, .082, .039, .019),
         (1, -.004, .002, .091, .031, .012),
     ]
-    tube(sculpture, 12, 16, palm, lambda t, a: SKIN)
+    tube(sculpture, 12, 16, palm, lambda t, a: palette.skin)
     # Positive local X is always the thumb side. Length, spread and flex
     # vary by digit; the pinky starts lower and curls farther than the index.
     fingers = [
@@ -36,7 +36,7 @@ def hand_surface(side):
             (.70, x+spread*.93, -flex*.39, base+length*.68, radius*.74, radius*.80),
             (.89, x+spread, -flex*.78, base+length*.90, radius*.67, radius*.68),
             (1, x+spread*.95, -flex, base+length, .002, .002),
-        ], lambda t, a: SKIN)
+        ], lambda t, a: palette.skin)
 
     tube(sculpture, 13, 12, [
         (0, .017, -.003, .011, .012, .012),
@@ -45,7 +45,7 @@ def hand_surface(side):
         (.77, .068, -.023, .078, .012, .011),
         (.93, .071, -.030, .098, .009, .009),
         (1, .072, -.032, .104, .002, .002),
-    ], lambda t, a: SKIN, reference=(0, 1, 0))
+    ], lambda t, a: palette.skin, reference=(0, 1, 0))
 
     mesh = bpy.data.meshes.new("Palm sculpt")
     mesh.from_pydata([point[0] for point in sculpture.points], [], sculpture.faces)
@@ -72,13 +72,13 @@ def hand_surface(side):
     result = Surface()
     for vertex in work.data.vertices:
         x, y, z = vertex.co
-        color = tint(SKIN, SHADOW, .23*smoothstep(.004, .026, y))
-        color = tint(color, LIGHT, .40*smoothstep(-.004, -.023, y))
-        color = tint(color, WARM, .26*smoothstep(.10, .164, z))
+        color = tint(palette.skin, palette.shadow, .23*smoothstep(.004, .026, y))
+        color = tint(color, palette.light, .40*smoothstep(-.004, -.023, y))
+        color = tint(color, palette.warm, .26*smoothstep(.10, .164, z))
         if y < -.009:
             crease = exp(-((z-.055 + .29*x + 7*x*x)/.0038)**2)
             crease *= smoothstep(-.038, -.025, x) * (1-smoothstep(.013, .036, x))
-            color = tint(color, SHADOW, .25*crease)
+            color = tint(color, palette.shadow, .25*crease)
         xyz = Vector(wrist) + sign*x*across + y*depth + z*axis
         result.points.append((xyz, color))
     result.faces = [tuple(poly.vertices if sign > 0 else reversed(poly.vertices)) for poly in work.data.polygons]

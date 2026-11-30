@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <title>North — проверка скульптуры</title>
+  <title>Аватар — проверка скульптуры</title>
   <style>
     body { margin: 0; padding: 12px; background: #171c22; color: #ecded2; font: 16px system-ui; }
     main { display: grid; grid-template-columns: repeat(3, 500px); gap: 12px; }
@@ -22,15 +22,16 @@
   import { clone } from "/three/examples/jsm/utils/SkeletonUtils.js";
 
   const views = [
-    { id: "front", title: "Анфас", focus: [0, 1.38, .06], angle: 0, height: 1.14 },
-    { id: "profile", title: "Профиль", focus: [0, 1.52, .04], angle: 90, height: .88 },
-    { id: "three-quarter", title: "Три четверти", focus: [0, 1.38, .06], angle: -35, height: 1.14 },
+    { id: "front", title: "Анфас", focus: [0, 1.43, .06], angle: 0, height: 1.23 },
+    { id: "profile", title: "Профиль", focus: [0, 1.58, .04], angle: 90, height: .93 },
+    { id: "three-quarter", title: "Три четверти", focus: [0, 1.43, .06], angle: -35, height: 1.23 },
     { id: "blink", title: "Закрытые веки", focus: [0, 1.64, .07], angle: -12, height: .46, morph: "blink" },
     { id: "speech", title: "Открытый рот", focus: [0, 1.64, .07], angle: 15, height: .46, morph: "viseme-aa" },
     { id: "palm", title: "Поворот правой ладони", focus: [-.257, 1.226, .270], angle: -11, height: .29, turn: true },
+    { id: "portrait", title: "Портрет для каталога", focus: [0, 1.735, .065], angle: -9, height: .61 },
   ];
 
-  const gltf = new GLTFLoader().loadAsync("/north.glb");
+  const gltf = new GLTFLoader().loadAsync("/avatar.glb");
 
   function pose(model, { morph, turn }) {
     if (morph) {
@@ -95,7 +96,7 @@
       mesh.getVertexPosition(index, new THREE.Vector3()));
   }
 
-  window.inspectNorth = async () => {
+  window.inspectAvatar = async () => {
     const { scene: model, animations } = await gltf;
     const materials = new Set();
     const textures = new Set();

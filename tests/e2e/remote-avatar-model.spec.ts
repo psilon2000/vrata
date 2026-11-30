@@ -119,10 +119,7 @@ test("the observer draws the selected GLB, with independent grip turns and live 
     }, poll).toBe(true);
 
     await chooseAvatar(actor, "preset-02");
-    await expect.poll(async () => {
-      const participant = await received();
-      return [participant?.avatarId, participant?.renderedModel];
-    }, poll).toEqual(["preset-02", null]);
+    await expect.poll(async () => (await rendered())?.avatarId, poll).toBe("preset-02");
     expect((await debug(observer))?.selectedAvatarId).toBe("preset-01");
     await chooseAvatar(actor, "preset-01");
     await expect.poll(async () => (await rendered())?.avatarId, poll).toBe("preset-01");

@@ -15,7 +15,7 @@ from portrait import earrings, face_surface, hair_surface
 from wardrobe import ARMS, body_surfaces, necklace, sleeve_surface
 
 
-def make_rig():
+def make_rig(preset="preset-01"):
     skeleton = bpy.data.armatures.new("humanoid-v1")
     rig = bpy.data.objects.new("humanoid-v1", skeleton)
     bpy.context.collection.objects.link(rig)
@@ -23,7 +23,7 @@ def make_rig():
     rig.select_set(True)
     rig.show_in_front = True
     rig["rig"] = "humanoid-v1"
-    rig["preset"] = "preset-01"
+    rig["preset"] = preset
     bpy.ops.object.mode_set(mode="EDIT")
 
     def add(name, start, end, parent=None):

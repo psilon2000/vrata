@@ -18,13 +18,17 @@
       "avatarId": "preset-02",
       "label": "Orbit",
       "recipeId": "preset-02",
-      "validation": { "triangleCount": 11920, "materialCount": 1, "textureCount": 1, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
+      "modelUrl": "models/orbit.v1.glb",
+      "thumbnailUrl": "thumbs/preset-02.webp",
+      "validation": { "triangleCount": 14654, "materialCount": 2, "textureCount": 0, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
     },
     {
       "avatarId": "preset-03",
       "label": "Beacon",
       "recipeId": "preset-03",
-      "validation": { "triangleCount": 12010, "materialCount": 1, "textureCount": 1, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
+      "modelUrl": "models/beacon.v1.glb",
+      "thumbnailUrl": "thumbs/preset-03.webp",
+      "validation": { "triangleCount": 14076, "materialCount": 2, "textureCount": 0, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
     },
     {
       "avatarId": "preset-04",

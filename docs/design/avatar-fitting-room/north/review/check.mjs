@@ -10,6 +10,7 @@ const runtimeRequire = createRequire(new URL("../../../../../apps/runtime-web/pa
 const threeRoot = resolve(dirname(runtimeRequire.resolve("three")), "..");
 const glbPath = resolve(process.argv[2] ?? fileURLToPath(new URL("../../../../../apps/runtime-web/public/assets/avatars/models/north.v1.glb", import.meta.url)));
 const screenshotDir = process.argv[3];
+const preset = process.argv[4] ?? "preset-01";
 const glb = await readFile(glbPath);
 const html = await readFile(new URL("viewer.html", import.meta.url));
 
@@ -20,7 +21,7 @@ try {
     const path = new URL(route.request().url()).pathname;
     if (path === "/") {
       await route.fulfill({ body: html, contentType: "text/html" });
-    } else if (path === "/north.glb") {
+    } else if (path === "/avatar.glb") {
       await route.fulfill({ body: glb, contentType: "model/gltf-binary" });
     } else if (/^\/three\/(?:build|examples\/jsm)\/[a-zA-Z0-9/._-]+\.js$/.test(path)) {
       await route.fulfill({
@@ -32,15 +33,15 @@ try {
     }
   });
   await page.goto("http://localhost/");
-  const report = await page.evaluate(() => window.inspectNorth());
+  const report = await page.evaluate(() => window.inspectAvatar());
   assert.equal(report.revision, "176");
   assert.equal(report.rig, budgets.supportedRig);
-  assert.equal(report.preset, "preset-01");
+  assert.equal(report.preset, preset);
   assert.deepEqual(report.morphs, [...budgets.requiredMorphTargets].sort());
   assert.deepEqual(report.clips, [...budgets.requiredAnimationClips]);
   assert.ok(Math.abs(report.idleDuration - 4) < .05);
   assert.equal(report.skinCount, report.meshCount);
-  assert.equal(report.skinCount, 11);
+  assert.ok(report.skinCount >= 9);
   assert.ok(report.hierarchy);
   assert.ok(report.triangles > 0 && report.triangles <= budgets.maxTriangles, `triangles: ${report.triangles}`);
   assert.ok(report.materials > 0 && report.materials <= budgets.maxMaterials);

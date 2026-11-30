@@ -143,7 +143,7 @@ def necklace():
     return surface
 
 
-def sleeve_surface(side, cuff_only=False):
+def sleeve_surface(side, cuff_only=False, seam=SEAM, twill=TWILL):
     sleeve = Surface()
     shoulder, elbow, wrist, _ = ARMS[side]
     sign = 1 if side == "left" else -1
@@ -153,7 +153,7 @@ def sleeve_surface(side, cuff_only=False):
 
     def color_at(t, angle):
         wrinkle = .12*sin(47*t + 2*angle) * smoothstep(.57, .94, t)
-        return tint(SEAM, TWILL, .49+.13*cos(angle)+wrinkle)
+        return tint(seam, twill, .49+.13*cos(angle)+wrinkle)
 
     if cuff_only:
         profile = [(0, mix(ex, wx, .83), mix(ey, wy, .83), mix(ez, wz, .83), .056, .048),

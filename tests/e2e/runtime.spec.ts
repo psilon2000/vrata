@@ -1981,7 +1981,7 @@ test("avatar-enabled room lets user switch self-avatar preset in normal room flo
   await expect.poll(readAvatar).toEqual({
     state: "loaded",
     selectedAvatarId: "preset-02",
-    modelState: "procedural",
+    modelState: "loaded",
     snapshotAvatarId: "preset-02"
   });
   await chooseAvatar(page, "preset-01");
@@ -1993,12 +1993,12 @@ test("avatar-enabled room lets user switch self-avatar preset in normal room flo
   });
   expect(northRequests).toBe(1);
 
-  // Re-enter with a saved unpublished preset. The room doesn't request a model for it.
+  // Re-enter with Orbit saved. North must not be requested on the new page.
   await chooseAvatar(page, "preset-02");
   await page.reload();
   await avatarPickerTrigger(page).click({ timeout: 15_000 });
   await expect(avatarCard(page, "preset-02")).toHaveAttribute("aria-pressed", "true");
-  await expect.poll(readAvatar).toMatchObject({ selectedAvatarId: "preset-02", modelState: "procedural" });
+  await expect.poll(readAvatar).toMatchObject({ selectedAvatarId: "preset-02", modelState: "loaded" });
   expect(northRequests).toBe(1);
 });
 

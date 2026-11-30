@@ -20,7 +20,7 @@ blender_path() {
 output="$(realpath -m "$2")"
 mkdir -p -- "$(dirname -- "$output")"
 if [[ "$1" == sculpt ]]; then
-    "$blender" -b -t 2 --python-exit-code 1 --python "$(blender_path "$source_dir/create.py")" -- "$(blender_path "$output")"
+    "$blender" -b -t 1 --python-exit-code 1 --python "$(blender_path "$source_dir/create.py")" -- "$(blender_path "$output")"
 else
     "$blender" -b "$(blender_path "$source_dir/north.blend")" -t 1 --python-exit-code 1 \
         --python "$(blender_path "$source_dir/export.py")" -- "$(blender_path "$output")"

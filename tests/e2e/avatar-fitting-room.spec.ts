@@ -1,9 +1,11 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import type { RemoteAvatarDebugState } from "../../apps/runtime-web/src/avatar/remote-avatar-runtime";
 import type { SceneBundleManifest } from "../../apps/runtime-web/src/scene-bundle";
 import type { RuntimeTestApi } from "../../apps/runtime-web/src/testing/runtime-test-api";
-import { avatarCard, avatarPickerTrigger } from "./avatar-picker";
+import { avatarCard, avatarPickerTrigger, chooseAvatar } from "./avatar-picker";
 import { completeGuestEntry } from "./guest-entry";
 import { hardwareRenderingDecision, readWebglRenderer } from "./hardware-rendering";
+import { startLocalLiveKitFixture } from "./local-livekit-fixture";
 
 const roomPath = "/rooms/avatar-fitting-room";
 const scenePath = "/assets/scenes/avatar-fitting-room-v1/scene.json";
@@ -14,13 +16,13 @@ const studioViewport = captureGpuEvidence ? { width: 960, height: 600 } : { widt
 
 type StudioWindow = Window & {
   __VRATA_TEST__: RuntimeTestApi;
-  __VRATA_DEBUG__?: {
+  __VRATA_DEBUG__?: RemoteAvatarDebugState & {
     sceneBundleState: string;
     sceneDebug: { spawnPointId: string; spawnApplied: boolean; missingAssets: string[]; failureReason: string | null };
     currentSeatId: string | null;
     seatOccupancy: Record<string, string>;
     interactionRay?: { seatId?: string };
-    avatarDebug?: { selectedAvatarId: string; visibilityState: string; modelState: string };
+    avatarDebug?: { selectedAvatarId: string; visibilityState: string; modelState: string; mouthAmount: number };
     avatarSnapshot?: { leftHand: { y: number }; rightHand: { y: number } };
     mediaObjects?: { surfaces?: Array<{ surfaceId: string; activeObjectType?: string }> };
   };
@@ -281,6 +283,86 @@ test("the live mirror follows a near side step and an asymmetric mock XR grip wi
   expect(await getMirror(page)).toBeNull();
 });
 
+test("North, Orbit and Beacon stay in sync between the mirror and a speaking participant seen by a peer", async ({ browser, baseURL }, testInfo) => {
+  test.skip(!captureGpuEvidence, "Comparing two live studio views with voice and pixel readback requires the hardware WebGL suite");
+  test.setTimeout(180_000);
+  const media = await startLocalLiveKitFixture();
+  const actor = await browser.newPage({ baseURL, viewport: studioViewport });
+  const peer = await browser.newPage({ baseURL, viewport: studioViewport });
+  const actorEye: [number, number, number] = [-.36, 1.60, -1.44];
+  try {
+    const renderer = hardwareRenderingDecision(await actor.evaluate(readWebglRenderer), true);
+    expect(renderer.action, renderer.reason ?? undefined).toBe("run");
+    for (const [page, name] of [[actor, "Fitting speaker"], [peer, "Fitting observer"]] as const) {
+      await page.bringToFront();
+      await page.route("**/api/tokens/media", async route => {
+        const response = await route.fetch();
+        if (!response.ok()) return route.fulfill({ response });
+        const grant = await response.json();
+        return route.fulfill({ response, json: { ...grant, livekitUrl: media.url } });
+      });
+      await page.goto(`${roomPath}?debug=1&scenefit=0&audiomock=1`);
+      await completeGuestEntry(page, name);
+      await expect(avatarPickerTrigger(page)).toBeVisible(poll);
+      await expect.poll(() => page.evaluate(() => {
+        const debug = (window as StudioWindow).__VRATA_DEBUG__;
+        return { state: debug?.sceneBundleState, failure: debug?.sceneDebug.failureReason };
+      }), { timeout: 45_000, message: `${name} loads the studio` }).toEqual({ state: "loaded", failure: null });
+    }
+    const own = () => actor.evaluate(() => (window as StudioWindow).__VRATA_DEBUG__?.avatarDebug);
+    const observed = () => peer.evaluate(() => (window as StudioWindow).__VRATA_DEBUG__?.remoteAvatarParticipants[0]?.renderedModel);
+    const peerYaw = Math.atan2(1.62, -.99);
+    await setCamera(peer, [1.26, 1.56, -2.43], peerYaw, -.13);
+    await actor.bringToFront();
+    await setCamera(actor, actorEye, 0, -.055);
+    await expect.poll(() => getMirror(actor), poll).toMatchObject({ views: 1 });
+
+    await peer.locator("#join-muted").check();
+    await peer.locator("#join-audio").click();
+    await expect(peer.locator("#toggle-mute")).toBeEnabled(poll);
+    await actor.locator("#join-muted").uncheck();
+    await actor.locator("#join-audio").click();
+    const mic = actor.locator("#toggle-mute");
+    await expect(mic).toBeEnabled(poll);
+
+    await actor.bringToFront();
+    await avatarPickerTrigger(actor).click();
+    const presets = [["preset-01", "North"], ["preset-02", "Orbit"], ["preset-03", "Beacon"]] as const;
+    for (const [id, name] of presets) {
+      const card = avatarCard(actor, id);
+      await expect(card).toHaveAccessibleName(name);
+      await expect.poll(() => card.locator("img").evaluate((image: HTMLImageElement) => image.naturalWidth), poll).toBe(192);
+    }
+    await actor.keyboard.press("Escape");
+
+    for (const [id, label] of presets) {
+      const name = label.toLowerCase();
+      await actor.bringToFront();
+      await chooseAvatar(actor, id);
+      await expect.poll(own, poll).toMatchObject({ selectedAvatarId: id, modelState: "loaded", visibilityState: "hands-only" });
+      await expect.poll(observed, poll).toMatchObject({ avatarId: id });
+      await expect.poll(async () => (await own())?.mouthAmount ?? 0, poll).toBeGreaterThan(.03);
+      await expect.poll(async () => (await observed())?.mouthAmount ?? 0, poll).toBeGreaterThan(.03);
+      await capture(actor, testInfo, `${name}-mirror-speaking`);
+      await peer.bringToFront();
+      await capture(peer, testInfo, `${name}-peer-speaking`);
+
+      await actor.bringToFront();
+      await mic.click();
+      await expect.poll(async () => (await own())?.mouthAmount, poll).toBe(0);
+      await expect.poll(async () => (await observed())?.mouthAmount, poll).toBe(0);
+      await capture(actor, testInfo, `${name}-mirror-neutral`);
+      await peer.bringToFront();
+      await capture(peer, testInfo, `${name}-peer-neutral`);
+      await actor.bringToFront();
+      await mic.click();
+    }
+  } finally {
+    await Promise.all([actor.close(), peer.close()]);
+    await media.close();
+  }
+});
+
 test("the ordinary demo room keeps its scene and entry", async ({ page, request }) => {
   const response = await request.get("/api/rooms/demo-room/manifest");
   expect(response.ok()).toBe(true);
@@ -299,7 +381,7 @@ test.describe("avatar picker on screen", () => {
   test.use({ hasTouch: true, viewport: { width: 375, height: 620 } });
 
   test("tap and keyboard switch the avatar, close the picker and restore focus even if a model fails", async ({ page }, testInfo) => {
-    test.setTimeout(90_000);
+    test.setTimeout(120_000);
     let northRequests = 0;
     await page.route("**/assets/avatars/models/north.v1.glb", async route => {
       northRequests++;
@@ -314,6 +396,7 @@ test.describe("avatar picker on screen", () => {
     const dialog = page.getByRole("dialog", { name: /Choose avatar|Выбрать аватар/ });
     const north = avatarCard(page, "preset-01");
     const orbit = avatarCard(page, "preset-02");
+    const beacon = avatarCard(page, "preset-03");
     const model = { selectedAvatarId: "preset-01", modelState: "failed" };
     await expect.poll(readAvatar, poll).toMatchObject(model);
     const before = await getCamera(page);
@@ -324,6 +407,7 @@ test.describe("avatar picker on screen", () => {
     await expect(north).toHaveAttribute("aria-pressed", "true");
     await expect(north).toBeFocused();
     await expect.poll(() => north.locator("img").evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(192);
+    await expect.poll(() => beacon.locator("img").evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(192);
     if (captureGpuEvidence) {
       await testInfo.attach("studio-avatar-picker", { body: await page.screenshot(), contentType: "image/png" });
     }
@@ -332,7 +416,7 @@ test.describe("avatar picker on screen", () => {
     await orbit.press("Enter");
     await expect(dialog).not.toBeVisible();
     await expect(trigger).toBeFocused();
-    await expect.poll(readAvatar, poll).toMatchObject({ selectedAvatarId: "preset-02", modelState: "procedural" });
+    await expect.poll(readAvatar, poll).toMatchObject({ selectedAvatarId: "preset-02", modelState: "loaded" });
 
     await trigger.tap();
     await expect(orbit).toHaveAttribute("aria-pressed", "true");
@@ -342,11 +426,15 @@ test.describe("avatar picker on screen", () => {
     expect(await getCamera(page)).toEqual(before);
     expect(await page.evaluate(() => (window as StudioWindow).__VRATA_DEBUG__?.currentSeatId)).toBeNull();
 
+    await trigger.tap();
+    await beacon.tap();
+    await expect.poll(readAvatar, poll).toMatchObject({ selectedAvatarId: "preset-03", modelState: "loaded" });
     await page.reload();
-    await expect(trigger).toBeVisible();
+    await completeGuestEntry(page, "Picker guest");
+    await expect(trigger).toBeVisible(poll);
     await trigger.press("Enter");
-    await expect(orbit).toHaveAttribute("aria-pressed", "true");
-    await orbit.press("Escape");
+    await expect(beacon).toHaveAttribute("aria-pressed", "true");
+    await beacon.press("Escape");
     await expect(dialog).not.toBeVisible();
     await expect(trigger).toBeFocused();
     expect(northRequests).toBe(1);
