@@ -4,7 +4,7 @@
 
 Pulse: заметные скулы, широкий нос, короткие многослойные кудри, золотые кольца и приталенная рубашка из кораллового поплина. Studio: более тяжёлая челюсть, медные волны, тёмная куртка и узорный шарф с двумя концами разной длины. Summit: невысокий свод головы, мягкая линия подбородка, серебряная укладка на бок и кардиган с рельефной планкой. Current: длиннее подбородок, объёмная переносица, короткая тёмная борода, косые пряди и собранные на затылке волосы, открытая льняная рубашка.
 
-Скульптура, одежда, пигменты, оснастка и анимация сделаны для Vrata. Лист использован для пропорций и образов; в моделях нет его пикселей, внешних сеток, текстур или данных трекинга. Карточки сняты с экспортированных моделей. Решение об открытом лицензировании ассетов остаётся отдельным от поставки в Vrata.
+Скульптура, одежда, пигменты, оснастка и анимация сделаны для Vrata из сохранённых ниже Blend и скриптов. Лист использован для пропорций и образов; в моделях нет его пикселей, внешних сеток, текстур или данных трекинга. Карточки сняты с экспортированных моделей. Оснований заявлять права третьих лиц или распространять коллекцию отдельно от Vrata здесь нет; открытая лицензия на ассеты и человеческая приёмка отдельно не подтверждены.
 
 | Пресет | Редактируемая модель | Штатный GLB | Треугольники | Материалы | Текстуры |
 | --- | --- | --- | ---: | ---: | ---: |
@@ -23,18 +23,30 @@ Pulse: заметные скулы, широкий нос, короткие мн
 
 ## Экспорт и проверка
 
-Требуется Blender **3.1.2** (`cc66d1020c3b`, glTF Blender I/O **1.8.19**). Указать его в `BLENDER_BIN`, если это не `blender` из `PATH`. Команды из корня репозитория; `OUT` — созданный временный каталог.
+Требуется Blender **3.1.2** (`cc66d1020c3b`, glTF Blender I/O **1.8.19**). Указать его в `BLENDER_BIN`, если это не `blender` из `PATH`. Скрипты запускают экспорт в одном потоке и читают сохранённые Blend. Из корня репозитория, после установки зависимостей рабочего окружения:
 
 ```sh
-for model in orbit beacon canvas signal harbor pulse studio summit current; do
-    bash docs/design/avatar-fitting-room/series/source/build.sh export "$model" "$OUT/$model.glb"
+set -e
+out=$(mktemp -d)
+for pass in first second; do
+    bash docs/design/avatar-fitting-room/north/source/build.sh export "$out/$pass/north.v1.glb"
+    for model in orbit beacon canvas signal harbor pulse studio summit current; do
+        bash docs/design/avatar-fitting-room/series/source/build.sh export "$model" "$out/$pass/$model.v1.glb"
+    done
+    (cd "$out/$pass" && sha256sum -- *.v1.glb) > "$out/$pass.sha256"
 done
-sha256sum -c docs/design/avatar-fitting-room/series/SHA256SUMS
+cmp "$out/first.sha256" "$out/second.sha256"
+for model in "$out/first/"*.v1.glb; do
+    cmp "$model" "apps/runtime-web/public/assets/avatars/models/${model##*/}"
+done
+sha256sum -c docs/design/avatar-fitting-room/north/release/SHA256SUMS \
+    docs/design/avatar-fitting-room/series/SHA256SUMS
 pnpm validate:avatars
-node docs/design/avatar-fitting-room/north/review/check.mjs "$OUT/harbor.glb" "$OUT/harbor" preset-06
 ```
 
-Для пересоздания редактируемой скульптуры заменить `export` на `sculpt` и указать выходной `.blend`. Экспорт читает сохранённый Blend. Два экспорта каждого Blend совпали с выпущенным GLB. У Canvas, Signal, Harbor, Pulse, Studio, Summit и Current также проверена полная пересборка скульптуры из рецепта: итоговые GLB совпали побайтово. Для карточек `preset-02.webp`–`preset-10.webp` снять `portrait.png` вызовом `check.mjs` с GLB и ID нужного персонажа, уменьшить до 192×192 и записать в WebP с качеством 88.
+Два экспорта из чистых каталогов дали одинаковые SHA-256 для всех десяти GLB и побайтово совпали с каталогом. Контрольные суммы также фиксируют Blend, превью и кадры. Клиент получает GLB, каталог, рецепты и WebP из `apps/runtime-web/public/assets/avatars/`; Blender, исходники и скрипты нужны только для пересборки.
+
+Для пересоздания редактируемой скульптуры заменить `export` на `sculpt` и указать выходной `.blend`. У Canvas, Signal, Harbor, Pulse, Studio, Summit и Current также проверена полная пересборка скульптуры из рецепта: итоговые GLB совпали побайтово. Для карточек `preset-02.webp`–`preset-10.webp` снять `portrait.png` вызовом `node docs/design/avatar-fitting-room/north/review/check.mjs <GLB> <каталог> <ID>`, уменьшить до 192×192 и записать в WebP с качеством 88.
 
 ### Разбор кадров
 
