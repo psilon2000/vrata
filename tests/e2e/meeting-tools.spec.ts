@@ -4,7 +4,8 @@ import { startReferenceTemplateFixture } from "./reference-template-fixture";
 import { chooseMeetingPanel as choosePanel, openMeetingPanel, personAction } from "./meeting-tools-acceptance";
 import { admitInvitation } from "./staging-identity";
 
-test.use({ trace: "off", screenshot: "off", video: "off", actionTimeout: 30_000 });
+// Keep the CSS viewport while reducing WebGL work in the default software-rendered browser.
+test.use({ trace: "off", screenshot: "off", video: "off", actionTimeout: 30_000, deviceScaleFactor: 0.5 });
 type Fixture = Awaited<ReturnType<typeof startReferenceTemplateFixture>>;
 let fixture: Fixture;
 const sections = ["audio", "present", "board", "notes", "room", "people"] as const;
@@ -128,22 +129,36 @@ test("personal departures preserve the newest note and never open a cancelled pe
     await expect(dialog).toHaveAccessibleName("Leave this room?");
     await expect(dialog).toHaveAccessibleDescription(/Only you will leave.*personal note has unsaved changes/);
     const save = page.locator("#meeting-departure-confirm");
-    await save.click();
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(save).toBeFocused();
+    await page.keyboard.press("Enter");
     await expect(save).toBeDisabled();
     expect(writes).toEqual(["Earlier revision"]);
+    const refusedSave = page.waitForResponse(response => {
+      const request = response.request();
+      return request.method() === "PUT" && new URL(request.url()).pathname === `/api/rooms/${room}/notes/private` &&
+        request.postDataJSON().content === "Latest private revision";
+    }, { timeout: 20_000 });
     finishFirst();
-    await expect(page.locator("#meeting-departure-status")).toContainText("not confirmed as saved");
+    expect((await refusedSave).status()).toBe(503);
+    await expect(page.locator("#meeting-departure-status")).toContainText("not confirmed as saved", { timeout: 15_000 });
     await expect(save).toHaveText(/Retry saving/);
     expect(writes).toEqual(["Earlier revision", "Latest private revision"]);
     await expect(page.locator("#space-left")).toBeHidden();
 
-    const download = page.waitForEvent("download");
-    await page.locator("#meeting-departure-download").click();
+    await expect(save).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#meeting-departure-download")).toBeFocused();
+    const download = page.waitForEvent("download", { timeout: 20_000 });
+    void download.catch(() => undefined);
+    await page.keyboard.press("Enter");
     const copy = await download;
     expect(copy.suggestedFilename()).toBe("note-private.md");
     expect(await readFile((await copy.path())!, "utf8")).toBe("Latest private revision");
     await expect(dialog).toBeVisible();
-    await page.locator("#meeting-departure-copy-confirmed").click();
+    await expect(page.locator("#meeting-departure-copy-confirmed")).toBeFocused();
+    await page.keyboard.press("Enter");
     await expect(page.locator("#space-left-rejoin")).toBeFocused();
     expect(writes).toEqual(["Earlier revision", "Latest private revision"]);
     expect(await page.evaluate(room => sessionStorage.getItem(`vrata.session-upgrade.${encodeURIComponent(room)}.drafts`), room)).toBeNull();
@@ -355,12 +370,14 @@ for (const mobile of [false, true]) test(`meeting room ${mobile ? "Android viewp
     const standUp = page.locator("#stand-up");
     await expect(standUp).toBeHidden();
     await choosePanel(page, "room", mobile);
-    await page.locator("#meeting-panel-scroll").evaluate(panel => { panel.scrollTop = panel.scrollHeight; });
-    await expect.poll(() => page.locator("#meeting-panel-scroll").evaluate(panel => panel.scrollTop)).toBeGreaterThan(0);
     expect(await page.evaluate(id => (window as any).__VRATA_TEST__.requestSeatClaimById(id), "seat-01")).toBe(true);
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.currentSeatId), { timeout: 15_000 }).toBe("seat-01");
     await expect(page.locator("#status-line")).toContainText("Seated at");
     await expect(standUp).toBeVisible();
+    expect(await page.locator("#meeting-panel-scroll").evaluate(panel => {
+      panel.scrollTop = panel.scrollHeight;
+      return panel.scrollTop > 0 && panel.scrollHeight - panel.clientHeight - panel.scrollTop <= 1;
+    })).toBe(true);
     expect(await standUp.evaluate(button => {
       const rect = button.getBoundingClientRect();
       const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);

@@ -3,10 +3,11 @@ name: stand-up-scrolls-out-of-hud
 date: 2026-11-13
 source: T17, ручная проба посадки 2026-11-13
 area: frontend
-status: new
+status: promoted
 priority: P3
 jira: не заведена
-worth: "later"
+worth: "yes"
+triaged: 2026-11-30
 ---
 
 # Кнопка Stand up уезжает из видимой части HUD при прокрутке к инструментам
@@ -29,8 +30,12 @@ worth: "later"
 ## Оценка актуальности
 Поведение подтверждено при проверке снимков после eed2098. Как часто пользователи прокручивают HUD сидя, не измерялось.
 
+## Исправление
+В новой панели кнопка находится у сцены, за пределами прокручиваемой области. Тесты на 1280×720 и 390×844 покрывают доступность после прокрутки; сценарий в комнате проверяет фактическое вставание.
+
 ## Ссылки
-- `apps/runtime-web/index.html` — `#stand-up` в блоке `.room-meta`
-- `apps/runtime-web/src/main.ts:1649` — показ кнопки только при `currentSeatId`
-- `tests/e2e/meeting-tools.spec.ts` — сценарии видимости Stand up на desktop и мобильном экране
+- `apps/runtime-web/index.html` — `#stand-up` в `#meeting-scene-actions` вне рабочей панели
+- `apps/runtime-web/src/main.ts` — показ кнопки только при `currentSeatId`
+- `tests/e2e/room-controls-layout.spec.ts` — проверка доступности кнопки после прокрутки
+- `tests/e2e/meeting-tools.spec.ts` — сценарии вставания на desktop и мобильном экране
 - `docs/reviews/2026-11-05-t17-acceptance-decisions.md` — D-105

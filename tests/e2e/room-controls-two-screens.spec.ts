@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Browser, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Browser, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { PDFDocument, rgb } from "pdf-lib";
 import type { RuntimeTestApi } from "../../apps/runtime-web/src/testing/runtime-test-api";
 import { completeGuestEntry } from "./guest-entry";
@@ -9,6 +9,10 @@ import { createLegacyStagingRoom, enterStagingRoomAsHost, releaseLegacyStagingRo
 
 const main = "debug-main";
 const laptop = "laptop-screen";
+const sceneViewport = { width: 960, height: 600 };
+const portrait = { width: 390, height: 844, visibleHeight: 330 };
+const landscape = { width: 844, height: 390, visibleHeight: 240 };
+const privateNote = "Keep my private meeting note";
 type DocumentRecord = { documentId: string; uploadedBy: string; linkedSurfaceId: string | null };
 type ActiveMaterial = {
   objectId: string; surfaceId: string; ownerParticipantId: string; type: string; revision: number;
@@ -195,6 +199,73 @@ function colorOf(rgb: Rgb | null) {
   return "other";
 }
 
+async function expectReachableInVisibleViewport(control: Locator) {
+  await expect(control).toBeEnabled();
+  const geometry = await control.evaluate(button => {
+    const viewport = window.visualViewport!;
+    const rect = button.getBoundingClientRect();
+    const scrollArea = button.closest(".meeting-shows")?.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return { control: button.id || button.tagName, rect: rect.toJSON(),
+      scrollArea: scrollArea?.toJSON(),
+      viewport: { left: viewport.offsetLeft, top: viewport.offsetTop, width: viewport.width, height: viewport.height },
+      receivesPointer: button.contains(hit), hit: hit?.id || hit?.tagName };
+  });
+  const { rect, scrollArea, viewport, receivesPointer } = geometry;
+  expect({
+    minimumSize: rect.width >= 48 && rect.height >= 48,
+    withinViewport: rect.left >= viewport.left - 1 && rect.right <= viewport.left + viewport.width + 1 &&
+      rect.top >= viewport.top - 1 && rect.bottom <= viewport.top + viewport.height + 1,
+    withinShows: !scrollArea || (rect.left >= scrollArea.left - 1 && rect.right <= scrollArea.right + 1 &&
+      rect.top >= scrollArea.top - 1 && rect.bottom <= scrollArea.bottom + 1),
+    receivesPointer
+  }, JSON.stringify(geometry)).toEqual({ minimumSize: true, withinViewport: true, withinShows: true, receivesPointer: true });
+}
+
+async function expectEditorReachableInVisibleViewport(editor: Locator) {
+  const geometry = await editor.evaluate(element => {
+    const viewport = window.visualViewport!;
+    const editor = element.getBoundingClientRect();
+    const scrollRegion = element.closest("#meeting-panel-scroll")!;
+    const scroller = scrollRegion.getBoundingClientRect();
+    const top = Math.max(editor.top, scroller.top, viewport.offsetTop);
+    const bottom = Math.min(editor.bottom, scroller.bottom, viewport.offsetTop + viewport.height);
+    const hit = bottom > top && document.elementFromPoint(editor.left + editor.width / 2, (top + bottom) / 2);
+    return {
+      exposedHeight: bottom - top, receivesPointer: hit === element,
+      editor: editor.toJSON(), scroller: scroller.toJSON(), scrollTop: scrollRegion.scrollTop,
+      heights: Object.fromEntries([
+        ".meeting-header", ".meeting-shows", ".meeting-personal", "#meeting-work-panel > .meeting-panel-header",
+        "#meeting-transition-status", "#meeting-to-scene", "#meeting-notes-warning",
+      ].map(selector => [selector, document.querySelector(selector)!.getBoundingClientRect().height])),
+    };
+  });
+  expect(geometry.exposedHeight, JSON.stringify(geometry)).toBeGreaterThanOrEqual(24);
+  expect(geometry.receivesPointer, JSON.stringify(geometry)).toBe(true);
+}
+
+async function setKeyboardViewport(page: Page, viewport: typeof portrait) {
+  await page.setViewportSize({ width: viewport.width, height: viewport.height });
+  await page.evaluate(visibleHeight => {
+    // Emulate the viewport resize caused by a system keyboard, not the keyboard UI.
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", { configurable: true, value: visibleHeight });
+    viewport.dispatchEvent(new Event("resize"));
+  }, viewport.visibleHeight);
+  const shell = page.locator("#meeting-shell");
+  await expect(shell).toHaveAttribute("data-low-viewport", "");
+  await expect(shell).toHaveCSS("height", `${viewport.visibleHeight}px`);
+}
+
+async function restoreSceneViewport(page: Page) {
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Reflect.deleteProperty(viewport, "height");
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await page.setViewportSize(sceneViewport);
+}
+
 test("room controls: addressed stop from Notes on two physical document screens", async ({ browser, playwright }, testInfo) => {
   test.setTimeout(300_000);
   const postgresUrl = process.env.VRATA_TEST_POSTGRES_URL;
@@ -242,8 +313,9 @@ async function runTwoScreens(browser: Browser, request: APIRequestContext, origi
       const invitations: Array<Awaited<ReturnType<typeof stagingInvitation>>> = [];
       const query = { debug: "1", scenefit: "0", audiomock: "1" };
       const releaseUnlink = barrier();
-      async function newPage() {
-        const context = await browser.newContext({ baseURL: origin, viewport: { width: 960, height: 600 }, deviceScaleFactor: .5 });
+      async function newPage(mobile = false) {
+        const context = await browser.newContext({ baseURL: origin, viewport: sceneViewport, deviceScaleFactor: .5,
+          isMobile: mobile, hasTouch: mobile });
         contexts.push(context);
         return context.newPage();
       }
@@ -271,7 +343,7 @@ async function runTwoScreens(browser: Browser, request: APIRequestContext, origi
         } catch {
           throw new Error("host_invitation_entry_failed");
         }
-        const presenter = await newPage();
+        const presenter = await newPage(true);
         const wire = observeSelect(presenter, roomId);
         await wire.ready;
         const guards: Array<{ action: string; status: number }> = [];
@@ -322,7 +394,9 @@ async function runTwoScreens(browser: Browser, request: APIRequestContext, origi
         await expect(dialog).toContainText("main-screen.pdf");
         await expect(dialog).toContainText("alternate-main.pdf");
         await expect(host.locator("#meeting-replace-cancel")).toBeFocused();
-        await host.locator("#meeting-replace-cancel").click();
+        await host.keyboard.press("Escape");
+        await expect(dialog).toBeHidden();
+        await expect(host.locator("#document-surface-button")).toBeFocused();
         expect((await readScreen(host, main)).material).toEqual(originalPdf);
         expect(await linkedSurface(otherPdf.documentId)).toBeNull();
         await showSelectedDocument(host, main);
@@ -401,35 +475,75 @@ async function runTwoScreens(browser: Browser, request: APIRequestContext, origi
         expect(await linkedSurface(png.documentId)).toBe(laptop);
 
         const stops = presenter.locator('#meeting-active-shows-list button[data-stop-surface="laptop-screen"]');
-        async function showStopFromNotes() {
+        const microphone = presenter.locator("#join-audio");
+        async function showStopFromNotes(viewport?: typeof portrait) {
+          const note = viewport ? `${privateNote} (${viewport.width}px).` : privateNote;
           await chooseMeetingPanel(presenter, "present", false);
           await presenter.locator("#media-surface-select").selectOption(main);
           await expect(presenter.locator("#document-media-controls")).toBeHidden();
           await chooseMeetingPanel(presenter, "notes", false);
           await expect(presenter.locator("#notes-scope-select")).toBeEnabled();
           await presenter.locator("#notes-scope-select").selectOption("private");
-          await expect(presenter.locator("#notes-editor")).toBeEditable();
-          await presenter.locator("#notes-editor").fill("Keep my private meeting note");
+          const editor = presenter.locator("#notes-editor");
+          await expect(editor).toBeEditable();
+          const saved = viewport ? presenter.waitForResponse(response => {
+            const request = response.request();
+            return request.method() === "PUT" && new URL(request.url()).pathname === `/api/rooms/${roomId}/notes/private` &&
+              request.postDataJSON().content === note;
+          }, { timeout: 45_000 }) : undefined;
+          void saved?.catch(() => undefined);
+          await editor.fill(viewport ? note.slice(0, -1) : note);
+          if (viewport) {
+            await setKeyboardViewport(presenter, viewport);
+            await expect(presenter.locator("#meeting-panel-scroll > #meeting-transition-status")).toBeAttached();
+            await expect(editor).toBeFocused();
+            // Send keys to the existing focus; a locator action may refocus and scroll the editor.
+            await presenter.keyboard.press("End");
+            await presenter.keyboard.press(".");
+            await expect(editor).toHaveValue(note);
+            await expectEditorReachableInVisibleViewport(editor);
+          }
           const summary = presenter.locator("#meeting-active-shows summary");
-          if (await presenter.locator("#meeting-active-shows").getAttribute("open") === null) await summary.click();
+          if (await presenter.locator("#meeting-active-shows").getAttribute("open") === null) {
+            if (viewport) {
+              await expectReachableInVisibleViewport(summary);
+              await summary.tap();
+            } else await summary.click();
+          }
           await expect(stops).toBeVisible();
           await expect(presenter.locator('#meeting-active-shows [data-stop-surface="debug-main"]')).toHaveCount(0);
-          await stops.click();
-          await expect(presenter.locator("#notes-editor")).toHaveValue("Keep my private meeting note");
+          if (viewport) {
+            await stops.scrollIntoViewIfNeeded();
+            await expectEditorReachableInVisibleViewport(editor);
+            await expectReachableInVisibleViewport(stops);
+            await expectReachableInVisibleViewport(microphone);
+            await stops.tap();
+          } else await stops.click();
+          await expect(editor).toHaveValue(note);
+          if (saved) {
+            const response = await saved;
+            expect([200, 201]).toContain(response.status());
+            expect((await response.json()).note.content).toBe(note);
+          }
           await expect(presenter.locator("#meeting-notes")).toBeVisible();
           await expect(presenter.locator("#join-audio")).toBeEnabled();
           await expect(presenter.locator("#media-surface-select")).toHaveValue(main);
         }
-        const microphone = presenter.locator("#join-audio");
         await expect(microphone).toBeEnabled();
         await microphone.click();
         await expect(microphone).toHaveText("Turn on microphone", { timeout: 25_000 });
         await microphone.click();
         await expect(microphone).toHaveText("Turn off microphone", { timeout: 25_000 });
-        async function stopLaptop(documentId: string) {
-          await showStopFromNotes();
+        async function stopLaptop(documentId: string, viewport: typeof portrait) {
+          await showStopFromNotes(viewport);
+          // Keep the small viewport until both clients observe the stop.
           for (const [index, client] of clients.entries()) {
             await expect.poll(() => readScreen(client, laptop)).toMatchObject({ visible: true, material: null });
+            expect(await readScreen(client, main)).toEqual(evidence[index]!.mainScreen);
+          }
+          await restoreSceneViewport(presenter);
+          await expect(presenter.locator("#meeting-work-panel > #meeting-transition-status")).toBeAttached();
+          for (const [index, client] of clients.entries()) {
             expect(await readScreen(client, main)).toEqual(evidence[index]!.mainScreen);
             const shows = client.locator("#meeting-active-shows");
             if (await shows.getAttribute("open") !== null) await shows.locator("summary").click();
@@ -446,7 +560,7 @@ async function runTwoScreens(browser: Browser, request: APIRequestContext, origi
           }
           await expect.poll(() => linkedSurface(documentId)).toBeNull();
         }
-        await stopLaptop(png.documentId);
+        await test.step("Portrait keyboard viewport: stop only the side screen from Notes", () => stopLaptop(png.documentId, portrait));
         await expect(microphone).toHaveText("Turn off microphone");
         await microphone.click();
         await expect(microphone).toHaveText("Turn on microphone");
@@ -469,7 +583,7 @@ async function runTwoScreens(browser: Browser, request: APIRequestContext, origi
           return binding.material!;
         }
         const original = await readBothBindings();
-        await stopLaptop(rebind.documentId);
+        await test.step("Landscape keyboard viewport: stop only the side screen from Notes", () => stopLaptop(rebind.documentId, landscape));
         const stoppedLink = await linkedSurface(rebind.documentId);
         await chooseMeetingPanel(presenter, "present", false);
         await expect(presenter.locator("#document-select")).toHaveValue(rebind.documentId);
@@ -512,7 +626,7 @@ async function runTwoScreens(browser: Browser, request: APIRequestContext, origi
         }
         expect(await linkedSurface(rebind.documentId)).toBe(laptop);
         await expect(stops).toHaveCount(0); // Uploader is not the current WS owner.
-        await expect(presenter.locator("#notes-editor")).toHaveValue("Keep my private meeting note");
+        await expect(presenter.locator("#notes-editor")).toHaveValue(privateNote);
         await testInfo.attach("two-screen-baseline", { contentType: "application/json", body: JSON.stringify({
           roomId, templateVersion: room.templateVersion, evidence, rebind: { original, stoppedLink, rebound, competing, unlinkStatus }
         }, null, 2) });

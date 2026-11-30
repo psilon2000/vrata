@@ -577,9 +577,49 @@ canvas {
 
 @media (width < 960px) {
   #meeting-shell[data-low-viewport] .meeting-work-panel { max-height: 100%; }
+  #meeting-shell[data-low-viewport] .meeting-shows {
+    flex: none;
+    max-height: 42%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    pointer-events: auto;
+  }
+  #meeting-shell[data-low-viewport] .meeting-shows :focus-visible { outline-offset: -2px; }
+  #meeting-shell[data-low-viewport] #meeting-active-shows-list {
+    max-height: none;
+    overflow: visible;
+  }
   #meeting-shell[data-low-viewport]:has(#meeting-notes:not([hidden])) .meeting-header { margin: 0; }
   #meeting-shell[data-low-viewport]:has(#meeting-notes:not([hidden])) .meeting-identity { display: none; }
   #meeting-shell[data-low-viewport] #notes-editor { min-height: 72px; }
+}
+
+@media (width < 480px) {
+  #meeting-shell[data-low-viewport]:has(#meeting-notes:not([hidden])) .meeting-shows {
+    /* A seated participant can also have a full-height Stand up row above the editor. */
+    max-height: min(42%, max(64px, calc(100% - 260px)));
+  }
+}
+
+@media (480px <= width < 960px) {
+  /* Keep the shows and the editor side by side when the keyboard leaves little height. */
+  #meeting-shell[data-low-viewport]:has(#meeting-notes:not([hidden])) {
+    display: grid;
+    grid-template:
+      "header workspace" auto
+      "shows workspace" minmax(0, 1fr)
+      "warning warning" auto
+      "personal personal" auto
+      / minmax(0, 1fr) minmax(0, 2fr);
+  }
+
+  #meeting-shell[data-low-viewport] .meeting-header { grid-area: header; }
+  #meeting-shell[data-low-viewport]:has(#meeting-notes:not([hidden])) #meeting-scene-actions { max-width: 100%; }
+  #meeting-shell[data-low-viewport] .meeting-shows { grid-area: shows; }
+  #meeting-shell[data-low-viewport]:has(#meeting-notes:not([hidden])) .meeting-shows { max-height: 100%; }
+  #meeting-shell[data-low-viewport] .meeting-workspace { grid-area: workspace; }
+  #meeting-shell[data-low-viewport] #meeting-notes-warning { grid-area: warning; }
+  #meeting-shell[data-low-viewport] .meeting-personal { grid-area: personal; }
 }
 
 .visually-hidden {

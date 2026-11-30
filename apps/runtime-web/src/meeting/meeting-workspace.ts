@@ -48,6 +48,7 @@ export function createMeetingWorkspace(document: Document, handOffSceneInput: Ha
   const toggle = get("meeting-tools-toggle");
   const audio = get("meeting-nav-audio");
   const sceneLink = get("meeting-to-scene");
+  const transitionStatus = get("meeting-transition-status");
   const canvas = document.querySelector<HTMLCanvasElement>("#scene canvas")!;
   const wide = view.matchMedia("(min-width: 960px)");
   const buttons = new Map<MeetingSection, HTMLElement>(
@@ -105,6 +106,15 @@ export function createMeetingWorkspace(document: Document, handOffSceneInput: Ha
     canvas.setAttribute("aria-description", t("nav.sceneHelp"));
   }
 
+  function placeTransitionStatus() {
+    // In short Notes layouts, let the earlier surface message scroll with the work.
+    if (active === "notes" && !wide.matches && shell.hasAttribute("data-low-viewport")) {
+      if (transitionStatus.parentElement !== scroller) scroller.prepend(transitionStatus);
+    } else if (transitionStatus.parentElement !== panel) {
+      panel.insertBefore(transitionStatus, sceneLink);
+    }
+  }
+
   function render() {
     rail.hidden = !wide.matches && (!listOpen || active !== null);
     panel.hidden = active === null;
@@ -116,6 +126,7 @@ export function createMeetingWorkspace(document: Document, handOffSceneInput: Ha
     // Audio opens directly from the personal bar, including on compact screens.
     back.hidden = active === "audio";
     surfacePicker.hidden = active !== "present" && active !== "board";
+    placeTransitionStatus();
     updateTitle();
   }
 
@@ -166,6 +177,7 @@ export function createMeetingWorkspace(document: Document, handOffSceneInput: Ha
 
   function resizeViewport() {
     syncViewport();
+    placeTransitionStatus();
     revealFocus(focusBeforeLayout);
   }
 

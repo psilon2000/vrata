@@ -1,5 +1,5 @@
 import { test, expect, request as apiRequest, type APIRequestContext, type Page, type WebSocketRoute } from "@playwright/test";
-import { openMeetingPanel } from "./meeting-tools-acceptance";
+import { chooseMeetingPanel, openMeetingPanel } from "./meeting-tools-acceptance";
 import { createLegacyStagingRoom, releaseLegacyStagingRoom } from "./staging-legacy-room";
 import { identityProtocolAt } from "./staging-identity";
 import { startReferenceTemplateFixture } from "./reference-template-fixture";
@@ -319,8 +319,8 @@ test("a v2 draft follows the admitted author and original scope across accounts 
       expect(await page.evaluate(() => (window as any).__VRATA_DEBUG__.participantId)).toBe(author.id);
     });
     await test.step("a cached page with the same stored credential still requires admission", async () => {
-      const navigating = page.waitForEvent("framenavigated", frame => frame === page.mainFrame());
-      void navigating.catch(() => undefined);
+      const admission = page.waitForResponse(`${fixture.origin}/api/tokens/state`, { timeout: 25_000 });
+      void admission.catch(() => undefined);
       const oldDocument = await page.evaluate(() => {
         const root = document.documentElement;
         root.setAttribute("data-room-notes-suspended", "");
@@ -328,11 +328,14 @@ test("a v2 draft follows the admitted author and original scope across accounts 
         return {
           stillMasked: root.hasAttribute("data-room-notes-suspended"),
           copyPresent: Boolean(document.getElementById("session-upgrade-draft-private")),
+          timeOrigin: performance.timeOrigin,
         };
       });
-      expect(oldDocument).toEqual({ stillMasked: true, copyPresent: false });
-      await navigating;
-      await openNotes();
+      expect(oldDocument).toMatchObject({ stillMasked: true, copyPresent: false });
+      expect((await admission).status()).toBe(200);
+      expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(oldDocument.timeOrigin);
+      // This checks access to the draft, not rendering throughput during a second scene reload.
+      await chooseMeetingPanel(page, "notes", false);
       await expect(copy).toHaveValue("Reload before autosave");
     });
     expect(await page.evaluate(key => sessionStorage.getItem(key), legacyKey)).toBe(legacyRecord);
