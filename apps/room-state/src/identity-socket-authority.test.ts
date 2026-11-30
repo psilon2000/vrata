@@ -17,6 +17,7 @@ test("real sockets apply a demotion before a delayed initial verification and re
     authorityRevision: rev, role: elevated ? "presenter" : "member", permissions: getRoomPermissions(elevated ? "presenter" : "member"), mediaPolicy });
   const answer = (response: ServerResponse, body: unknown) => { response.writeHead(200, { "content-type": "application/json" }); response.end(JSON.stringify(body)); };
   const api = createServer((request, response) => {
+    if (request.url === "/api/internal/document-surface-guard") { response.writeHead(404).end(); return; }
     let body = "";
     request.on("data", bytes => { body += String(bytes); });
     request.on("end", () => {

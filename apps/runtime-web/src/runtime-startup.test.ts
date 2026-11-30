@@ -8,7 +8,7 @@ import { applyPassiveMediaRecovery, applyPostBootControls, shouldStartPassiveMed
 
 test("applyPostBootControls sets joined status and disables controls by flags", () => {
   const joinAudioButton = { disabled: false } as HTMLButtonElement;
-  const muteButton = { disabled: false } as HTMLButtonElement;
+  const leaveAudioButton = { disabled: false } as HTMLButtonElement;
   const startShareButton = { disabled: false } as HTMLButtonElement;
   let status: LocalizedText | null = null;
   let audioDisabled = false;
@@ -18,7 +18,7 @@ test("applyPostBootControls sets joined status and disables controls by flags", 
     runtimeFlags: { audioJoin: false, screenShare: false },
     canStartScreenShare: true,
     shareMockEnabled: false,
-    elements: { joinAudioButton, muteButton, startShareButton },
+    elements: { joinAudioButton, leaveAudioButton, startShareButton },
     setStatus(message) {
       status = message;
     },
@@ -31,7 +31,7 @@ test("applyPostBootControls sets joined status and disables controls by flags", 
   assert.equal(renderText(status!), "Joined as Tester");
   assert.equal(joinAudioButton.disabled, true);
   assert.equal(startShareButton.disabled, true);
-  assert.equal(muteButton.disabled, true);
+  assert.equal(leaveAudioButton.disabled, true);
   assert.equal(audioDisabled, true);
 });
 

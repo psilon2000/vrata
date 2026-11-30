@@ -37,6 +37,9 @@ const localServerEnv = {
   API_INTERNAL_URL: apiInternalUrl,
   ROOM_STATE_INTERNAL_URL: `http://127.0.0.1:${roomStatePort}`,
   ROOM_STATE_PUBLIC_URL: roomStateUrl,
+  // The guarded document endpoint requires the dedicated e2e database. Keep
+  // the same API/room-state path for the base runtime specs and for staging.
+  ...(process.env.VRATA_TEST_POSTGRES_URL ? { POSTGRES_URL: process.env.VRATA_TEST_POSTGRES_URL } : {}),
   DOCUMENT_LOCAL_UPLOAD_ROOT: process.env.DOCUMENT_LOCAL_UPLOAD_ROOT ?? "/tmp/vrata-e2e-documents",
   SCENE_BUNDLE_LOCAL_UPLOAD_ROOT: process.env.SCENE_BUNDLE_LOCAL_UPLOAD_ROOT ?? "/tmp/vrata-e2e-scene-bundles",
   REMOTE_BROWSER_VIEWPORT_MOCK: "1",

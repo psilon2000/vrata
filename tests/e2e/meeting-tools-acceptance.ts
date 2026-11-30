@@ -1,7 +1,30 @@
 import { expect, type Page } from "@playwright/test";
 import { observeMeetingPanelPoll } from "./functional-diagnostics";
 
-export type MeetingSection = "audio" | "present" | "board" | "notes" | "people";
+export type MeetingSection = "audio" | "present" | "board" | "notes" | "people" | "room";
+export type ParticipantAction = "grant-presenter" | "revoke-presenter" | "remove-participant" | "transfer-host" | "transfer-owner";
+
+export function personCard(page: Page, participantId: string) {
+  return page.locator(`#meeting-people-list [data-participant-id=${JSON.stringify(participantId)}]`);
+}
+
+export function personAction(page: Page, participantId: string, action: ParticipantAction) {
+  return personCard(page, participantId).locator(`[data-host-action="${action}"]`);
+}
+
+export async function openPersonCard(page: Page, participantId: string, timeout = 15_000) {
+  const card = personCard(page, participantId).locator("details");
+  if (await card.getAttribute("open", { timeout }) === null) await card.locator("summary").press("Enter", { timeout });
+}
+
+export async function confirmPersonAction(page: Page, participantId: string, action: ParticipantAction, timeout = 15_000) {
+  await openPersonCard(page, participantId, timeout);
+  const button = personAction(page, participantId, action);
+  await expect(button).toBeVisible({ timeout });
+  await button.press("Enter", { timeout });
+  await expect(page.locator("#host-action-cancel")).toBeFocused();
+  await page.locator("#host-action-confirm").press("Enter", { timeout });
+}
 
 /** Transport failures must not copy authenticated request headers into reports. */
 export async function meetingRequest<T>(operation: () => Promise<T>): Promise<T> {
@@ -58,10 +81,26 @@ export async function readMeetingPerformance(page: Page): Promise<unknown> {
   } finally { if (timer) clearTimeout(timer); }
 }
 
-export async function chooseMeetingPanel(page: Page, section: MeetingSection, touch: boolean, actor?: "host" | "member-1" | "member-2" | "guest") {
+async function activatePanel(page: Page, section: MeetingSection, touch = false, byKeyboard = false) {
   const button = page.locator(`#meeting-nav-${section}`);
+  if (section !== "audio" && !(await button.isVisible())) {
+    const tools = page.locator("#meeting-tools-toggle");
+    if (touch) await tools.tap();
+    else if (byKeyboard) await tools.press("Enter");
+    else await tools.click();
+  }
   if (touch) await button.tap();
-  else { await button.focus(); await page.keyboard.press("Enter"); }
+  else if (byKeyboard) await button.press("Enter");
+  else await button.click();
+}
+
+export async function openMeetingPanel(page: Page, section: MeetingSection) {
+  const button = page.locator(`#meeting-nav-${section}`);
+  if (await button.getAttribute("aria-expanded") !== "true") await activatePanel(page, section);
+}
+
+export async function chooseMeetingPanel(page: Page, section: MeetingSection, touch: boolean, actor?: "host" | "member-1" | "member-2" | "guest") {
+  await activatePanel(page, section, touch, !touch);
   // Read the same layout/focus assertions in one renderer round trip. Separate
   // boundingBox calls each cross several protocol boundaries while the real
   // reference scene renders in software; they can consume the whole test budget.
@@ -69,15 +108,19 @@ export async function chooseMeetingPanel(page: Page, section: MeetingSection, to
   const observation = observeMeetingPanelPoll({ actor, section, touch });
   try {
     await expect.poll(() => observation.sample(() => page.evaluate(id => {
-      const panel = document.getElementById(`meeting-${id}`) as HTMLDetailsElement;
-      const summary = panel.querySelector("summary")!;
-      const nav = document.getElementById("meeting-nav")!.getBoundingClientRect();
-      const heading = summary.getBoundingClientRect();
-      const target = document.getElementById(`meeting-nav-${id}`)!.getBoundingClientRect();
-      return { open: panel.open, focused: document.activeElement === summary,
-        headingBelowNavigation: heading.y >= nav.bottom - 1,
+      const button = document.getElementById(`meeting-nav-${id}`)!;
+      const panel = document.getElementById(button.getAttribute("aria-controls")!)!;
+      const heading = document.getElementById("meeting-panel-heading")!;
+      const nav = document.getElementById("meeting-nav")!;
+      const box = heading.getBoundingClientRect();
+      const target = document.getElementById("meeting-panel-close")!.getBoundingClientRect();
+      return { open: !panel.hidden && Boolean(panel.getClientRects().length),
+        onlyPanelOpen: document.querySelectorAll(".meeting-panel:not([hidden])").length === 1,
+        expanded: button.getAttribute("aria-expanded"),
+        focused: document.activeElement === heading,
+        correctlyPlaced: box.width > 0 && (nav.hidden || box.left > nav.getBoundingClientRect().right),
         targetWideEnough: target.width >= 48, targetTallEnough: target.height >= 48 };
-    }, section))).toEqual({ open: true, focused: true, headingBelowNavigation: true,
+    }, section))).toEqual({ open: true, onlyPanelOpen: true, expanded: "true", focused: true, correctlyPlaced: true,
       targetWideEnough: true, targetTallEnough: true });
   } catch (error) { observation.finish(false); throw error; }
   observation.finish(true);

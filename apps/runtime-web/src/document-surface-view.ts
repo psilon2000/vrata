@@ -3,6 +3,7 @@ import type { DocumentMediaPendingPatch } from "./document-media-pending.js";
 import type { createMediaObjectQueries } from "./media/media-object-queries.js";
 import type { createPdfPresentationObjectRuntime } from "./media/pdf-presentation-object.js";
 import type { createRuntimeDebugState } from "./runtime-debug-state.js";
+import { currentLocale, t } from "./i18n/i18n.js";
 
 type DocumentQueries = Pick<ReturnType<typeof createMediaObjectQueries>,
   "currentPdfPresentationObject" | "currentImageViewerObject" | "currentVideoPlayerObject"
@@ -14,6 +15,7 @@ export interface DocumentSurfaceViewContext extends DocumentQueries {
   readonly selectedMediaSurfaceId: string;
   readonly presentationActionInFlight: boolean;
   canPresentDocuments: () => boolean;
+  canStopDocument?: (object: MediaObjectInstance) => boolean;
   documentMediaPending: Pick<DocumentMediaPendingPatch, "awaits" | "videoState" | "imageState">;
   goToPresentationPage: (page: number) => Promise<void>;
   getPdfPresentationRuntime: (surfaceId: string) => Pick<ReturnType<typeof createPdfPresentationObjectRuntime>, "renderThumbnail" | "createDebugSnapshot">;
@@ -151,7 +153,7 @@ export function createDocumentSurfaceView(context: DocumentSurfaceViewContext) {
     documentMediaControlsEl.hidden = !active;
     if (!object || !active) {
       keepDocumentMediaSeek(null);
-      documentMediaStatusEl.textContent = "Media idle";
+      documentMediaStatusEl.textContent = t("meeting.media.idle");
       return;
     }
     // An unconfirmed request is shown as requested and still blocks repeated actions.
@@ -159,10 +161,10 @@ export function createDocumentSurfaceView(context: DocumentSurfaceViewContext) {
     const seeking = keepDocumentMediaSeek(canPresent ? video : null);
     const videoState = video ? documentMediaPending.videoState(video, context.roomStateServerOffsetMs) : null;
     const state = videoState ?? documentMediaPending.imageState(image!);
-    documentMediaTitleEl.textContent = `${video ? "Video" : "Image"}: ${state.filename ?? "media"}`;
+    documentMediaTitleEl.textContent = t(video ? "meeting.media.videoTitle" : "meeting.media.imageTitle", { filename: state.filename ?? "" });
     documentMediaFitButton.disabled = !canPresent;
-    documentMediaFitButton.textContent = state.fitMode === "contain" ? "Cover" : "Contain";
-    documentMediaStopButton.disabled = !canPresent;
+    documentMediaFitButton.textContent = t(state.fitMode === "contain" ? "meeting.media.cover" : "meeting.media.contain");
+    documentMediaStopButton.disabled = !canPresent || context.canStopDocument?.(object) === false;
     documentMediaPlayButton.hidden = !video;
     documentMediaLoopLabel.hidden = !video;
     documentMediaSeekInput.hidden = !video;
@@ -172,7 +174,7 @@ export function createDocumentSurfaceView(context: DocumentSurfaceViewContext) {
     documentMediaSeekInput.disabled = !canPresent || !video;
     if (videoState) {
       const positionMs = currentVideoPositionMs(videoState);
-      documentMediaPlayButton.textContent = videoState.playbackState === "playing" ? "Pause" : "Play";
+      documentMediaPlayButton.textContent = t(videoState.playbackState === "playing" ? "meeting.media.pause" : "meeting.media.play");
       documentMediaLoopInput.checked = videoState.loop;
       if (!seeking) {
         documentMediaSeekInput.max = String(videoState.durationMs);
@@ -183,7 +185,7 @@ export function createDocumentSurfaceView(context: DocumentSurfaceViewContext) {
   }
 
   function renderPresentationThumbnails(object: MediaObjectInstance<PdfPresentationState>): void {
-    const signature = `${object.objectId}:${object.state.documentId}:${object.state.pageCount}`;
+    const signature = `${object.objectId}:${object.state.documentId}:${object.state.pageCount}:${currentLocale()}`;
     if (signature !== presentationThumbnailSignature) {
       presentationThumbnailSignature = signature;
       presentationThumbnailsEl.replaceChildren();
@@ -195,7 +197,7 @@ export function createDocumentSurfaceView(context: DocumentSurfaceViewContext) {
         button.className = "presentation-thumbnail";
         button.dataset.page = String(page);
         button.disabled = !canPresentDocuments();
-        button.setAttribute("aria-label", `Show page ${page}`);
+        button.setAttribute("aria-label", t("meeting.media.showPage", { page }));
         const canvas = document.createElement("canvas");
         canvas.width = 64;
         canvas.height = 48;
@@ -221,7 +223,7 @@ export function createDocumentSurfaceView(context: DocumentSurfaceViewContext) {
     if (!object || !active) {
       presentationThumbnailSignature = "";
       presentationThumbnailsEl.replaceChildren();
-      presentationStatusEl.textContent = "Presentation idle";
+      presentationStatusEl.textContent = t("meeting.media.pdfIdle");
       debugState.pdfPresentation = {
         surfaceId: context.selectedMediaSurfaceId,
         objectId: null,
@@ -239,18 +241,18 @@ export function createDocumentSurfaceView(context: DocumentSurfaceViewContext) {
       return;
     }
     const canPresent = canPresentDocuments() && !context.presentationActionInFlight;
-    presentationPageLabel.textContent = `Page ${object.state.currentPage} / ${object.state.pageCount}`;
+    presentationPageLabel.textContent = t("meeting.media.page", { page: object.state.currentPage, count: object.state.pageCount });
     presentationPrevButton.disabled = !canPresent || object.state.currentPage <= 1;
     presentationNextButton.disabled = !canPresent || object.state.currentPage >= object.state.pageCount;
     presentationLargeButton.disabled = !canPresent;
     presentationLargeButton.setAttribute("aria-pressed", String(object.state.displayMode === "large"));
-    presentationLargeButton.textContent = object.state.displayMode === "large" ? "Normal mode" : "Large mode";
-    presentationStopButton.disabled = !canPresent;
+    presentationLargeButton.textContent = t(object.state.displayMode === "large" ? "meeting.media.normal" : "meeting.media.large");
+    presentationStopButton.disabled = !canPresent || context.canStopDocument?.(object) === false;
     renderPresentationThumbnails(object);
     const runtimeDebug = getPdfPresentationRuntime(object.surfaceId).createDebugSnapshot();
     debugState.pdfPresentation = runtimeDebug;
     if (runtimeDebug.renderState === "ready") {
-      presentationStatusEl.textContent = `Presenting ${object.state.filename ?? "PDF"}, page ${object.state.currentPage} of ${object.state.pageCount}`;
+      presentationStatusEl.textContent = t("meeting.media.presenting", { filename: object.state.filename ?? "PDF", page: object.state.currentPage, count: object.state.pageCount });
     }
   }
 

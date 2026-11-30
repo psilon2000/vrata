@@ -176,14 +176,14 @@ export function shouldRetryConnection(code: RuntimeIssueCode): boolean {
 
 export function classifyMediaError(error: unknown): RuntimeIssue {
   if (error instanceof Error) {
-    if (error.message.includes("audio_unsupported") || error.message.includes("getUserMedia") || error.name === "NotSupportedError") {
-      return getRuntimeIssue("audio_unsupported");
-    }
     if (error.name === "NotAllowedError" || error.message.includes("mic_denied")) {
       return getRuntimeIssue("mic_denied");
     }
     if (error.name === "NotFoundError" || error.name === "DevicesNotFoundError" || error.message.includes("no_audio_device")) {
       return getRuntimeIssue("no_audio_device");
+    }
+    if (error.message.includes("audio_unsupported") || error.message.includes("getUserMedia") || error.name === "NotSupportedError") {
+      return getRuntimeIssue("audio_unsupported");
     }
     if (isMediaTransportError(error)) {
       return getRuntimeIssue("media_network_blocked");

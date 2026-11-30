@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import { createMeetingNavigationRuntime } from "./meeting/meeting-navigation-runtime.js";
+import { createMeetingDeparture } from "./meeting/meeting-departure.js";
+import { createMicrophonePublication, enabledMicrophoneTrack, microphonePublication } from "./media/microphone-publication.js";
 import { clearRuntimeKeyboardState, collectRuntimeKeyboardSample, isRuntimeUiKeyboardTarget } from "./input/keyboard-target.js";
 import { createRoomTemplatePreferences, fetchPublicTemplateSettings } from "./template-preferences.js";
 import { Room, RoomEvent, Track } from "livekit-client";
@@ -16,6 +18,7 @@ import {
   getMediaExtensionDebugSnapshot,
   hasRoomPermission,
   isMediaObjectTypeAvailable,
+  roomAllowsMediaObject,
   type MediaObjectInstance,
   type MarkdownBoardPatch,
   type MarkdownBoardState,
@@ -29,7 +32,6 @@ import {
   type RemoteBrowserObjectState,
   type RemoteBrowserPatch,
   type RoomMediaObjectsState,
-  type RoomTemplateSurface,
   type ScreenShareErrorCode,
   type ScreenShareObjectState,
   type SurfaceInputEvent,
@@ -43,7 +45,7 @@ import {
 } from "@vrata/shared-types";
 
 import { appendBrandingSuffix, applyRoomShellBootState, renderSceneAttributions } from "./boot-session.js";
-import { RuntimeAccessError, bootRuntime, deleteRoomDocument, downloadRoomDocument, exportRoomNote, exportRoomNotesArchive, fetchRoomDocumentMediaContent, fetchRoomDocumentPresentation, fetchRoomNote, fetchRoomSessionControl, fetchRuntimeSpaces, fetchStateToken, grantRoomPresenter, listPresence, listRoomDocuments, listRoomNoteVersions, openPersonalRoom, planVoiceSession, removePresence, removeRoomParticipant, resolveCurrentSpace, resolveJoinMode, restoreRoomNoteVersion, revokeRoomPresenter, runRoomSessionControlAction, savePersonalRoomState, saveRoomNote, selectRoomDocumentSurface, transferRoomHost, transferRoomOwner, uploadRoomDocument, upsertPresence, type PresenceState, type RuntimeDocumentRecord, type RuntimePersonalState, type RuntimeSessionControlResponse, type RuntimeSpaceOption } from "./index.js";
+import { RuntimeAccessError, bootRuntime, deleteRoomDocument, downloadRoomDocument, exportRoomNote, exportRoomNotesArchive, fetchRoomDocumentMediaContent, fetchRoomDocumentPresentation, fetchRoomNote, fetchRoomSessionControl, fetchRuntimeSpaces, fetchStateToken, grantRoomPresenter, listPresence, listRoomDocuments, listRoomNoteVersions, openPersonalRoom, planVoiceSession, removePresence, removeRoomParticipant, resolveCurrentSpace, resolveJoinMode, restoreRoomNoteVersion, revokeRoomPresenter, runRoomSessionControlAction, savePersonalRoomState, saveRoomNote, transferRoomHost, transferRoomOwner, uploadRoomDocument, upsertPresence, type PresenceState, type RuntimeDocumentRecord, type RuntimePersonalState, type RuntimeSessionControlResponse, type RuntimeSpaceOption } from "./index.js";
 import { createSessionControlPoller } from "./session-control-poller.js";
 import { RoomPluginController } from "./plugins/controller.js";
 import { RoomPluginTokenBound } from "./plugins/token-bound.js";
@@ -86,7 +88,7 @@ import { canRetry, createReconnectPolicy, getReconnectDelayMs } from "./reconnec
 import { applyRuntimeIssueState, clearRuntimeIssueState, createRuntimeUiState } from "./runtime-state.js";
 import { createNotesRuntime, createNotesRuntimeState } from "./notes-runtime.js";
 import { applyPassiveMediaRecovery, applyPostBootControls, shouldStartPassiveMedia } from "./runtime-startup.js";
-import { describeMediaCapabilityReason, detectBrowserMediaCapabilities, formatUnsupportedMediaCapabilities, recordDisplayCaptureUnsupported } from "./media-capabilities.js";
+import { describeMediaCapabilityReason, detectBrowserMediaCapabilities, recordDisplayCaptureUnsupported } from "./media-capabilities.js";
 import { collectWebRtcDiagnostics, createUnavailableWebRtcDiagnostics, type WebRtcStatsTransport, type WebRtcTransportRole } from "./webrtc-diagnostics.js";
 import { isScreenShareAudioSource, shouldPublishMediaSurfaceAudio } from "./media-surface-audio.js";
 import { createMediaSurfaceCommandClient } from "./media/media-surface-commands.js";
@@ -138,6 +140,10 @@ import { captureScreenShareStream, createMockShareStream } from "./media/screen-
 import { createScreenShareActions } from "./media/screen-share-actions.js";
 import { createMeetingToolTransition, MeetingToolTransitionError, planMeetingTool, type MeetingToolContext, type MeetingToolPlan } from "./meeting/meeting-tool-transition.js";
 import { createMeetingToolUi, meetingToolMessage } from "./meeting/meeting-tool-ui.js";
+import { createMeetingActiveShows, type ShowAddress } from "./meeting/meeting-active-shows.js";
+import { sameSurfaceObject, surfaceObjectAddress, type SurfaceObjectAddress } from "./meeting/meeting-surface-object.js";
+import { createDocumentSurfaceGuardApi } from "./document-surface-guard.js";
+import { createDocumentSurfaceTransaction, documentSurfaceType, DocumentSurfaceFailure, isDocumentSurfaceType } from "./document-surface-transaction.js";
 import { createInactiveWhiteboardDebugSnapshot, createWhiteboardObjectRuntime } from "./media/whiteboard-object.js";
 import { applySpatialSettings, createSpatialAudioSettings, resolveSpatialAudioMode } from "./spatial-audio.js";
 import { captureCanvasDiagnostics, inspectSceneObject } from "./scene-debug.js";
@@ -360,6 +366,7 @@ const browserWebSocketAvailable = typeof globalThis.WebSocket === "function";
 const browserTouchInputAvailable = navigator.maxTouchPoints > 0 || "ontouchstart" in window;
 
 const roomNameEl = mustElement<HTMLDivElement>("#room-name");
+const roomTitleEl = mustElement<HTMLHeadingElement>("#meeting-room-title");
 const statusLineEl = mustElement<HTMLDivElement>("#status-line");
 const brandingLineEl = mustElement<HTMLDivElement>("#branding-line");
 const roomStateLineEl = mustElement<HTMLDivElement>("#room-state-line");
@@ -403,6 +410,7 @@ onLocaleChange(() => {
   setStatus(statusSource);
   updateVrButtonState();
   syncAudioControls();
+  renderAudioDevices();
   syncRemoteBrowserControls();
   if (!guestOnboardingEl.hidden) renderGuestOnboarding();
   if (!roomAccessEndedEl.hidden && roomAccessEndedEl.dataset.reason) showRoomEnded(roomAccessEndedEl.dataset.reason);
@@ -458,7 +466,8 @@ const documentMediaStatusEl = mustElement<HTMLDivElement>("#document-media-statu
 const sceneHost = mustElement<HTMLDivElement>("#scene");
 const mediaSurfaceSelect = mustElement<HTMLSelectElement>("#media-surface-select");
 const joinAudioButton = mustElement<HTMLButtonElement>("#join-audio");
-const muteButton = mustElement<HTMLButtonElement>("#toggle-mute");
+const leaveAudioButton = mustElement<HTMLButtonElement>("#leave-audio");
+const localAudioStatus = mustElement<HTMLElement>("#local-audio-status");
 const startWhiteboardButton = mustElement<HTMLButtonElement>("#start-whiteboard");
 const drawWhiteboardButton = mustElement<HTMLButtonElement>("#draw-whiteboard");
 const clearWhiteboardButton = mustElement<HTMLButtonElement>("#clear-whiteboard");
@@ -479,12 +488,6 @@ const hostControlsStatusEl = mustElement<HTMLDivElement>("#host-controls-status"
 const lockRoomButton = mustElement<HTMLButtonElement>("#lock-room");
 const unlockRoomButton = mustElement<HTMLButtonElement>("#unlock-room");
 const endSessionButton = mustElement<HTMLButtonElement>("#end-session");
-const hostParticipantSelect = mustElement<HTMLSelectElement>("#host-participant-select");
-const removeParticipantButton = mustElement<HTMLButtonElement>("#remove-participant");
-const transferHostButton = mustElement<HTMLButtonElement>("#transfer-host");
-const transferOwnerButton = mustElement<HTMLButtonElement>("#transfer-owner");
-const grantPresenterButton = mustElement<HTMLButtonElement>("#grant-presenter");
-const revokePresenterButton = mustElement<HTMLButtonElement>("#revoke-presenter");
 const remoteBrowserControlEl = mustElement<HTMLDivElement>("#remote-browser-control");
 const remoteBrowserUrlInput = mustElement<HTMLInputElement>("#remote-browser-url");
 const openRemoteBrowserButton = mustElement<HTMLButtonElement>("#open-remote-browser");
@@ -521,15 +524,15 @@ if (debugEnabled) {
 
 avatarSandboxPanel.hidden = !avatarSandboxEnabled;
 
-void refreshAudioDevices(false).catch((error: unknown) => {
+void refreshAudioDevices().catch((error: unknown) => {
   console.error(error);
-  updateAudioDeviceStatus("Audio devices unavailable");
+  updateAudioDeviceStatus(t("audio.devicesUnavailable"));
 });
 if (navigator.mediaDevices?.addEventListener) {
   navigator.mediaDevices.addEventListener("devicechange", () => {
-    void refreshAudioDevices(false).catch((error: unknown) => {
+    void refreshAudioDevices().catch((error: unknown) => {
       console.error(error);
-      updateAudioDeviceStatus("Audio devices unavailable");
+      updateAudioDeviceStatus(t("audio.devicesUnavailable"));
     });
   });
 }
@@ -710,8 +713,17 @@ let pointerDownClientY = 0;
 let livekitRoom: Room | null = null;
 let mediaRoomTransitionInFlight = false;
 const mediaAudioAction = createMediaActionBarrier();
+const microphonePublicationOperation = createMicrophonePublication(() =>
+  spaceLeaving || sessionControlBlocked || roomPageSuspended ? null : livekitRoom);
 let audioSessionJoined = false;
+let audioDisabling = false;
+let audioReconnecting = false;
+let microphoneAwaitingPublication = false;
+let audioConnectionLost = false;
+let voicePlaybackDisabled = false;
+let audioFeedback: LocalizedText | null = null;
 let passiveMediaRequired = false;
+let microphoneWanted = false;
 let microphoneEnabled = false;
 let xrTurnCooldown = 0;
 let xrTurnArmed = true;
@@ -824,6 +836,7 @@ let sceneAnchorsReady = true;
 let roomSeatOccupancy: Record<string, string> = {};
 let roomMediaObjects: RoomMediaObjectsState | null = null;
 let selectedMediaSurfaceId = DEBUG_SURFACE_ID;
+let selectedMediaSurfaceExplicitly = false;
 const {
   activeMediaObjectForSurface,
   activeMediaObjectIdForSurface,
@@ -835,13 +848,8 @@ const {
   activeImageViewerObjectForSurface,
   activeVideoPlayerObjectForSurface,
   findActiveScreenShareObject,
-  findLocalActiveScreenShareObject,
-  findActiveWhiteboardObject,
   findActiveMarkdownBoardObject,
   findActiveRemoteBrowserObject,
-  findActivePdfPresentationObject,
-  findActiveImageViewerObject,
-  findActiveVideoPlayerObject,
   findRemoteBrowserObjectNeedingLiveKitRoom,
   findScreenShareObjectNeedingLiveKitRoom,
   currentWhiteboardObject,
@@ -1034,7 +1042,7 @@ function configureRuntimeMediaSurfaces(sceneSurfaces?: SceneBundleMediaSurface[]
     }
   }
 
-  if (!mediaSurfaceViews.has(selectedMediaSurfaceId)) {
+  if (!selectedMediaSurfaceExplicitly && !mediaSurfaceViews.has(selectedMediaSurfaceId)) {
     selectedMediaSurfaceId = definitions[0]?.surfaceId ?? DEBUG_SURFACE_ID;
   }
   if (resetSurfaceIds.length > 0) {
@@ -1503,8 +1511,10 @@ let pbrRoomEnvironment: PbrRoomEnvironment | null = null;
 let availableSpaces: RuntimeSpaceOption[] = [];
 // Host controls can render before the plugin author session below is constructed.
 let roomPluginAuthorReady = false;
+let hostBindings: ReturnType<typeof bindHostControls> | undefined;
 const { renderHostControls, refreshSessionControl, runHostControlAction, canManageHostControls, authorityRevision,
-  observeAdmissionRevision, acceptRenewedAuthority, peopleAuthority, participantLabel, refreshDiagnostics } = createHostControlsRuntime({
+  observeAdmissionRevision, acceptRenewedAuthority, peopleAuthority, participantLabel, refreshDiagnostics,
+  commandSnapshot, participantCommands, offlinePresenter, beginFallbackPresence, observeRealtimePresence, resetCommandPresence } = createHostControlsRuntime({
   apiBaseUrl, roomId,
   get participantId() { return participantId; },
   get debugState() { return debugState; },
@@ -1512,14 +1522,15 @@ const { renderHostControls, refreshSessionControl, runHostControlAction, canMana
   get runtimeFlags() { return runtimeFlags; },
   get latestRealtimeParticipants() { return latestRealtimeParticipants; },
   get latestFallbackParticipants() { return latestFallbackParticipants; },
+  get controlsActive() { return !spaceLeaving && !roomPageSuspended && Boolean(roomStateAccessToken); },
   get sessionControlBlocked() { return sessionControlBlocked; },
   get activeIdentityProtocolVersion() { return activeIdentityProtocolVersion; },
-  hostControlsEl, hostControlsStatusEl, presenterLineEl, hostParticipantSelect,
-  lockRoomButton, unlockRoomButton, endSessionButton, removeParticipantButton,
-  transferHostButton, transferOwnerButton, grantPresenterButton, revokePresenterButton,
+  hostControlsEl, hostControlsStatusEl, presenterLineEl, lockRoomButton, unlockRoomButton, endSessionButton,
+  hostPeopleStatusEl: mustElement("#host-people-status"),
   fetchRoomSessionControl, applyAccessDebug, disableRuntimeForSessionBlock,
   applyAuthorityAccess: access => applyAccessDebug(access, roomStateAccessToken),
   onAuthorityChanged: () => {
+    hostBindings?.sync();
     roomStateRenewal.sync();
     meetingNavigation?.requestSync(); if (roomPluginAuthorReady) roomPluginAuthor.sync();
   },
@@ -1528,6 +1539,9 @@ const { renderHostControls, refreshSessionControl, runHostControlAction, canMana
 let sessionControlBlocked = false;
 let meetingTools: ReturnType<typeof createMeetingToolTransition> | null = null;
 let meetingToolsCurrent: (() => MeetingToolContext) | null = null;
+let meetingActiveShows: ReturnType<typeof createMeetingActiveShows> | null = null;
+const pendingShowStops = new Set<string>();
+const unconfirmedSurfaceStops = new Map<string, SurfaceObjectAddress>();
 const roomStateRenewal = createRoomStateRenewalCutover<RoomStateClient, MeetingToolPlan>({
   current: () => {
     const transition = meetingTools?.snapshot();
@@ -1803,6 +1817,7 @@ function applyMergedPresenceParticipants(): void {
   const people = mergePresenceSources(latestRealtimeParticipants, latestFallbackParticipants);
   applySnapshotParticipants(people);
   meetingNavigation?.updatePeople(people);
+  meetingActiveShows?.sync();
   renderHostControls();
 }
 
@@ -1841,6 +1856,7 @@ function replaceRoomStateSocket(previous: RoomStateClient | null): void {
   if (roomStateClient !== previous || !debugState.roomStateUrl || sessionControlBlocked || runtimeSessionGate.reason) return;
   roomStateRenewal.clear();
   roomStateConnected = false;
+  resetCommandPresence();
   debugState.roomStateConnected = false;
   mediaSurfaceCommands.rejectAll("room_state_reconnecting");
   roomStateClient = null;
@@ -1850,7 +1866,10 @@ function replaceRoomStateSocket(previous: RoomStateClient | null): void {
 
 function disableRuntimeForSessionBlock(reason: string): void {
   const message = describeSessionControlReason(reason);
+  const draft = getUnsavedNote();
+  if (draft) sessionUpgradeUi.preserveDraft(draft);
   showRoomEnded(reason);
+  if (!roomAccessEndedEl.hidden) sessionUpgradeUi.mountDrafts(mustElement("#room-access-drafts"));
   stopRoomSession("session_blocked", "room_session_blocked");
   setStatus(message);
   guestAccessLineEl.textContent = message;
@@ -1872,6 +1891,7 @@ function stopRoomSession(mediaReason: string, commandReason: string): void {
   try { roomPluginRuntime.stop(); if (roomPluginAuthorReady) roomPluginAuthor.stop(); } catch { /* Plugin cleanup must not prevent the core session block. */ }
   sessionControlPoller.stop();
   sessionControlBlocked = true;
+  meetingDeparture.invalidate();
   roomStateRenewal.clear();
   meetingTools?.invalidate();
   clearRoomStateReconnect();
@@ -1883,16 +1903,16 @@ function stopRoomSession(mediaReason: string, commandReason: string): void {
   runtimeBootReady = false;
   roomStateClient?.close();
   roomStateClient = null;
+  cancelRoomAudio();
   mediaRoomConnection.invalidate();
   mediaSourceUpgrade.invalidate();
   mediaLifecycle.invalidateAll();
   deferredScreenShareStops.clear();
   passiveMediaRequired = false;
-  audioSessionJoined = false;
   if (livekitRoom) void disconnectMediaRoom(livekitRoom, mediaReason).catch(() => undefined);
   mediaSurfaceCommands.rejectAll(commandReason);
-  cancelPendingNotes();
-  syncNotesAccessUi();
+  clearNotesSession();
+  renderHostControls();
   invalidateDocumentLibrary();
   clearDocumentFeedback();
   renderDocumentsUi();
@@ -1900,7 +1920,7 @@ function stopRoomSession(mediaReason: string, commandReason: string): void {
     closeMediaSurfaceRuntimes(surfaceId);
   }
   joinAudioButton.disabled = true;
-  muteButton.disabled = true;
+  leaveAudioButton.disabled = true;
   startShareButton.disabled = true;
   stopShareButton.disabled = true;
   syncWhiteboardControls();
@@ -1920,17 +1940,25 @@ let roomEntered = false;
  * "Leave the space": the participant goes, not only the headset view. Media and room-state stop and the tab returns to
  * the portal page the grant came from; without one it shows that the space was left and can be entered again.
  */
-async function leaveSpace(): Promise<void> {
+async function leaveSpace(destination?: string): Promise<void> {
   // Before the room is entered there is nothing to leave yet. A room that paused or removed the participant can still
   // be left: the way back works, there is just no session to stop.
   if (spaceLeaving || !roomEntered) return;
   spaceLeaving = true;
+  meetingDeparture.invalidate();
+  sessionUpgradeUi.endAdmission();
+  clearNotesSession();
+  hostBindings?.invalidate();
+  cancelRoomAudio();
+  mediaRoomConnection.invalidate();
+  mediaSourceUpgrade.invalidate();
+  meetingTools?.invalidate();
   // No presence is published from here on, so nothing re-creates it after the DELETE.
   runtimeBootReady = false;
   leaveSpaceButton.disabled = true;
   vrReadyEl.hidden = true;
   setStatus({ key: "status.leaving" });
-  const returnUrl = roomReturnTab.urlFor(currentLocale());
+  const returnUrl = destination ?? roomReturnTab.urlFor(currentLocale());
   const token = roomStateAccessToken;
   debugState.leave = { requested: true, returnUrl, steps: [] };
   for (const step of planLeaveSpace({ xrPresenting: Boolean(currentXrSession), sessionActive: !sessionControlBlocked, admitted: Boolean(token), returnUrl })) {
@@ -1946,9 +1974,6 @@ async function leaveSpace(): Promise<void> {
       await Promise.race([removePresence(apiBaseUrl, roomId, participantId, token).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 1500))]);
     } else if (step === "stop_session") {
       stopRoomSession("left_space", "left_space");
-      disconnectLocalAudioTrack();
-      stopMockAudioSource();
-      microphoneEnabled = false;
       debugState.media.audioJoined = false;
       debugState.media.publishedAudio = false;
     } else if (step === "navigate" && returnUrl) {
@@ -1960,7 +1985,9 @@ async function leaveSpace(): Promise<void> {
   }
 }
 
-leaveSpaceButton.addEventListener("click", () => { void leaveSpace(); });
+leaveSpaceButton.addEventListener("click", () => {
+  void meetingDeparture.request({ kind: "leave", initiator: leaveSpaceButton, isAvailable: canDepart, commit: () => { void leaveSpace(); } });
+});
 // Back after leaving may restore this page from the back/forward cache with its session stopped: enter again instead.
 window.addEventListener("pageshow", (event) => { if (event.persisted && spaceLeaving) window.location.reload(); });
 spaceLeftRejoinButton.addEventListener("click", () => { window.location.reload(); });
@@ -1979,14 +2006,32 @@ function offerVrEntryIfChosen(): void {
 
 const sessionControlPoller = createSessionControlPoller({ intervalMs: SESSION_CONTROL_REFRESH_INTERVAL_MS,
   refresh: () => refreshSessionControl() });
-window.addEventListener("pagehide", () => {
+window.addEventListener("pagehide", event => {
   roomPageSuspended = true;
+  hostBindings?.invalidate();
+  if (event.isTrusted && roomEntered) {
+    // The cached page can be painted before pageshow checks this tab's current admission.
+    if (event.persisted) document.documentElement.setAttribute("data-room-notes-suspended", "");
+    const draft = activeIdentityProtocolVersion === 2 ? getUnsavedNote() : null;
+    if (draft) sessionUpgradeUi.preserveDraft(draft);
+  }
+  meetingDeparture.invalidate();
+  if (debugState.personalRoom.openState === "opening") setPersonalRoomOpening(false);
   roomStateRefreshOnRestore = roomStateRenewal.clear();
   sessionControlPoller.stop(); roomPluginRuntime.stop();
 });
 window.addEventListener("pageshow", event => {
+  if (document.documentElement.hasAttribute("data-room-notes-suspended")) {
+    // Storage can still hold the old credential after a different admission
+    // failed to persist. Only a new admission may mount the editor or drafts.
+    clearNotesSession();
+    sessionUpgradeUi.endAdmission();
+    window.location.reload();
+    return;
+  }
   roomPageSuspended = false;
   if (event.persisted && !sessionControlBlocked && !runtimeSessionGate.reason) {
+    openPersonalRoomButton.disabled = !runtimeFlags.personalRoomsEnabled;
     if (roomStateRefreshOnRestore && roomStateConnected
       && roomStateRefreshOnRestore.socket.readyState === WebSocket.OPEN) replaceRoomStateSocket(roomStateRefreshOnRestore);
     sessionControlPoller.start(); roomPluginRuntime.start(activeIdentityProtocolVersion);
@@ -2185,16 +2230,16 @@ function selectMediaSurface(surfaceId: string): boolean {
     return false;
   }
   selectedMediaSurfaceId = surfaceId;
+  selectedMediaSurfaceExplicitly = true;
   mediaSurfaceSelect.value = surfaceId;
+  meetingTools?.sync();
+  renderDocumentsUi();
   syncMediaObjectsDebugState();
   return true;
 }
 
 function syncMediaSurfaceSelector(): void {
   const surfaceIds = getKnownMediaSurfaceIds();
-  if (!surfaceIds.includes(selectedMediaSurfaceId)) {
-    selectedMediaSurfaceId = DEBUG_SURFACE_ID;
-  }
   mediaSurfaceSelect.replaceChildren();
   for (const surfaceId of surfaceIds) {
     const option = document.createElement("option");
@@ -2203,7 +2248,8 @@ function syncMediaSurfaceSelector(): void {
     option.selected = surfaceId === selectedMediaSurfaceId;
     mediaSurfaceSelect.appendChild(option);
   }
-  mediaSurfaceSelect.disabled = surfaceIds.length < 2;
+  mediaSurfaceSelect.value = selectedMediaSurfaceId;
+  mediaSurfaceSelect.disabled = surfaceIds.length < 2 && surfaceIds.includes(selectedMediaSurfaceId);
 }
 
 async function setMediaSurfaceAudioEnabled(surfaceId: string, enabled: boolean): Promise<SurfaceCommandResult> {
@@ -2410,7 +2456,7 @@ function syncMediaObjectsDebugState(): void {
   renderPresentationControls();
   renderDocumentMediaControls();
   syncScreenShareRuntimeWithObjects();
-  const activeScreenShare = activeScreenShareObjectForSurface(selectedMediaSurfaceId) ?? findActiveScreenShareObject();
+  const activeScreenShare = activeScreenShareObjectForSurface(selectedMediaSurfaceId);
   const screenShareState = activeScreenShare?.state ?? null;
   const localPublishing = hasLocalScreenSharePublishing();
   const remoteSubscribedTrackCount = remoteScreenShareTrackCount();
@@ -2440,6 +2486,9 @@ function syncMediaObjectsDebugState(): void {
   syncRemoteBrowserControls();
   syncSurfaceAudioControl();
   syncMediaSurfaceObjectIds();
+  syncMeetingSurfaceLabels();
+  syncDocumentPresentButton();
+  meetingActiveShows?.sync();
   meetingNavigation?.requestSync();
 }
 
@@ -2496,6 +2545,7 @@ function handleRoomSnapshot(snapshot: RoomStateSnapshot): void {
   syncScreenShareLiveKitTracks();
   reconcileMediaRoomIdleDisconnect(livekitRoom, "room_media_objects_reconciled_idle");
   latestRealtimeParticipants = snapshot.participants;
+  observeRealtimePresence(snapshot.participants);
   applyMergedPresenceParticipants();
 }
 
@@ -2893,13 +2943,13 @@ function canUseWhiteboardControl(): boolean {
 function canClearWhiteboardControl(): boolean {
   return hasRoomPermission(debugState.access.permissions, "whiteboard.clear")
     && roomStateConnected
+    && !meetingTools?.busy()
     && Boolean(activeWhiteboardObjectForSurface(selectedMediaSurfaceId));
 }
 
 function canStopWhiteboardControl(): boolean {
-  return hasRoomPermission(debugState.access.permissions, "surface.stop-object")
-    && roomStateConnected
-    && Boolean(activeWhiteboardObjectForSurface(selectedMediaSurfaceId));
+  const object = activeWhiteboardObjectForSurface(selectedMediaSurfaceId);
+  return Boolean(object && !meetingTools?.busy() && canStopOnServer(object));
 }
 
 function canUseWhiteboardDrawTool(): boolean {
@@ -2909,6 +2959,10 @@ function canUseWhiteboardDrawTool(): boolean {
 }
 
 function canUseMarkdownBoardControl(): boolean {
+  if (meetingToolsCurrent) {
+    const decision = planMeetingTool(meetingToolsCurrent(), { kind: "sticky" });
+    return !meetingTools?.busy() && decision.kind !== "blocked" && decision.plan.previous?.type !== MARKDOWN_BOARD_OBJECT_TYPE;
+  }
   const activeObject = activeMediaObjectForSurface(selectedMediaSurfaceId);
   return debugState.access.canCreateMarkdownBoard
     && roomStateConnected
@@ -2923,9 +2977,8 @@ function canEditMarkdownBoardControl(): boolean {
 }
 
 function canStopMarkdownBoardControl(): boolean {
-  return hasRoomPermission(debugState.access.permissions, "surface.stop-object")
-    && roomStateConnected
-    && Boolean(activeMarkdownBoardObjectForSurface(selectedMediaSurfaceId));
+  const object = activeMarkdownBoardObjectForSurface(selectedMediaSurfaceId);
+  return Boolean(object && !meetingTools?.busy() && canStopOnServer(object));
 }
 
 function latestStickyNoteId(object: MediaObjectInstance<MarkdownBoardState> | null = currentMarkdownBoardObject()): string | null {
@@ -2947,11 +3000,13 @@ function syncMarkdownBoardControls(): void {
   stopMarkdownBoardButton.hidden = !hasRoomPermission(debugState.access.permissions, "surface.stop-object");
   stopMarkdownBoardButton.disabled = !canStopMarkdownBoardControl();
   if (!board) {
-    markdownBoardStatusEl.textContent = canView ? "Sticky board idle" : "View permission required";
+    markdownBoardStatusEl.textContent = canView ? t("meeting.board.stickyIdle", { surface: getMediaSurfaceLabel(selectedMediaSurfaceId) }) : "";
   } else if (debugState.markdownBoard.errorCode) {
     markdownBoardStatusEl.textContent = `Sticky board issue: ${debugState.markdownBoard.errorCode}`;
   } else {
-    markdownBoardStatusEl.textContent = `Sticky board active: ${board.state.notes.length} note${board.state.notes.length === 1 ? "" : "s"}`;
+    const latest = board.state.notes.at(-1);
+    markdownBoardStatusEl.textContent = t("meeting.board.stickyActive", { surface: getMediaSurfaceLabel(board.surfaceId), count: board.state.notes.length })
+      + (latest ? ` · ${t("meeting.board.lastSticky", { text: latest.text.slice(0, 80) })}` : "");
   }
 }
 
@@ -2969,19 +3024,22 @@ function syncWhiteboardControls(): void {
   stopWhiteboardButton.hidden = !hasRoomPermission(debugState.access.permissions, "surface.stop-object");
   startWhiteboardButton.disabled = !canUseWhiteboardControl();
   drawWhiteboardButton.disabled = !canDraw;
-  drawWhiteboardButton.textContent = whiteboardDrawToolActive ? "Draw: On" : "Draw: Off";
+  drawWhiteboardButton.textContent = t(whiteboardDrawToolActive ? "meeting.board.drawing" : "meeting.board.notDrawing");
   drawWhiteboardButton.setAttribute("aria-pressed", whiteboardDrawToolActive ? "true" : "false");
   drawWhiteboardButton.classList.toggle("tool-active", whiteboardDrawToolActive);
   renderer.domElement.style.cursor = whiteboardDrawToolActive ? "crosshair" : "";
   clearWhiteboardButton.disabled = !canClearWhiteboardControl();
   stopWhiteboardButton.disabled = !canStopWhiteboardControl();
+  const board = activeWhiteboardObjectForSurface(selectedMediaSurfaceId);
+  const status = document.getElementById("meeting-drawing-status");
+  if (status) status.textContent = board
+    ? t("meeting.board.active", { surface: getMediaSurfaceLabel(board.surfaceId), count: board.state.strokes.length })
+    : t("meeting.board.idle", { surface: getMediaSurfaceLabel(selectedMediaSurfaceId) });
 }
 
 function canStopLocalScreenShare(): boolean {
-  const activeObject = activeScreenShareObjectForSurface(selectedMediaSurfaceId) ?? findLocalActiveScreenShareObject();
-  return debugState.access.canStartScreenShare
-    && roomStateConnected
-    && Boolean(activeObject && activeObject.ownerParticipantId === participantId);
+  const activeObject = activeScreenShareObjectForSurface(selectedMediaSurfaceId);
+  return Boolean(activeObject && activeObject.ownerParticipantId === participantId && canStopMeetingShow(activeObject));
 }
 
 function surfaceInputSourceFromPointer(event: PointerEvent): SurfaceInputSource {
@@ -3565,50 +3623,62 @@ function updateAudioDeviceStatus(message: string): void {
 
 function syncAudioControls(): void {
   const audioUnsupported = runtimeFlags.audioJoin && !audioMockEnabled && !browserMediaCapabilities.audioInput.supported;
+  const unavailable = !runtimeFlags.audioJoin || !roomEntered || spaceLeaving || sessionControlBlocked || avatarSandboxEnabled;
+  const busy = audioActionInFlight || mediaRoomTransitionInFlight || audioDisabling;
+  const reconnecting = audioReconnecting;
+  const feedback = audioFeedback ?? (audioConnectionLost ? { key: "audio.connectionLost" } as const : null);
+  let label: LocalizedText;
+  let title: LocalizedText | undefined;
   if (!runtimeFlags.audioJoin) {
-    joinAudioButton.disabled = true;
-    joinAudioButton.textContent = t("audio.disabled");
-    joinAudioButton.title = t("audio.disabledTitle");
-    muteButton.disabled = true;
-    muteButton.textContent = t("audio.mute");
-    joinMutedCheckbox.disabled = true;
-    return;
+    label = { key: "audio.disabled" };
+    title = { key: "audio.disabledTitle" };
+  } else if (audioUnsupported) {
+    label = { key: "audio.unsupported" };
+    title = { key: "audio.unsupportedTitle", params: { reason: describeMediaCapabilityReason(browserMediaCapabilities.audioInput.reason) } };
+  } else if (reconnecting || (mediaRoomTransitionInFlight && audioSessionJoined)) {
+    label = { key: "audio.reconnecting" };
+  } else if (busy) {
+    label = { key: audioDisabling ? "audio.leave" : audioSessionJoined ? "audio.changingMic" : "audio.connecting" };
+  } else if (audioSessionJoined) {
+    label = { key: microphoneEnabled ? "audio.turnOff" : "audio.turnOn" };
+    title = { key: microphoneEnabled ? "audio.muteTitle" : "audio.unmuteTitle" };
+  } else {
+    label = { key: audioConnectionLost ? "audio.reconnect" : joinMutedPreference ? "audio.joinMuted" : "audio.join" };
+    title = { key: audioConnectionLost ? "audio.connectionLost" : joinMutedPreference ? "audio.joinMutedTitle" : "audio.joinTitle" };
   }
-  if (audioUnsupported) {
-    joinAudioButton.disabled = true;
-    joinAudioButton.textContent = t("audio.unsupported");
-    joinAudioButton.title = t("audio.unsupportedTitle", { reason: describeMediaCapabilityReason(browserMediaCapabilities.audioInput.reason) });
-    muteButton.disabled = true;
-    muteButton.textContent = t("audio.mute");
-    joinMutedCheckbox.disabled = true;
-    return;
-  }
-  joinAudioButton.disabled = audioActionInFlight || mediaRoomTransitionInFlight;
-  joinAudioButton.textContent = t(audioSessionJoined ? "audio.leave" : joinMutedPreference ? "audio.joinMuted" : "audio.join");
-  joinAudioButton.title = t(audioSessionJoined ? "audio.leaveTitle" : joinMutedPreference ? "audio.joinMutedTitle" : "audio.joinTitle");
-  muteButton.disabled = audioActionInFlight || mediaRoomTransitionInFlight || !audioSessionJoined || !livekitRoom;
-  muteButton.textContent = t(microphoneEnabled ? "audio.mute" : "audio.unmute");
-  muteButton.title = t(microphoneEnabled ? "audio.muteTitle" : "audio.unmuteTitle");
-  joinMutedCheckbox.disabled = audioActionInFlight || mediaRoomTransitionInFlight || audioSessionJoined;
+  joinAudioButton.disabled = unavailable || audioUnsupported;
+  joinAudioButton.setAttribute("aria-disabled", String(busy || reconnecting));
+  joinAudioButton.textContent = renderText(label);
+  joinAudioButton.title = renderText(title ?? label);
+  joinAudioButton.dataset.microphone = microphoneEnabled ? "on" : "off";
+  leaveAudioButton.disabled = unavailable || audioDisabling || (!audioSessionJoined && !audioActionInFlight && !audioConnectionLost);
+  joinMutedCheckbox.disabled = unavailable || audioUnsupported || busy || audioSessionJoined || audioConnectionLost;
+  micSelect.disabled = unavailable || busy || reconnecting;
+  const status = feedback ? renderText(feedback)
+    : reconnecting ? t("audio.reconnecting")
+      : audioSessionJoined ? t(microphoneEnabled ? "status.audioLive" : "status.muted")
+        : voicePlaybackDisabled ? t("status.audioLeft") : "";
+  localAudioStatus.classList.toggle("visually-hidden", !feedback);
+  if (localAudioStatus.textContent !== status) localAudioStatus.textContent = status;
 }
 
 function syncRemoteMicStatus(): void {
   if (debugState.remoteParticipants.length === 0) {
-    remoteMicStatusEl.textContent = "Remote microphones idle";
+    remoteMicStatusEl.textContent = t("people.microphonesIdle");
     return;
   }
   const status = debugState.remoteParticipants.map((participant) => {
     const label = participantLabel(participant.participantId);
     const state = !participant.audioJoined
-      ? "not joined"
+      ? "people.micNotJoined"
       : participant.muted
-        ? "muted"
+        ? "people.micMuted"
         : participant.speaking
-          ? "speaking"
-          : "live";
-    return `${label}: ${state}`;
+          ? "people.micSpeaking"
+          : "people.micLive";
+    return `${label}: ${t(state)}`;
   }).join(" · ");
-  remoteMicStatusEl.textContent = `Remote microphones: ${status}`;
+  remoteMicStatusEl.textContent = t("people.microphones", { status });
 }
 
 function applyDisplayTexture(texture: THREE.Texture | null): void {
@@ -3632,20 +3702,17 @@ function tryEnsureAudioContext(fallbackReason: string): AudioContext | null {
   }
 }
 
-async function refreshAudioDevices(requestPermissions = false): Promise<void> {
+async function refreshAudioDevices(): Promise<void> {
   if (!navigator.mediaDevices?.enumerateDevices) {
     audioInputDevices = [];
     audioOutputDevices = [];
-    renderAudioDeviceOptions(micSelect, audioInputDevices, preferredMicDeviceId, "Microphone");
-    renderAudioDeviceOptions(speakerSelect, audioOutputDevices, preferredSpeakerDeviceId, "Speaker");
-    speakerSelect.disabled = true;
-    updateAudioDeviceStatus(formatUnsupportedMediaCapabilities(browserMediaCapabilities) || "Audio devices unavailable");
+    renderAudioDevices();
     return;
   }
 
   try {
     const [inputs, outputs] = await Promise.all([
-      Room.getLocalDevices("audioinput", requestPermissions),
+      Room.getLocalDevices("audioinput", false),
       Room.getLocalDevices("audiooutput", false)
     ]);
     audioInputDevices = inputs;
@@ -3656,31 +3723,34 @@ async function refreshAudioDevices(requestPermissions = false): Promise<void> {
     audioOutputDevices = devices.filter((device) => device.kind === "audiooutput");
   }
 
+  renderAudioDevices();
+}
+
+function renderAudioDevices(): void {
   renderAudioDeviceOptions(micSelect, audioInputDevices, preferredMicDeviceId, "Microphone");
   renderAudioDeviceOptions(speakerSelect, audioOutputDevices, preferredSpeakerDeviceId, "Speaker");
-  speakerSelect.disabled = !supportsAudioOutputSelection();
-  const unsupportedStatus = formatUnsupportedMediaCapabilities(browserMediaCapabilities);
-  const deviceStatus =
-    `Inputs: ${audioInputDevices.length || 1}, outputs: ${audioOutputDevices.length || 1}${supportsAudioOutputSelection() ? "" : " (speaker switching unsupported here)"}`;
-  updateAudioDeviceStatus(
-    unsupportedStatus ? `${deviceStatus}; ${unsupportedStatus}` : deviceStatus
-  );
+  const canEnumerate = typeof navigator.mediaDevices?.enumerateDevices === "function";
+  speakerSelect.disabled = !canEnumerate || !supportsAudioOutputSelection();
+  const status = [canEnumerate
+    ? t("audio.devices", { inputs: audioInputDevices.length || 1, outputs: audioOutputDevices.length || 1 })
+    : t("audio.devicesUnavailable")];
+  if (!browserMediaCapabilities.audioInput.supported) status.push(t("audio.micUnsupported"));
+  if (!browserMediaCapabilities.screenShare.supported) status.push(t("audio.captureUnsupported"));
+  if (speakerSelect.disabled) status.push(t("meeting.reason.speakerSelection"));
+  updateAudioDeviceStatus(status.join(" · "));
 }
 
 function syncMediaCapabilityControls(): void {
   meetingTools?.sync();
-  const unsupportedStatus = formatUnsupportedMediaCapabilities(browserMediaCapabilities);
-  if (unsupportedStatus) {
-    updateAudioDeviceStatus(unsupportedStatus);
-  }
+  meetingActiveShows?.sync();
 
   startShareButton.hidden = !debugState.access.canStartScreenShare;
-  stopShareButton.hidden = !debugState.access.canStartScreenShare;
+  stopShareButton.hidden = !debugState.access.canStartScreenShare && !canStopLocalScreenShare();
   startWhiteboardButton.hidden = !debugState.access.canCreateWhiteboard;
   startMarkdownBoardButton.hidden = !debugState.access.canCreateMarkdownBoard;
   clearWhiteboardButton.hidden = !hasRoomPermission(debugState.access.permissions, "whiteboard.clear");
   stopWhiteboardButton.hidden = !hasRoomPermission(debugState.access.permissions, "surface.stop-object");
-  remoteBrowserControlEl.hidden = !debugState.access.canCreateRemoteBrowser && !activeRemoteBrowserObjectForSurface(selectedMediaSurfaceId) && !findActiveRemoteBrowserObject();
+  remoteBrowserControlEl.hidden = !debugState.access.canCreateRemoteBrowser && !activeRemoteBrowserObjectForSurface(selectedMediaSurfaceId);
   if (!debugState.access.canStartScreenShare) {
     startShareButton.disabled = true;
     startShareButton.title = "Presenter or host role required";
@@ -3795,7 +3865,8 @@ function createMockAudioSource(): MockAudioSource {
 }
 
 function getMockAudioSource(): MockAudioSource {
-  if (!mockAudioSource || mockAudioSource.track.readyState === "ended") {
+  if (mockAudioSource?.track.readyState === "ended") stopMockAudioSource();
+  if (!mockAudioSource) {
     mockAudioSource = createMockAudioSource();
   }
   mockAudioSource.track.enabled = true;
@@ -3821,93 +3892,32 @@ function disconnectLocalAudioTrack(): void {
   localAudioNode = null;
 }
 
-function bindLocalAudioTrackEnded(track: MediaStreamTrack): void {
+function bindLocalAudioTrackEnded(room: Room, track: MediaStreamTrack): void {
   if (localAudioTrackEndHandlers.has(track)) {
     return;
   }
   localAudioTrackEndHandlers.add(track);
   track.addEventListener("ended", () => {
-    if (!audioSessionJoined || !microphoneEnabled || mediaRoomTransitionInFlight) {
+    if (!isCurrentAudioRoom(room) || !audioSessionJoined || getLocalMicrophoneMediaTrack(room) !== track) {
       return;
     }
-    microphoneEnabled = false;
-    disconnectLocalAudioTrack();
-    syncAudioControls();
-    void syncPresence(latestMode, false);
-    const issue = getRuntimeIssue("no_audio_device");
-    applyIssue(issue, {
-      degradedMode: "audio_unavailable",
-      audioState: "degraded",
-      lastRecoveryAction: "microphone_track_ended"
-    });
-    void reportDiagnostics("microphone_track_ended");
+    refreshLocalMicrophone(room);
+    handleAudioActionError(createFaultError("NotFoundError", "no_audio_device"), "microphone_track_ended");
   }, { once: true });
 }
 
 function getLocalMicrophoneMediaTrack(room: Room): MediaStreamTrack | null {
-  const publication = Array.from(room.localParticipant.trackPublications.values()).find((item) => item.source === Track.Source.Microphone);
-  if (!publication) {
-    return null;
-  }
-  const track = (publication as {
-    track?: { mediaStreamTrack?: MediaStreamTrack };
-    audioTrack?: { mediaStreamTrack?: MediaStreamTrack };
-  }).audioTrack?.mediaStreamTrack ?? (publication as { track?: { mediaStreamTrack?: MediaStreamTrack } }).track?.mediaStreamTrack;
-  return track ?? null;
+  return microphonePublication(room)?.track?.mediaStreamTrack ?? null;
 }
 
-async function unpublishLocalMicrophoneTrack(room: Room): Promise<void> {
-  const publication = Array.from(room.localParticipant.trackPublications.values()).find((item) => item.source === Track.Source.Microphone);
-  if (!publication) {
-    return;
-  }
-  const localTrack = (publication as {
-    track?: unknown;
-    audioTrack?: unknown;
-  }).audioTrack ?? (publication as { track?: unknown }).track;
-  const trackToUnpublish = localTrack ?? getLocalMicrophoneMediaTrack(room);
-  const localParticipant = room.localParticipant as {
-    unpublishTrack?: (track: unknown, stopOnUnpublish?: boolean) => Promise<unknown> | unknown;
-  };
-  if (trackToUnpublish && localParticipant.unpublishTrack) {
-    await Promise.resolve(localParticipant.unpublishTrack(trackToUnpublish, true));
-  }
-}
-
-async function publishMockMicrophoneTrack(room: Room): Promise<void> {
-  const source = getMockAudioSource();
-  const existingTrack = getLocalMicrophoneMediaTrack(room);
-  if (existingTrack?.id === source.track.id) {
-    return;
-  }
-  if (existingTrack) {
-    await unpublishLocalMicrophoneTrack(room);
-  }
-  const localParticipant = room.localParticipant as {
-    publishTrack?: (track: MediaStreamTrack, options?: { name?: string; source?: Track.Source }) => Promise<unknown> | unknown;
-  };
-  if (!localParticipant.publishTrack) {
-    throw createFaultError("NotSupportedError", "audio_unsupported:publishTrack_missing");
-  }
-  await Promise.resolve(localParticipant.publishTrack(source.track, {
-    name: "vrata-audio-mock",
-    source: Track.Source.Microphone
-  }));
-}
-
-function connectLocalAudioTrack(room: Room): void {
-  const track = getLocalMicrophoneMediaTrack(room);
-  if (!track) {
-    disconnectLocalAudioTrack();
-    return;
-  }
+function connectLocalAudioTrack(room: Room, track: MediaStreamTrack): void {
   if (localAudioNode?.trackId === track.id) {
     return;
   }
   disconnectLocalAudioTrack();
   const context = ensureAudioContext();
-  void resumeAudioContext();
-  bindLocalAudioTrackEnded(track);
+  void resumeAudioContext().catch(() => undefined);
+  bindLocalAudioTrackEnded(room, track);
   const analyserSetup = createAudioAnalyser(context);
   const source = context.createMediaStreamSource(new MediaStream([track]));
   source.connect(analyserSetup.analyser);
@@ -4036,22 +4046,15 @@ function hasActiveMediaRoomSurfaceConsumer(): boolean {
 
 function handleLocalScreenShareTrackEnded(objectId: string, surfaceId: string): void {
   const entry = screenShareRuntimeByObjectId.get(objectId);
-  if (!entry || entry.remote || entry.stopping) {
-    return;
-  }
-  entry.stopping = true;
-  void unpublishScreenShareEntry(entry).finally(() => {
+  if (!entry || entry.remote || entry.stopping || entry.surfaceId !== surfaceId || entry.ownerParticipantId !== participantId) return;
+  const object = activeScreenShareObjectForSurface(surfaceId);
+  if (object?.objectId === objectId && object.ownerParticipantId === participantId) {
+    void stopMeetingShow({ ...surfaceObjectAddress(object), session: showSession() });
+  } else {
+    void unpublishScreenShareEntry(entry).catch(() => undefined);
     detachScreenShareEntry(entry);
-    debugState.screenShareState = "stopped";
-    lastScreenShareStoppedAtMs = Date.now();
-    debugState.screenShare.active = hasLocalScreenSharePublishing();
-    debugState.screenShare.localPublishing = hasLocalScreenSharePublishing();
-    debugState.screenShare.publishedTrackSid = null;
-    startShareButton.disabled = !canUseScreenShareControl();
-    stopShareButton.disabled = !canStopLocalScreenShare();
-    void mediaSurfaceCommands.stopScreenShareObject(objectId, surfaceId).catch(() => undefined);
-    void reportDiagnostics("screenshare_track_ended");
-  });
+  }
+  void reportDiagnostics("screenshare_track_ended");
 }
 
 function bindLocalScreenShareTrackEnd(objectId: string, surfaceId: string, tracks: MediaStreamTrack[]): void {
@@ -4255,7 +4258,7 @@ function reconcileRemoteAudioTracksWithPresence(excludedTrack?: Track): void {
       .filter((participant) => participant.activeAudio)
       .map((participant) => participant.participantId)
   );
-  selectedRemoteMicrophones = planRemoteMicrophones(livekitRoom.remoteParticipants.values(),
+  selectedRemoteMicrophones = planRemoteMicrophones(voicePlaybackDisabled ? [] : livekitRoom.remoteParticipants.values(),
     peer => resolveMediaPeer(peer, livekitRoom!.name, activeIdentityProtocolVersion), participantId, activeAudioParticipantIds, excludedTrack);
   for (const [id, node] of remoteAudioNodes) {
     const desired = selectedRemoteMicrophones.get(id);
@@ -4317,6 +4320,20 @@ function clearMediaRoomReference(room: Room, diagnosticsReason: string): void {
   clearMediaRoomIdleDisconnect();
   livekitRoom = null;
   mediaRoomReady = false;
+  microphonePublicationOperation.invalidate();
+  stopMockAudioSource();
+  microphoneEnabled = false;
+  audioReconnecting = false;
+  microphoneAwaitingPublication = false;
+  disconnectLocalAudioTrack();
+  if (diagnosticsReason === "livekit_disconnected" && audioSessionJoined && !spaceLeaving && !sessionControlBlocked) {
+    audioSessionJoined = false;
+    audioConnectionLost = true;
+    audioFeedback = null;
+    debugState.audioState = "disconnected";
+    syncLocalAudioPresence();
+  }
+  syncAudioControls();
   mediaDiagnosticsTransports = [];
   debugState.media.webrtc = createUnavailableWebRtcDiagnostics(diagnosticsReason);
   detachMediaRoomRemoteAudioTracks(room);
@@ -4351,14 +4368,14 @@ function reconcileMediaRoomIdleDisconnect(room: Room | null, diagnosticsReason: 
     roomIsCurrent: livekitRoom === room,
     audioSessionJoined,
     hasPhysicalConsumer: hasActiveMediaRoomSurfaceConsumer(),
-    passiveMediaRequired, pendingPublication: Boolean(meetingTools?.busy())
+    passiveMediaRequired, pendingPublication: audioActionInFlight || Boolean(meetingTools?.busy())
   });
   mediaRoomIdleDisconnectScheduler.reconcile(room, action, () => {
     if (planMediaRoomIdleAction({
       roomIsCurrent: livekitRoom === room,
       audioSessionJoined,
       hasPhysicalConsumer: hasActiveMediaRoomSurfaceConsumer(),
-      passiveMediaRequired, pendingPublication: Boolean(meetingTools?.busy())
+      passiveMediaRequired, pendingPublication: audioActionInFlight || Boolean(meetingTools?.busy())
     }) !== "schedule-disconnect") {
       return;
     }
@@ -4447,9 +4464,6 @@ function updateAudioUi(): void {
 }
 
 function updateAvatarLipsync(deltaSeconds: number): void {
-  if (livekitRoom && microphoneEnabled && !localAudioNode) {
-    connectLocalAudioTrack(livekitRoom);
-  }
   const localSourceState: AvatarLipsyncSourceState = !livekitRoom
     ? "idle"
     : !microphoneEnabled
@@ -4611,13 +4625,15 @@ const floorMaterial = floor.material as THREE.MeshStandardMaterial;
 
 const {
   canViewNotes,
-  cancelPendingNotes,
+  clearNotesSession,
   changeNotesScope,
   getUnsavedNote,
   syncNotesAccessUi,
   loadActiveNote,
   scheduleNotesAutosave,
   saveActiveNote,
+  pauseNotesAutosave,
+  saveDepartureNote,
   restoreSelectedNoteVersion,
   exportActiveNote,
   exportRoomNotesJson
@@ -4629,8 +4645,11 @@ const {
   downloadBlob,
   get runtimeFlags() { return runtimeFlags; },
   get roomStateAccessToken() { return roomStateAccessToken; },
-  isSessionBlocked: () => sessionControlBlocked,
+  isSessionBlocked: () => sessionControlBlocked || spaceLeaving || roomPageSuspended,
   preserveDraft: draft => sessionUpgradeUi.preserveDraft(draft),
+  savedDraft: draft => sessionUpgradeUi.savedDraft(draft),
+  audienceUi: { audience: mustElement("#notes-audience"), history: mustElement("#notes-history-label"),
+    warning: mustElement("#meeting-notes-warning") },
   elements: {
     notesPanelEl,
     notesScopeSelect,
@@ -4654,6 +4673,21 @@ const {
   }
 });
 
+function canDepart(): boolean {
+  return roomEntered && !spaceLeaving && !roomPageSuspended;
+}
+
+const meetingDeparture = createMeetingDeparture({
+  document,
+  draft: getUnsavedNote,
+  captureActive: () => Boolean(meetingTools?.hasLocalCapture()) || screenShareEntries().some(entry =>
+    !entry.remote && entry.stream?.getTracks().some(track => track.readyState === "live")),
+  pauseAutosave: pauseNotesAutosave,
+  save: saveDepartureNote,
+  download: ({ scope, content }) => downloadBlob(new Blob([content], { type: "text/markdown;charset=utf-8" }), `note-${scope}.md`),
+  restoreFocus: initiator => meetingNavigation?.restoreFocus(initiator)
+});
+
 function downloadBlob(blob: Blob, filename: string): void {
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -4666,7 +4700,7 @@ function downloadBlob(blob: Blob, filename: string): void {
 }
 
 const {
-  canViewDocuments, canUploadDocuments, canPresentDocuments, selectedDocument, documentErrorCode, setDocumentStatus,
+  canViewDocuments, canUploadDocuments, canPresentDocuments, selectedDocument, documentErrorCode, setDocumentStatus, syncDocumentPresentButton,
   renderDocumentsUi, loadRoomDocuments, uploadSelectedDocument,
   downloadSelectedDocument, deleteSelectedDocument, invalidate: invalidateDocumentLibrary, clearFeedback: clearDocumentFeedback,
   onPageHide: documentLibraryPageHide, onPageShow: documentLibraryPageShow
@@ -4674,6 +4708,10 @@ const {
   apiBaseUrl, roomId, debugState, documentsPanelEl, documentUploadInput,
   documentUploadButton, documentSelect, documentDownloadButton,
   documentSurfaceButton, documentDeleteButton, documentStatusEl, documentUploadPolicyEl, documentOperationProgressEl, documentRefreshButton,
+  canStartDocument: () => {
+    const intent = meetingDocumentIntent();
+    return Boolean(intent && meetingToolsCurrent && planMeetingTool(meetingToolsCurrent(), intent).kind !== "blocked");
+  },
   // Surface views are composed next; resolve them only when rendering.
   renderPresentationControls: () => renderPresentationControls(),
   renderDocumentMediaControls: () => renderDocumentMediaControls(),
@@ -4685,9 +4723,9 @@ const {
   get sessionControlBlocked() { return sessionControlBlocked; },
   get presentationActionInFlight() { return presentationActionInFlight || Boolean(meetingTools?.busy()); },
   get roomDocuments() { return roomDocuments; },
-  set roomDocuments(value) { roomDocuments = value; },
+  set roomDocuments(value) { roomDocuments = value; meetingTools?.sync(); },
   get selectedDocumentId() { return selectedDocumentId; },
-  set selectedDocumentId(value) { selectedDocumentId = value; }
+  set selectedDocumentId(value) { selectedDocumentId = value; meetingTools?.sync(); }
 });
 window.addEventListener("pagehide", documentLibraryPageHide);
 window.addEventListener("pageshow", documentLibraryPageShow);
@@ -4700,7 +4738,7 @@ const {
 } = createDocumentSurfaceView({
   get participantId() { return participantId; },
   currentPdfPresentationObject, currentImageViewerObject,
-  currentVideoPlayerObject, canPresentDocuments, getPdfPresentationRuntime, documentMediaPending,
+  currentVideoPlayerObject, canPresentDocuments, canStopDocument: canStopMeetingShow, getPdfPresentationRuntime, documentMediaPending,
   // Surface actions are composed after the views, without eager callbacks.
   goToPresentationPage: (page) => goToPresentationPage(page),
   debugState, presentationControlsEl, presentationPrevButton,
@@ -4716,8 +4754,6 @@ const {
 });
 
 const {
-  selectDocumentForSurfaceAt,
-  unlinkStoppedDocument,
   patchCurrentPresentation,
   goToPresentationPage,
   togglePresentationDisplayMode,
@@ -4727,26 +4763,16 @@ const {
   toggleDocumentMediaFit,
   stopCurrentDocumentMedia
 } = createDocumentSurfaceActions({
-  apiBaseUrl,
-  roomId,
-  get participantId() { return participantId; },
-  selectedDocument,
   canPresentDocuments,
-  setDocumentStatus,
-  activeMediaObjectForSurface,
-  activePdfPresentationObjectForSurface,
-  activeImageViewerObjectForSurface,
-  activeVideoPlayerObjectForSurface,
+  canStopDocument: canStopMeetingShow,
+  stopDocument: object => stopMeetingShow({ ...surfaceObjectAddress(object), session: showSession() }, false),
   currentPdfPresentationObject,
   currentImageViewerObject,
   currentVideoPlayerObject,
   mediaSurfaceCommands,
-  selectRoomDocumentSurface,
   presentationInputEventId,
   documentMediaInputEventId,
-  renderDocumentsUi,
   documentErrorCode,
-  documentStatusEl,
   renderPresentationControls,
   presentationStatusEl,
   debugState,
@@ -4754,12 +4780,110 @@ const {
   documentMediaPending,
   documentMediaStatusEl,
   get presentationActionInFlight() { return presentationActionInFlight; },
-  set presentationActionInFlight(value) { presentationActionInFlight = value; },
-  get selectedMediaSurfaceId() { return selectedMediaSurfaceId; },
-  get roomStateAccessToken() { return roomStateAccessToken; },
-  get roomDocuments() { return roomDocuments; },
-  set roomDocuments(value) { roomDocuments = value; }
+  set presentationActionInFlight(value) { presentationActionInFlight = value; }
 });
+
+const documentSurfaceTransaction = createDocumentSurfaceTransaction({
+  guard: createDocumentSurfaceGuardApi(apiBaseUrl, roomId),
+  commands: mediaSurfaceCommands,
+  stopObject: stopAddressedObject,
+  token: () => roomStateAccessToken,
+  participantId: () => participantId,
+  current: activeMediaObjectForSurface,
+  refreshLibrary: () => loadRoomDocuments(),
+  inputEventId: kind => kind === "select-document" ? presentationInputEventId(kind) : documentMediaInputEventId(kind)
+});
+
+function showSession(): string {
+  return JSON.stringify([roomId, participantId, roomStateConnectionGeneration]);
+}
+
+function localShowEntry(address: SurfaceObjectAddress): ScreenShareRuntimeEntry | null {
+  if (address.type !== SCREEN_SHARE_OBJECT_TYPE || address.ownerParticipantId !== participantId) return null;
+  const entry = screenShareEntryForObject(address.objectId);
+  return entry && !entry.remote && entry.surfaceId === address.surfaceId && entry.ownerParticipantId === participantId ? entry : null;
+}
+
+function releaseLocalShow(address: SurfaceObjectAddress): boolean {
+  const entry = localShowEntry(address);
+  if (!entry) return false;
+  entry.stopping = true;
+  void unpublishScreenShareEntry(entry).catch(() => undefined);
+  detachScreenShareEntry(entry);
+  return true;
+}
+
+function hasStopAuthority(object: SurfaceObjectAddress): boolean {
+  return roomStateConnected && roomStateOccupancySeen && surfaceStopRevisionSupported && !spaceLeaving
+    && !sessionControlBlocked && !roomPageSuspended && !runtimeSessionGate.reason && !roomStateRenewal.expired()
+    && hasRoomPermission(debugState.access.permissions, "surface.stop-object")
+    && (!isDocumentSurfaceType(object.type) || canPresentDocuments())
+    && (object.type !== REMOTE_BROWSER_OBJECT_TYPE || hasRoomPermission(debugState.access.permissions, "remote-browser.stop"))
+    && (object.type !== SCREEN_SHARE_OBJECT_TYPE || hasRoomPermission(debugState.access.permissions, "screen-share.stop"));
+}
+
+function canStopOnServer(object: SurfaceObjectAddress): boolean {
+  const uncertain = unconfirmedSurfaceStops.get(object.surfaceId);
+  return hasStopAuthority(object) && (!uncertain || !sameSurfaceObject(uncertain, activeMediaObjectForSurface(object.surfaceId)));
+}
+
+async function stopAddressedObject(address: SurfaceObjectAddress, reason: string, commandId?: string): Promise<SurfaceCommandResult> {
+  const current = activeMediaObjectForSurface(address.surfaceId);
+  if (!sameSurfaceObject(address, current) || !canStopOnServer(address)) throw new DocumentSurfaceFailure("surface-changed");
+  let result: SurfaceCommandResult;
+  try {
+    result = await mediaSurfaceCommands.stopObject(address.objectId, address.surfaceId, reason, address.revision, commandId);
+    if (result.accepted && (!result.commandId || result.surfaceId !== address.surfaceId || result.objectId !== address.objectId
+      || result.revision !== address.revision)) throw new DocumentSurfaceFailure("stop-unconfirmed");
+  } catch (error) {
+    unconfirmedSurfaceStops.set(address.surfaceId, address);
+    throw error;
+  }
+  if (result.accepted && releaseLocalShow(address)) lastScreenShareStoppedAtMs = Date.now();
+  return result;
+}
+
+function canStopMeetingShow(object: MediaObjectInstance): boolean {
+  if (pendingShowStops.has(object.surfaceId)) return false;
+  if (localShowEntry(object)) return true;
+  return !(meetingTools?.busy() && meetingTools.snapshot().plan?.surfaceId === object.surfaceId) && canStopOnServer(object);
+}
+
+async function stopMeetingShow(address: ShowAddress, ownOnly = true): Promise<void> {
+  const { session, surfaceId, ownerParticipantId } = address;
+  const object = activeMediaObjectForSurface(surfaceId);
+  if (session !== showSession() || (ownOnly && ownerParticipantId !== participantId)
+    || !object || !sameSurfaceObject(address, object) || !canStopMeetingShow(object)) return;
+  const label = getMediaSurfaceLabel(surfaceId);
+  pendingShowStops.add(surfaceId);
+  const authorization = meetingToolsCurrent?.().leaseKey;
+  const releasedLocal = releaseLocalShow(address);
+  meetingActiveShows?.sync();
+  const check = () => {
+    if (session !== showSession() || authorization !== meetingToolsCurrent?.().leaseKey || !hasStopAuthority(address)) {
+      throw new DocumentSurfaceFailure("surface-changed");
+    }
+  };
+  try {
+    if (!canStopOnServer(address)) {
+      if (releasedLocal) meetingActiveShows?.report("capture-local-only", label, session);
+      return;
+    }
+    if (isDocumentSurfaceType(address.type)) await documentSurfaceTransaction.stopAndUnlink(object, check);
+    else {
+      const stopped = await stopAddressedObject(address, "show-stop").catch(() => { throw new DocumentSurfaceFailure("stop-unconfirmed"); });
+      if (!stopped.accepted) throw new DocumentSurfaceFailure("stop-rejected");
+    }
+    if (releasedLocal) lastScreenShareStoppedAtMs = Date.now();
+    meetingActiveShows?.report("show-stopped", label, session);
+  } catch (error) {
+    meetingActiveShows?.report(releasedLocal && error instanceof DocumentSurfaceFailure && error.code === "stop-unconfirmed"
+      ? "capture-local-only" : error instanceof DocumentSurfaceFailure ? error.code : "stop-unconfirmed", label, session);
+  } finally {
+    pendingShowStops.delete(surfaceId);
+    syncMediaObjectsDebugState();
+  }
+}
 
 const screenShareActions = createScreenShareActions({
   participantId: () => participantId,
@@ -4780,46 +4904,72 @@ const screenShareActions = createScreenShareActions({
   syncControls: () => { startShareButton.disabled = !canUseScreenShareControl(); stopShareButton.disabled = !canStopLocalScreenShare(); },
   report: note => { void reportDiagnostics(note); }
 });
-const meetingToolUi = createMeetingToolUi({ document, confirm: () => meetingTools?.confirm() ?? Promise.resolve(), cancel: () => meetingTools?.cancel() });
+const meetingToolUi = createMeetingToolUi({
+  document,
+  participantName: id => latestRealtimeParticipants.find(person => person.participantId === id)?.displayName,
+  confirm: () => meetingTools?.confirm() ?? Promise.resolve(),
+  cancel: () => meetingTools?.cancel(),
+  restoreFocus: initiator => meetingNavigation?.restoreFocus(initiator)
+});
+meetingActiveShows = createMeetingActiveShows({
+  document, state: () => sessionControlBlocked ? null : roomMediaObjects,
+  visible: surfaceId => mediaSurfaceViews.get(surfaceId)?.object.visible === true,
+  participantId: () => participantId, participantName: id => latestRealtimeParticipants.find(person => person.participantId === id)?.displayName,
+  session: showSession, canStop: canStopMeetingShow, stop: stopMeetingShow,
+  focusFallback: () => meetingNavigation?.restoreFocus(null)
+});
 
-function initializeMeetingTools(boot: { templateSurfaces?: RoomTemplateSurface[]; templateSettings?: { presentation?: { surfaceId?: string } } }): void {
+function initializeMeetingTools(): void {
   meetingToolsCurrent = () => ({ leaseKey: JSON.stringify([roomId, participantId, roomStateConnectionGeneration,
-    sessionControlBlocked, roomStateConnected, authorityRevision(), [...debugState.access.permissions].sort()]),
-    blocked: sessionControlBlocked || Boolean(runtimeSessionGate.reason) || roomPageSuspended || roomStateRenewal.expired(), connected: roomStateConnected,
+    sessionControlBlocked, roomStateConnected, authorityRevision(), roomMediaPolicy?.revision, [...debugState.access.permissions].sort()]),
+    blocked: spaceLeaving || sessionControlBlocked || Boolean(runtimeSessionGate.reason) || roomPageSuspended || roomStateRenewal.expired(),
+    connected: roomStateConnected && roomStateOccupancySeen,
     participantId, permissions: debugState.access.permissions, screenSupported: shareMockEnabled || browserMediaCapabilities.screenShare.supported,
     screenEnabled: shareMockEnabled || runtimeFlags.screenShare, documentsEnabled: roomDocumentsEnabled(),
+    objectAllowed: type => roomAllowsMediaObject(roomMediaPolicy?.modes, type),
     stopRevisionSupported: surfaceStopRevisionSupported, whiteboardResumeSupported, xrActive: renderer.xr.isPresenting,
     selectedSurfaceId: selectedMediaSurfaceId, selectedDocumentId: selectedDocument()?.documentId ?? null,
     selectedDocumentChecksum: selectedDocument()?.checksum ?? null, documents: roomDocuments,
     physicalSurfaceIds: new Set([...mediaSurfaceViews].filter(([, surface]) => surface.object.visible).map(([id]) => id)),
-    surfaces: roomMediaObjects?.surfaces ?? null, objects: roomMediaObjects?.objects ?? {},
-    templateSurfaces: boot.templateSurfaces ?? [], preferredPresentationSurfaceId: boot.templateSettings?.presentation?.surfaceId });
+    surfaces: roomMediaObjects?.surfaces ?? null, objects: roomMediaObjects?.objects ?? {} });
   meetingTools = createMeetingToolTransition({ current: meetingToolsCurrent,
     capture: plan => shareMockEnabled ? Promise.resolve(createMockShareStream())
       : captureScreenShareStream(shouldPublishMediaSurfaceAudio(roomMediaObjects, plan.surfaceId)),
     prepareScreen: async () => { if (!shareMockEnabled) await ensureMediaRoom(true); },
-    stop: async plan => {
+    stop: async (plan, check, markStopped) => {
       const previous = plan.previous!;
-      const stoppedObject = roomMediaObjects?.objects[previous.objectId];
-      const result = await mediaSurfaceCommands.stopObject(previous.objectId, plan.surfaceId, "meeting-replace", previous.revision);
-      if (result.accepted) {
-        if (stoppedObject) await unlinkStoppedDocument(stoppedObject);
-        const entry = screenShareRuntimeByObjectId.get(previous.objectId);
-        if (entry && !entry.remote) { entry.stopping = true; await unpublishScreenShareEntry(entry); detachScreenShareEntry(entry); }
+      const object = activeMediaObjectForSurface(plan.surfaceId);
+      if (!object || !sameSurfaceObject(previous, object)) throw new MeetingToolTransitionError("surface-changed");
+      if (isDocumentSurfaceType(object.type)) {
+        await documentSurfaceTransaction.stopAndUnlink(object, check, markStopped);
+        return { accepted: true };
       }
-      return result;
+      return stopAddressedObject(previous, "meeting-replace").catch(() => { throw new MeetingToolTransitionError("stop-unconfirmed"); });
     },
-    start: async (plan, stream, check) => {
-      check(); let started = false;
-      if (plan.intent.kind === "document") started = await selectDocumentForSurfaceAt({ surfaceId: plan.surfaceId, documentId: plan.intent.documentId, checksum: plan.intent.checksum, assertActive: check });
-      else if (plan.intent.kind === "screen") started = await screenShareActions.start({ surfaceId: plan.surfaceId, stream: stream!, assertActive: check });
-      else { if (!activeWhiteboardObjectForSurface(plan.surfaceId)) await startWhiteboardOnSurface(plan.surfaceId); started = true; }
-      if (started && selectedMediaSurfaceId === plan.requestedSelection) selectMediaSurface(plan.surfaceId);
-      return started;
+    start: async (plan, stream, check, markStopped) => {
+      check();
+      if (plan.intent.kind === "document") {
+        if (presentationActionInFlight) return false;
+        const selected = selectedDocument();
+        if (!selected || selected.documentId !== plan.intent.documentId || selected.checksum !== plan.intent.checksum) return false;
+        presentationActionInFlight = true;
+        try {
+          await documentSurfaceTransaction.present({ surfaceId: plan.surfaceId, document: selected, previous: plan.previous, assertActive: check, stopped: markStopped });
+        } finally {
+          presentationActionInFlight = false;
+        }
+      } else if (plan.intent.kind === "screen") {
+        return screenShareActions.start({ surfaceId: plan.surfaceId, stream: stream!, assertActive: check });
+      } else if (plan.intent.kind === "clear-board") {
+        await clearWhiteboard();
+      } else if (plan.intent.kind === "sticky") {
+        if (!activeMarkdownBoardObjectForSurface(plan.surfaceId)) await startMarkdownBoardOnSurface(plan.surfaceId);
+      } else if (!activeWhiteboardObjectForSurface(plan.surfaceId)) await startWhiteboardOnSurface(plan.surfaceId);
+      return true;
     },
     changed: state => {
       roomStateRenewal.sync();
-      meetingToolUi.render(state); renderDocumentsUi(); syncMediaCapabilityControls(); syncWhiteboardControls();
+      meetingToolUi.render(state); renderDocumentsUi(); syncMediaCapabilityControls(); syncWhiteboardControls(); syncMarkdownBoardControls();
       startShareButton.disabled = !canUseScreenShareControl(); stopShareButton.disabled = !canStopLocalScreenShare();
       reconcileMediaRoomIdleDisconnect(livekitRoom, "meeting_tool_transition_idle");
     },
@@ -4832,18 +4982,38 @@ function initializeMeetingTools(boot: { templateSurfaces?: RoomTemplateSurface[]
 
 async function startScreenShare(): Promise<void> { await meetingTools?.request({ kind: "screen" }); }
 async function startWhiteboard(): Promise<void> { await meetingTools?.request({ kind: "board" }); }
-function meetingToolReasons(): Partial<Record<"start-share" | "start-whiteboard", string>> {
+function meetingToolReasons(): Partial<Record<"start-share" | "start-whiteboard" | "start-markdown-board" | "document-surface-button", string>> {
   if (!meetingToolsCurrent) return {};
-  const context = meetingToolsCurrent(), screen = planMeetingTool(context, { kind: "screen" }), board = planMeetingTool(context, { kind: "board" });
-  return { ...(screen.kind === "blocked" ? { "start-share": meetingToolMessage(screen.reason) } : {}),
-    ...(board.kind === "blocked" ? { "start-whiteboard": meetingToolMessage(board.reason) } : {}) };
+  const context = meetingToolsCurrent(), document = meetingDocumentIntent();
+  const actions = [
+    ["start-share", { kind: "screen" }], ["start-whiteboard", { kind: "board" }],
+    ["start-markdown-board", { kind: "sticky" }], ["document-surface-button", document]
+  ] as const;
+  return Object.fromEntries(actions.flatMap(([id, intent]) => {
+    const decision = intent && planMeetingTool(context, intent);
+    return decision?.kind === "blocked" ? [[id, meetingToolMessage(decision.reason)]] : [];
+  }));
 }
 async function requestMeetingDocument(): Promise<void> {
-  const selected = selectedDocument(), kind = selected?.metadata?.kind;
-  if (!selected || !kind || !["pdf", "image", "video"].includes(kind)) { setDocumentStatus("Select a PDF, image or video to present", "document_not_presentable"); return; }
-  const objectType = kind === "pdf" ? "pdf-presentation" : kind === "image" ? "image-viewer" : "video-player";
-  await meetingTools?.request({ kind: "document", documentId: selected.documentId, checksum: selected.checksum, objectType });
+  const intent = meetingDocumentIntent();
+  if (intent && !presentationActionInFlight) await meetingTools?.request(intent);
 }
+function meetingDocumentIntent() {
+  const selected = selectedDocument(), objectType = documentSurfaceType(selected);
+  return selected && objectType ? { kind: "document" as const, documentId: selected.documentId, checksum: selected.checksum, filename: selected.filename, objectType } : null;
+}
+function syncMeetingSurfaceLabels(): void {
+  const surface = getMediaSurfaceLabel(selectedMediaSurfaceId);
+  documentSurfaceButton.textContent = t("meeting.show.presentOn", { surface });
+  if (shareMockEnabled || browserMediaCapabilities.screenShare.supported) startShareButton.textContent = t("meeting.show.shareOn", { surface });
+}
+onLocaleChange(() => {
+  syncMeetingSurfaceLabels();
+  syncWhiteboardControls();
+  syncMarkdownBoardControls();
+  renderPresentationControls();
+  renderDocumentMediaControls();
+});
 window.addEventListener("pagehide", () => meetingTools?.invalidate());
 
 function refreshClientCompatibility(): void {
@@ -4904,7 +5074,7 @@ async function checkGuestMicrophone(): Promise<boolean> {
     }
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     stream.getTracks().forEach((track) => track.stop());
-    await refreshAudioDevices(false);
+    await refreshAudioDevices();
     setGuestOnboardingStatus({ key: "onboarding.microphoneGranted" });
     debugState.guestOnboarding.audioMode = "microphone_ok";
     return true;
@@ -5367,6 +5537,8 @@ function setRoomStateStatus(message: string): void {
   roomStateLineEl.textContent = message;
 }
 
+let displayedSpaceLink = "";
+
 function renderSpaceSelector(state: "loading" | "ready" | "empty" | "unavailable", spaces: RuntimeSpaceOption[], selectedRoomId: string): void {
   spaceSelect.replaceChildren();
   debugState.spaceSelectorState = state;
@@ -5410,6 +5582,7 @@ function renderSpaceSelector(state: "loading" | "ready" | "empty" | "unavailable
     spaceSelect.appendChild(option);
   }
   spaceSelect.disabled = spaces.length <= 1;
+  displayedSpaceLink = spaceSelect.value;
   spaceSelectStatusEl.textContent = spaces.length <= 1 ? "Only one space available" : "";
 }
 
@@ -5420,6 +5593,7 @@ async function loadAvailableSpaces(currentRoomId: string): Promise<void> {
     const spaces = await fetchRuntimeSpaces(apiBaseUrl, currentRoomId, search, roomStateAccessToken ?? undefined);
     availableSpaces = spaces;
     const currentSpace = resolveCurrentSpace(spaces, currentRoomId);
+    if (currentSpace?.name.trim()) roomTitleEl.textContent = currentSpace.name;
     if (!currentSpace && spaces.length > 0) {
       renderSpaceSelector("ready", spaces, spaces[0].roomId);
       spaceSelectStatusEl.textContent = "Current space not listed";
@@ -5728,6 +5902,7 @@ function connectRoomStateWithRetry(roomStateUrl: string): void {
       console.error(error);
       const issue = classifyRoomStateError(error);
       roomStateConnected = false;
+      resetCommandPresence();
       debugState.roomStateConnected = false;
       roomStateRenewal.clear();
       meetingTools?.sync();
@@ -5750,6 +5925,7 @@ function connectRoomStateWithRetry(roomStateUrl: string): void {
       }
       const issue = getRuntimeIssue("room_state_failed");
       roomStateConnected = false;
+      resetCommandPresence();
       debugState.roomStateConnected = false;
       roomStateRenewal.clear();
       roomPluginRuntime.connectionChanged();
@@ -6065,10 +6241,11 @@ const mediaRoomConnection = createCoalescedConnection<Room>({
 
     const proof = roomStateAccessToken;
     const voicePlan = await planBaseMedia({ optionalShare: debugState.access.canStartScreenShare,
-      proofStillCurrent: () => proof === roomStateAccessToken && !sessionControlBlocked && !runtimeSessionGate.reason,
+      proofStillCurrent: () => proof === roomStateAccessToken && !spaceLeaving && !sessionControlBlocked && !runtimeSessionGate.reason,
       plan: screenShare => planVoiceSession(apiBaseUrl, roomId, participantId, proof,
         { canPublishAudio: true, canPublishVideo: screenShare }) });
     runtimeSessionGate.assertActive();
+    if (spaceLeaving || sessionControlBlocked) throw createFaultError("NotAllowedError", "media_room_session_blocked");
     setupAudio(room);
     setupMediaTransportDiagnostics(room);
     const connectExecution = mediaLifecycle.start(room, "connect");
@@ -6105,14 +6282,14 @@ const mediaRoomConnection = createCoalescedConnection<Room>({
 });
 
 async function ensureBaseMediaRoom(): Promise<Room> {
-  if (sessionControlBlocked) {
+  if (sessionControlBlocked || spaceLeaving) {
     throw createFaultError("NotAllowedError", "media_room_session_blocked");
   }
   if (livekitRoom) {
     return livekitRoom;
   }
   const room = await mediaRoomConnection.ensure();
-  if (sessionControlBlocked) {
+  if (sessionControlBlocked || spaceLeaving) {
     mediaLifecycle.invalidate(room, "session-blocked");
     await room.disconnect();
     throw createFaultError("NotAllowedError", "media_room_session_blocked");
@@ -6159,7 +6336,7 @@ const mediaSourceUpgrade = createMediaSourceUpgrade<Room, Awaited<ReturnType<typ
   permitsShare: roomPermitsScreenShare,
   assertActive: () => {
     runtimeSessionGate.assertActive();
-    if (sessionControlBlocked) throw createFaultError("NotAllowedError", "media_room_session_blocked");
+    if (sessionControlBlocked || spaceLeaving) throw createFaultError("NotAllowedError", "media_room_session_blocked");
   },
   prepare: screenShare => planVoiceSession(apiBaseUrl, roomId, participantId, roomStateAccessToken,
     { canPublishAudio: true, canPublishVideo: screenShare }),
@@ -6199,10 +6376,13 @@ const mediaSourceUpgrade = createMediaSourceUpgrade<Room, Awaited<ReturnType<typ
   dispose: room => disconnectMediaRoom(room, "media_room_source_upgrade_failed"),
   restoreMicrophone: async room => {
     if (!audioSessionJoined || sessionControlBlocked || runtimeSessionGate.reason) return;
-    try { await setLocalMicrophoneEnabled(room, microphoneEnabled); }
-    catch (error) { microphoneEnabled = false; handleAudioActionError(error, "microphone_restore_failed"); }
-    syncLocalAudioPresence();
-    syncAudioControls();
+    const ticket = microphonePublicationOperation.epoch();
+    try { await setLocalMicrophoneEnabled(room, microphoneWanted, ticket); }
+    catch (error) {
+      if (isCurrentAudioRoom(room) && ticket === microphonePublicationOperation.epoch()) {
+        handleAudioActionError(error, "microphone_restore_failed");
+      }
+    }
   },
   transition: active => {
     mediaRoomTransitionInFlight = active;
@@ -6211,8 +6391,10 @@ const mediaSourceUpgrade = createMediaSourceUpgrade<Room, Awaited<ReturnType<typ
     syncAudioControls();
   },
   recoveryFailed: () => {
+    const hadVoice = audioSessionJoined || audioConnectionLost;
     audioSessionJoined = false;
     microphoneEnabled = false;
+    audioConnectionLost = hadVoice && !voicePlaybackDisabled && !spaceLeaving && !sessionControlBlocked;
     disconnectLocalAudioTrack();
     syncAudioControls();
     syncLocalAudioPresence();
@@ -6850,8 +7032,10 @@ async function refreshPresence(): Promise<void> {
   apiPresenceRefreshInFlight = true;
   lastApiPresenceRefreshAtMs = nowMs;
   const apiFallbackRequired = !roomStateConnected;
+  const observeFallback = beginFallbackPresence();
   try {
     latestFallbackParticipants = await listPresence(apiBaseUrl, roomId, roomStateAccessToken);
+    observeFallback(latestFallbackParticipants);
     if (apiFallbackRequired) {
       latestRealtimeParticipants = [];
     }
@@ -6870,6 +7054,36 @@ function setupAudio(room: Room): void {
   room.on(RoomEvent.Disconnected, () => {
     mediaLifecycle.invalidate(room, "disconnected");
     clearMediaRoomReference(room, "livekit_disconnected");
+  });
+  const reconnecting = (republish: boolean) => {
+    if (!isCurrentAudioRoom(room)) return;
+    audioReconnecting = true;
+    // A signal resume can retain its publication. A full reconnect must prove it again.
+    microphoneAwaitingPublication = republish;
+    refreshLocalMicrophone(room);
+  };
+  room.on(RoomEvent.SignalReconnecting, () => reconnecting(false));
+  room.on(RoomEvent.Reconnecting, () => reconnecting(true));
+  room.on(RoomEvent.Reconnected, () => {
+    if (!isCurrentAudioRoom(room)) return;
+    audioReconnecting = false;
+    refreshLocalMicrophone(room);
+  });
+  room.on(RoomEvent.LocalTrackPublished, publication => {
+    if (!isMicrophonePublication(publication)) return;
+    if (isCurrentAudioRoom(room) && audioSessionJoined) {
+      if (microphonePublication(room) !== publication) return;
+      microphoneAwaitingPublication = false;
+      refreshLocalMicrophone(room);
+    } else {
+      publication.track?.stop();
+    }
+  });
+  room.on(RoomEvent.LocalTrackUnpublished, publication => {
+    if (isCurrentAudioRoom(room) && isMicrophonePublication(publication)) refreshLocalMicrophone(room);
+  });
+  room.on(RoomEvent.ActiveDeviceChanged, kind => {
+    if (kind === "audioinput" && isCurrentAudioRoom(room)) refreshLocalMicrophone(room);
   });
 
   room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
@@ -6954,10 +7168,7 @@ function setupAudio(room: Room): void {
       return;
     }
     if (participant === room.localParticipant) {
-      microphoneEnabled = false;
-      disconnectLocalAudioTrack();
-      syncAudioControls();
-      syncLocalAudioPresence();
+      refreshLocalMicrophone(room);
       return;
     }
     syncRemoteAudioDiagnostics();
@@ -6971,12 +7182,7 @@ function setupAudio(room: Room): void {
       return;
     }
     if (participant === room.localParticipant) {
-      microphoneEnabled = audioSessionJoined;
-      if (microphoneEnabled) {
-        connectLocalAudioTrack(room);
-      }
-      syncAudioControls();
-      syncLocalAudioPresence();
+      refreshLocalMicrophone(room);
       return;
     }
     syncRemoteAudioDiagnostics();
@@ -7028,7 +7234,7 @@ async function stopWhiteboard(): Promise<void> {
     debugState.access.lastDeniedPermission = "surface.stop-object";
     throw createFaultError("NotAllowedError", "whiteboard_stop_forbidden");
   }
-  const result = await mediaSurfaceCommands.stopWhiteboardObject(object.objectId, object.surfaceId);
+  const result = await stopAddressedObject(surfaceObjectAddress(object), "whiteboard-stop");
   if (!result.accepted) {
     debugState.mediaObjects.blockedReason = result.blockedReason ?? null;
     throw new Error(`whiteboard_stop_rejected:${result.blockedReason ?? "unknown"}`);
@@ -7044,15 +7250,15 @@ async function stopWhiteboard(): Promise<void> {
   syncWhiteboardControls();
 }
 
-async function startMarkdownBoard(): Promise<void> {
+async function startMarkdownBoardOnSurface(surfaceId: string): Promise<void> {
   if (!debugState.access.canCreateMarkdownBoard) {
     debugState.access.lastDeniedPermission = "surface.create-object";
     throw createFaultError("NotAllowedError", "markdown_board_forbidden");
   }
-  if (startMarkdownBoardButton.disabled) {
-    return;
+  if (!roomStateConnected || activeMediaObjectForSurface(surfaceId) || !surfaceAllowsObject(surfaceId, MARKDOWN_BOARD_OBJECT_TYPE)) {
+    throw createFaultError("NotAllowedError", "markdown_board_control_unavailable");
   }
-  const result = await mediaSurfaceCommands.createMarkdownBoardObjectOnSurface(selectedMediaSurfaceId);
+  const result = await mediaSurfaceCommands.createMarkdownBoardObjectOnSurface(surfaceId);
   if (!result.accepted) {
     debugState.mediaObjects.blockedReason = result.blockedReason ?? null;
     throw new Error(`markdown_board_create_rejected:${result.blockedReason ?? "unknown"}`);
@@ -7133,7 +7339,7 @@ async function stopMarkdownBoard(): Promise<void> {
     debugState.access.lastDeniedPermission = "surface.stop-object";
     throw createFaultError("NotAllowedError", "markdown_board_stop_forbidden");
   }
-  const result = await mediaSurfaceCommands.stopMarkdownBoardObject(object.objectId, object.surfaceId);
+  const result = await stopAddressedObject(surfaceObjectAddress(object), "markdown-board-stop");
   if (!result.accepted) {
     debugState.mediaObjects.blockedReason = result.blockedReason ?? null;
     throw new Error(`markdown_board_stop_rejected:${result.blockedReason ?? "unknown"}`);
@@ -7152,42 +7358,28 @@ async function openRemoteBrowser(rawUrl: string): Promise<void> {
     throw createFaultError("ConnectionError", "room_state_failed");
   }
   const targetUrl = normalizeRemoteBrowserUrlInput(rawUrl);
-  const activeObject = activeMediaObjectForSurface(selectedMediaSurfaceId);
+  const surfaceId = selectedMediaSurfaceId;
+  const session = showSession();
+  const activeObject = activeMediaObjectForSurface(surfaceId);
   if (activeObject && activeObject.type !== REMOTE_BROWSER_OBJECT_TYPE) {
     throw new Error(`remote_browser_surface_occupied:${activeObject.type}`);
   }
-  let remoteBrowser = activeRemoteBrowserObjectForSurface(selectedMediaSurfaceId);
-  let revision = remoteBrowser?.revision ?? 0;
+  let remoteBrowser = activeRemoteBrowserObjectForSurface(surfaceId);
   if (!remoteBrowser) {
-    const createResult = await mediaSurfaceCommands.createRemoteBrowserObjectOnSurface(selectedMediaSurfaceId);
+    const createResult = await mediaSurfaceCommands.createRemoteBrowserObjectOnSurface(surfaceId);
     if (!createResult.accepted || !createResult.objectId) {
       debugState.mediaObjects.blockedReason = createResult.blockedReason ?? null;
       throw new Error(`remote_browser_create_rejected:${createResult.blockedReason ?? "unknown"}`);
     }
-    revision = createResult.revision ?? 0;
-    remoteBrowser = activeRemoteBrowserObjectForSurface(selectedMediaSurfaceId)
-      ?? ({
-        objectId: createResult.objectId,
-        type: REMOTE_BROWSER_OBJECT_TYPE,
-        roomId,
-        surfaceId: createResult.surfaceId ?? selectedMediaSurfaceId,
-        ownerParticipantId: participantId,
-        state: {
-          status: "idle",
-          ownerParticipantId: participantId,
-          surfaceId: createResult.surfaceId ?? selectedMediaSurfaceId,
-          lastInputEventId: null
-        },
-        status: "active",
-        revision,
-        createdAtMs: Date.now(),
-        updatedAtMs: Date.now()
-      } satisfies MediaObjectInstance<RemoteBrowserObjectState>);
+    if (session !== showSession() || surfaceId !== selectedMediaSurfaceId
+      || !hasRoomPermission(debugState.access.permissions, "remote-browser.open-url")) return;
+    remoteBrowser = activeRemoteBrowserObjectForSurface(surfaceId);
+    if (!remoteBrowser || remoteBrowser.objectId !== createResult.objectId || remoteBrowser.revision !== createResult.revision) return;
   }
   const result = await mediaSurfaceCommands.patchRemoteBrowserObject(
     remoteBrowser.objectId,
     remoteBrowser.surfaceId,
-    revision,
+    remoteBrowser.revision,
     createRemoteBrowserOpenUrlPatch(participantId, targetUrl)
   );
   if (!result.accepted) {
@@ -7202,7 +7394,7 @@ async function openRemoteBrowser(rawUrl: string): Promise<void> {
 }
 
 async function patchRemoteBrowserControl(patch: RemoteBrowserPatch): Promise<void> {
-  const object = activeRemoteBrowserObjectForSurface(selectedMediaSurfaceId) ?? findActiveRemoteBrowserObject();
+  const object = activeRemoteBrowserObjectForSurface(selectedMediaSurfaceId);
   if (!object) {
     return;
   }
@@ -7219,11 +7411,11 @@ async function stopRemoteBrowser(): Promise<void> {
     debugState.access.lastDeniedPermission = "remote-browser.stop";
     throw createFaultError("NotAllowedError", "remote_browser_stop_forbidden");
   }
-  const object = activeRemoteBrowserObjectForSurface(selectedMediaSurfaceId) ?? findActiveRemoteBrowserObject();
+  const object = activeRemoteBrowserObjectForSurface(selectedMediaSurfaceId);
   if (!object) {
     return;
   }
-  const result = await mediaSurfaceCommands.stopRemoteBrowserObject(object.objectId, object.surfaceId);
+  const result = await stopAddressedObject(surfaceObjectAddress(object), "remote-browser-stop");
   if (!result.accepted) {
     debugState.mediaObjects.blockedReason = result.blockedReason ?? null;
     throw new Error(`remote_browser_stop_rejected:${result.blockedReason ?? "unknown"}`);
@@ -7238,96 +7430,105 @@ async function stopRemoteBrowser(): Promise<void> {
 }
 
 async function stopScreenShare(): Promise<void> {
-  if (!debugState.access.canStartScreenShare) {
-    debugState.access.lastDeniedPermission = "screen-share.stop";
-    throw createFaultError("NotAllowedError", "screen_share_forbidden");
-  }
-  const activeObject = activeScreenShareObjectForSurface(selectedMediaSurfaceId) ?? findLocalActiveScreenShareObject();
-  if (!activeObject || activeObject.ownerParticipantId !== participantId) {
-    return;
-  }
-  const entry = screenShareEntryForObject(activeObject.objectId) ?? localScreenShareEntryForSurface(activeObject.surfaceId);
-  if (entry) {
-    entry.stopping = true;
-    await unpublishScreenShareEntry(entry);
-    detachScreenShareEntry(entry);
-  }
-  debugState.screenShareState = "stopped";
-  lastScreenShareStoppedAtMs = Date.now();
-  await mediaSurfaceCommands.stopScreenShareObject(activeObject.objectId, activeObject.surfaceId);
-  debugState.screenShare.active = hasLocalScreenSharePublishing();
-  debugState.screenShare.localPublishing = hasLocalScreenSharePublishing();
-  debugState.screenShare.publishedTrackSid = null;
-  startShareButton.disabled = !canUseScreenShareControl();
-  stopShareButton.disabled = !canStopLocalScreenShare();
-  setStatus("Screen share stopped");
-  void reportDiagnostics(shareMockEnabled ? "screenshare_mock_stopped" : "screenshare_stopped");
+  const activeObject = activeScreenShareObjectForSurface(selectedMediaSurfaceId);
+  if (activeObject) await stopMeetingShow({ ...surfaceObjectAddress(activeObject), session: showSession() });
 }
 
-async function setLocalMicrophoneEnabled(room: Room, enabled: boolean): Promise<void> {
-  if (enabled) {
-    if (audioMockEnabled) {
-      await publishMockMicrophoneTrack(room);
-    } else {
-      await room.localParticipant.setMicrophoneEnabled(true);
-    }
-    microphoneEnabled = true;
-    await resumeAudioContext();
-    connectLocalAudioTrack(room);
-    return;
-  }
+function isCurrentAudioRoom(room: Room): boolean {
+  return shouldHandleMediaRoomEvent(livekitRoom, room) && !spaceLeaving && !sessionControlBlocked && !roomPageSuspended;
+}
 
+function cancelRoomAudio(): void {
+  microphonePublicationOperation.invalidate();
+  stopMockAudioSource();
+  audioSessionJoined = false;
+  microphoneWanted = false;
   microphoneEnabled = false;
-  if (audioMockEnabled) {
-    const track = mockAudioSource?.track;
-    if (track) {
-      track.enabled = false;
-    }
-  } else {
-    await room.localParticipant.setMicrophoneEnabled(false);
-  }
+  audioConnectionLost = false;
+  audioFeedback = null;
   disconnectLocalAudioTrack();
+  syncAudioControls();
+}
+
+function refreshLocalMicrophone(room: Room): void {
+  if (!isCurrentAudioRoom(room)) return;
+  const track = audioSessionJoined && !audioReconnecting && !microphoneAwaitingPublication ? enabledMicrophoneTrack(room) : null;
+  const wasEnabled = microphoneEnabled;
+  microphoneEnabled = Boolean(track);
+  if (track) {
+    try { connectLocalAudioTrack(room, track); }
+    catch (error) { console.warn("microphone_meter_unavailable", error); }
+  } else {
+    disconnectLocalAudioTrack();
+  }
+  if (audioSessionJoined) {
+    if (audioReconnecting || !audioFeedback) debugState.audioState = audioReconnecting ? "reconnecting" : track ? "live" : "muted";
+    if (track && audioFeedback?.key === "audio.micUnconfirmed") audioFeedback = null;
+    if (!track && !audioReconnecting && microphoneWanted && !audioActionInFlight && !mediaRoomTransitionInFlight && !audioFeedback) {
+      audioFeedback = { key: "audio.micUnconfirmed" };
+    }
+  }
+  syncAudioControls();
+  if (wasEnabled !== microphoneEnabled) syncLocalAudioPresence();
+}
+
+async function setLocalMicrophoneEnabled(room: Room, enabled: boolean, ticket: number): Promise<void> {
+  await microphonePublicationOperation.setEnabled(room, enabled, async () => {
+    if (faultConfig.audio === "mic_denied") throw createFaultError("NotAllowedError", "mic_denied");
+    if (faultConfig.audio === "no_audio_device") throw createFaultError("NotFoundError", "no_audio_device");
+    if (audioMockEnabled) return getMockAudioSource().track;
+    const [track] = await room.localParticipant.createTracks({ audio: true });
+    if (!track) throw createFaultError("NotFoundError", "no_audio_device");
+    return track;
+  }, ticket);
+  if (ticket === microphonePublicationOperation.epoch()) refreshLocalMicrophone(room);
 }
 
 function syncLocalAudioPresence(): void {
   void syncPresence(latestMode, Boolean(livekitRoom && microphoneEnabled));
 }
 
-async function performAudioAction(action: () => Promise<void>): Promise<void> {
-  if (audioActionInFlight || mediaRoomTransitionInFlight) {
+async function performAudioAction(action: (ticket: number) => Promise<void>, failure: string): Promise<void> {
+  if (audioActionInFlight || mediaRoomTransitionInFlight || audioDisabling || audioReconnecting ||
+    spaceLeaving || sessionControlBlocked || roomPageSuspended) {
     return;
   }
+  const ticket = microphonePublicationOperation.epoch();
   audioActionInFlight = true;
+  audioFeedback = null;
   syncAudioControls();
   try {
-    await mediaAudioAction.run(action);
+    await mediaAudioAction.run(() => action(ticket));
+  } catch (error) {
+    if (ticket === microphonePublicationOperation.epoch() && !roomPageSuspended) handleAudioActionError(error, failure);
   } finally {
     audioActionInFlight = false;
-    syncAudioControls();
+    if (livekitRoom) refreshLocalMicrophone(livekitRoom);
+    else syncAudioControls();
+    reconcileMediaRoomIdleDisconnect(livekitRoom, "audio_action_settled_idle");
   }
 }
 
 function handleAudioActionError(error: unknown, lastRecoveryAction: string): void {
   console.error(error);
   const issue = classifyMediaError(error);
-  muteButton.disabled = true;
-  if (issue.code === "audio_unsupported") {
-    joinAudioButton.disabled = true;
-    joinAudioButton.textContent = t("audio.unsupported");
-    joinAudioButton.title = `Microphone unsupported: ${describeMediaCapabilityReason(browserMediaCapabilities.audioInput.reason)}`;
-  } else {
-    syncAudioControls();
-  }
+  audioFeedback = { key: !audioSessionJoined ? issue.messageKey
+    : issue.code === "mic_denied" ? "audio.micDeniedListening"
+      : issue.code === "no_audio_device" ? "audio.micMissingListening" : "audio.micUnavailableListening" };
+  if (!microphoneEnabled && audioSessionJoined) microphoneWanted = false;
+  syncAudioControls();
   applyIssue(issue, {
     degradedMode: "audio_unavailable",
     audioState: issue.code === "audio_unsupported" ? "unsupported" : "degraded",
-    lastRecoveryAction
+    lastRecoveryAction,
+    updateStatus: !audioSessionJoined
   });
+  if (audioSessionJoined) setStatus(audioFeedback);
   syncLocalAudioPresence();
   void reportDiagnostics(issue.diagnosticsNote);
 }
 
-async function joinAudio(): Promise<void> {
+async function joinAudio(ticket: number): Promise<void> {
   if (!runtimeFlags.audioJoin) {
     const issue = getRuntimeIssue("livekit_failed");
     applyIssue(issue, {
@@ -7342,176 +7543,191 @@ async function joinAudio(): Promise<void> {
   if (!audioMockEnabled && !browserMediaCapabilities.audioInput.supported) {
     throw createFaultError("NotSupportedError", `audio_unsupported:${browserMediaCapabilities.audioInput.reason}`);
   }
-
-  if (faultConfig.audio === "mic_denied") {
-    throw createFaultError("NotAllowedError", "mic_denied");
-  }
-  if (faultConfig.audio === "no_audio_device") {
-    throw createFaultError("NotFoundError", "no_audio_device");
-  }
+  // Diagnostic faults can model an unavailable input without requiring a running media server.
+  // An existing receive-only connection still follows the regular microphone failure path.
+  if (!livekitRoom && faultConfig.audio === "mic_denied") throw createFaultError("NotAllowedError", "mic_denied");
+  if (!livekitRoom && faultConfig.audio === "no_audio_device") throw createFaultError("NotFoundError", "no_audio_device");
 
   clearMediaRoomIdleDisconnect();
-  const startMuted = joinMutedPreference;
+  const startMuted = audioConnectionLost ? !microphoneWanted : joinMutedPreference;
   setStatus({ key: "status.joiningAudio" });
   debugState.audioState = "joining";
   // An audio action already admitted before a promotion must settle on the base room before it is retired.
   const room = await ensureBaseMediaRoom();
+  if (ticket !== microphonePublicationOperation.epoch() || !isCurrentAudioRoom(room)) return;
   audioSessionJoined = true;
-  await setLocalMicrophoneEnabled(room, !startMuted);
-  await refreshAudioDevices(!audioMockEnabled && !startMuted);
+  voicePlaybackDisabled = false;
+  audioConnectionLost = false;
+  microphoneWanted = !startMuted;
+  reconcileRemoteAudioTracksWithPresence();
+  await setLocalMicrophoneEnabled(room, microphoneWanted, ticket);
+  if (ticket !== microphonePublicationOperation.epoch() || !isCurrentAudioRoom(room)) return;
+  void refreshAudioDevices().catch(() => undefined);
   startShareButton.disabled = !canUseScreenShareControl();
   syncWhiteboardControls();
   syncLocalAudioPresence();
   syncAudioControls();
   clearAudioIssue(startMuted ? { key: "status.joinedMuted" } : { key: "status.audioConnected" });
-  debugState.audioState = startMuted ? "muted" : "connected";
+  refreshLocalMicrophone(room);
   void reportDiagnostics(startMuted ? "audio_joined_muted" : "audio_connected");
 }
 
 async function leaveAudio(): Promise<void> {
-  if (!livekitRoom || !audioSessionJoined) {
-    return;
-  }
-
+  if (leaveAudioButton.disabled) return;
+  audioDisabling = true;
+  voicePlaybackDisabled = true;
   const room = livekitRoom;
-  audioSessionJoined = false;
-  microphoneEnabled = false;
-  disconnectLocalAudioTrack();
-
+  const track = room && microphonePublication(room)?.track;
+  cancelRoomAudio();
+  const ticket = microphonePublicationOperation.epoch();
+  reconcileRemoteAudioTracksWithPresence();
   let cleanupFailed = false;
-  const runCleanup = async (label: string, action: () => Promise<unknown> | unknown): Promise<void> => {
-    try {
-      await action();
-    } catch (error) {
-      cleanupFailed = true;
-      console.warn(`audio_leave_${label}_failed`, error);
+  try {
+    if (room && track) {
+      track.stop();
+      await room.localParticipant.unpublishTrack(track, true);
     }
-  };
-
-  if (audioMockEnabled) {
-    await runCleanup("unpublish", () => unpublishLocalMicrophoneTrack(room));
-    await runCleanup("mock_stop", () => stopMockAudioSource());
-  } else {
-    await runCleanup("mute", () => room.localParticipant.setMicrophoneEnabled(false));
-    await runCleanup("unpublish", () => unpublishLocalMicrophoneTrack(room));
+  } catch (error) {
+    cleanupFailed = true;
+    console.warn("audio_leave_unpublish_failed", error);
+  } finally {
+    audioDisabling = false;
+    syncAudioControls();
   }
-  muteButton.disabled = true;
-  muteButton.textContent = t("audio.mute");
-  joinAudioButton.textContent = t("audio.join");
-  joinAudioButton.title = "Publish your microphone";
+  if (ticket !== microphonePublicationOperation.epoch() || spaceLeaving || sessionControlBlocked || roomPageSuspended) return;
   clearAudioIssue({ key: "status.audioLeft" });
   debugState.audioState = "not_joined";
-  reconcileMediaRoomIdleDisconnect(room, "audio_left_idle");
+  reconcileMediaRoomIdleDisconnect(livekitRoom, "audio_left_idle");
   syncLocalAudioPresence();
   void refreshWebRtcDiagnostics().catch(() => undefined);
   void reportDiagnostics(cleanupFailed ? "audio_left_cleanup_failed" : "audio_left");
 }
 
-async function toggleLocalMute(): Promise<void> {
-  if (!livekitRoom || !audioSessionJoined) {
-    return;
-  }
-  const nextEnabled = !microphoneEnabled;
-  await setLocalMicrophoneEnabled(livekitRoom, nextEnabled);
+async function toggleLocalMute(ticket: number): Promise<void> {
+  const room = livekitRoom;
+  if (!room || !audioSessionJoined) return;
+  microphoneWanted = !microphoneEnabled;
+  await setLocalMicrophoneEnabled(room, microphoneWanted, ticket);
+  if (ticket !== microphonePublicationOperation.epoch() || !isCurrentAudioRoom(room) || audioReconnecting) return;
   syncLocalAudioPresence();
-  syncAudioControls();
-  setStatus(microphoneEnabled ? { key: "status.audioLive" } : { key: "status.muted" });
-  debugState.audioState = microphoneEnabled ? "live" : "muted";
+  if (microphoneWanted !== microphoneEnabled) return;
+  clearAudioIssue(microphoneEnabled ? { key: "status.audioLive" } : { key: "status.muted" });
   void reportDiagnostics(microphoneEnabled ? "audio_unmuted" : "audio_muted");
 }
 
-muteButton.addEventListener("click", () => {
-  void performAudioAction(toggleLocalMute).catch((error: unknown) => {
-    handleAudioActionError(error, "audio_mute_toggle_failed");
-  });
-});
+leaveAudioButton.addEventListener("click", () => { void leaveAudio(); });
 
 micSelect.addEventListener("change", () => {
   preferredMicDeviceId = micSelect.value || "default";
   localStorage.setItem("vrata.audioinput", preferredMicDeviceId);
-  updateAudioDeviceStatus(`Selected microphone: ${micSelect.selectedOptions[0]?.textContent ?? "default"}`);
+  updateAudioDeviceStatus(t("audio.selectedMic", { device: micSelect.selectedOptions[0]?.textContent ?? t("audio.defaultMicrophone") }));
   if (!livekitRoom || mediaRoomTransitionInFlight) {
     return;
   }
   const room = livekitRoom;
-  void room.switchActiveDevice("audioinput", preferredMicDeviceId).then(() => {
-    disconnectLocalAudioTrack();
-    if (microphoneEnabled) {
-      connectLocalAudioTrack(room);
+  const ticket = microphonePublicationOperation.epoch();
+  void performAudioAction(async () => {
+    try {
+      if (!await room.switchActiveDevice("audioinput", preferredMicDeviceId)) throw new Error("microphone_switch_failed");
+    } catch (error) {
+      if (isCurrentAudioRoom(room) && ticket === microphonePublicationOperation.epoch()) {
+        console.error(error);
+        updateAudioDeviceStatus(t("audio.micSwitchFailed"));
+      }
     }
-  }).catch((error: unknown) => {
-    console.error(error);
-    updateAudioDeviceStatus("Microphone switch failed");
-  });
+    if (ticket === microphonePublicationOperation.epoch()) refreshLocalMicrophone(room);
+  }, "audio_mic_switch_failed");
 });
 
 speakerSelect.addEventListener("change", () => {
   preferredSpeakerDeviceId = speakerSelect.value || "default";
   localStorage.setItem("vrata.audiooutput", preferredSpeakerDeviceId);
-  updateAudioDeviceStatus(`Selected speaker: ${speakerSelect.selectedOptions[0]?.textContent ?? "default"}`);
+  updateAudioDeviceStatus(t("audio.selectedSpeaker", { device: speakerSelect.selectedOptions[0]?.textContent ?? t("audio.defaultSpeaker") }));
   if (sceneSoundsRequested && !livekitRoom) void selectSceneSoundOutput();
   if (!livekitRoom || mediaRoomTransitionInFlight || !supportsAudioOutputSelection()) {
     return;
   }
   void applyPreferredAudioDevices(livekitRoom).catch((error: unknown) => {
     console.error(error);
-    updateAudioDeviceStatus("Speaker switch failed");
+    updateAudioDeviceStatus(t("audio.speakerSwitchFailed"));
   });
 });
 
 spaceSelect.addEventListener("change", () => {
   const targetRoomLink = spaceSelect.value;
+  spaceSelect.value = displayedSpaceLink;
   const targetSpace = availableSpaces.find((space) => space.roomLink === targetRoomLink);
   if (!targetRoomLink || !targetSpace || targetSpace.roomId === roomId) {
     return;
   }
-  window.location.assign(targetRoomLink);
+  void meetingDeparture.request({
+    kind: "switch", initiator: spaceSelect,
+    isAvailable: () => canDepart() && !sessionControlBlocked && !runtimeSessionGate.reason,
+    commit: () => { void leaveSpace(targetRoomLink); }
+  });
 });
 
 openPersonalRoomButton.addEventListener("click", () => {
-  openPersonalRoomButton.disabled = true;
-  openPersonalRoomButton.textContent = "Opening...";
-  debugState.personalRoom.openState = "opening";
-  void (async () => {
-    if (activeIdentityProtocolVersion !== 2) return openPersonalRoom(apiBaseUrl, { participantId: personalOwnerId, displayName });
-    // A room ID is a lookup hint; reopening requires the separate tab-local proof.
-    const existingRoomId = sessionStorage.getItem("vrata.personalRoomId.v2");
-    const credential = existingRoomId ? createRoomIdentityTab(sessionStorage, existingRoomId).identityCredential() : null;
-    if (existingRoomId && !credential) throw new Error("personal_room_identity_recovery_required");
-    if (!existingRoomId) {
-      sessionStorage.setItem("vrata.identity.v2.storage-check", "1");
-      sessionStorage.removeItem("vrata.identity.v2.storage-check");
+  const isAvailable = () => canDepart() && runtimeFlags.personalRoomsEnabled && !sessionControlBlocked && !runtimeSessionGate.reason;
+  void meetingDeparture.request({
+    kind: "personal", initiator: openPersonalRoomButton, isAvailable,
+    async prepare(isCurrent) {
+      setPersonalRoomOpening(true);
+      try {
+        const result = await requestPersonalRoom();
+        return () => {
+          if (result.identityProtocolVersion === 2) {
+            const tab = createRoomIdentityTab(sessionStorage, result.room.roomId);
+            tab.rememberIdentity(result.identityCredential!);
+            if (tab.identityCredential() !== result.identityCredential) throw new Error("personal_room_identity_storage_unavailable");
+            sessionStorage.setItem("vrata.personalRoomId.v2", result.room.roomId);
+          }
+          sessionStorage.setItem("vrata.participantId", result.participantId ?? result.room.ownerParticipantId ?? personalOwnerId);
+          void leaveSpace(result.roomLink);
+        };
+      } finally {
+        if (isCurrent()) setPersonalRoomOpening(false);
+      }
     }
-    const result = await openPersonalRoom(apiBaseUrl, { identityProtocolVersion: 2, displayName,
-      ...(existingRoomId && credential ? { roomId: existingRoomId, identityCredential: credential } : {}) });
-    if (result.identityProtocolVersion !== 2 || !result.identityCredential || !result.participantId) {
-      throw new Error("invalid_personal_room_identity_admission");
-    }
-    const tab = createRoomIdentityTab(sessionStorage, result.room.roomId);
-    tab.rememberIdentity(result.identityCredential);
-    if (sessionStorage.getItem(`vrata.identity.v2.${encodeURIComponent(result.room.roomId)}`) !== result.identityCredential) {
-      throw new Error("personal_room_identity_storage_unavailable");
-    }
-    sessionStorage.setItem("vrata.personalRoomId.v2", result.room.roomId);
-    return result;
-  })().then((result) => {
-    debugState.personalRoom.openState = "idle";
-    sessionStorage.setItem("vrata.participantId", result.participantId ?? result.room.ownerParticipantId ?? personalOwnerId);
-    window.location.assign(result.roomLink);
   }).catch((error: unknown) => {
+    if (!isAvailable()) return;
     console.error(error);
     debugState.personalRoom.openState = "failed";
     debugState.personalRoom.errorCode = error instanceof Error ? error.message : "personal_room_open_failed";
-    openPersonalRoomButton.disabled = false;
-    openPersonalRoomButton.textContent = "Open my room";
-    spaceSelectStatusEl.textContent = "Personal room unavailable";
+    spaceSelectStatusEl.textContent = t("departure.personalUnavailable");
   });
 });
+
+function setPersonalRoomOpening(opening: boolean): void {
+  const label = opening ? "departure.personalOpening" : "departure.personalRoom";
+  openPersonalRoomButton.disabled = opening || !canDepart() || !runtimeFlags.personalRoomsEnabled || sessionControlBlocked;
+  openPersonalRoomButton.dataset.i18n = label;
+  openPersonalRoomButton.textContent = t(label);
+  debugState.personalRoom.openState = opening ? "opening" : "idle";
+}
+
+async function requestPersonalRoom(): ReturnType<typeof openPersonalRoom> {
+  if (activeIdentityProtocolVersion !== 2) return openPersonalRoom(apiBaseUrl, { participantId: personalOwnerId, displayName });
+  // A room ID is a lookup hint; reopening requires the separate tab-local proof.
+  const existingRoomId = sessionStorage.getItem("vrata.personalRoomId.v2");
+  const credential = existingRoomId ? createRoomIdentityTab(sessionStorage, existingRoomId).identityCredential() : null;
+  if (existingRoomId && !credential) throw new Error("personal_room_identity_recovery_required");
+  if (!existingRoomId) {
+    sessionStorage.setItem("vrata.identity.v2.storage-check", "1");
+    sessionStorage.removeItem("vrata.identity.v2.storage-check");
+  }
+  const result = await openPersonalRoom(apiBaseUrl, { identityProtocolVersion: 2, displayName,
+    ...(existingRoomId && credential ? { roomId: existingRoomId, identityCredential: credential } : {}) });
+  if (result.identityProtocolVersion !== 2 || !result.identityCredential || !result.participantId) {
+    throw new Error("invalid_personal_room_identity_admission");
+  }
+  return result;
+}
 
 roomRecoverySubmit.addEventListener("click", () => {
   if (roomRecoverySubmit.disabled) return;
   roomRecoverySubmit.disabled = true;
-  roomRecoveryStatus.textContent = "Verifying recovery code...";
+  roomRecoveryStatus.textContent = t("people.recoveryVerifying");
   void (async () => {
     // Never redeem a single-use proof unless the new room identity can survive
     // the required reload in this tab.
@@ -7528,7 +7744,7 @@ roomRecoverySubmit.addEventListener("click", () => {
     runtimeSessionGate.require("identity_recovery_required");
     window.location.reload();
   })().catch(() => {
-    roomRecoveryStatus.textContent = "Could not restore access. Ask the room administrator for a new code.";
+    roomRecoveryStatus.textContent = t("people.recoveryFailed");
   }).finally(() => { roomRecoverySubmit.disabled = false; });
 });
 
@@ -7576,7 +7792,7 @@ bindDocumentControls({
   patchCurrentDocumentMedia, documentMediaInputEventId, stopCurrentDocumentMedia,
   beginDocumentMediaSeek, endDocumentMediaSeek, cancelDocumentMediaSeek, resetCancelledDocumentMediaSeek, readDocumentMediaSeek,
   get selectedDocumentId() { return selectedDocumentId; },
-  set selectedDocumentId(value) { selectedDocumentId = value; }
+  set selectedDocumentId(value) { selectedDocumentId = value; meetingTools?.sync(); }
 });
 
 mediaSurfaceSelect.addEventListener("change", () => {
@@ -7604,25 +7820,28 @@ surfaceAudioCheckbox.addEventListener("change", () => {
   });
 });
 
-bindHostControls({
+hostBindings = bindHostControls({
   apiBaseUrl, roomId, debugState,
   get roomStateAccessToken() { return roomStateAccessToken; },
-  hostParticipantSelect, lockRoomButton, unlockRoomButton, endSessionButton,
-  removeParticipantButton, transferHostButton, transferOwnerButton, grantPresenterButton, revokePresenterButton,
-  renderHostControls, runHostControlAction, canManageHostControls, authorityRevision, participantLabel, runRoomSessionControlAction,
+  lockRoomButton, unlockRoomButton, endSessionButton, commandSnapshot,
+  dialog: mustElement<HTMLDialogElement>("#host-action-dialog"), question: mustElement("#host-action-question"),
+  cancelButton: mustElement<HTMLButtonElement>("#host-action-cancel"), confirmButton: mustElement<HTMLButtonElement>("#host-action-confirm"),
+  restoreFocus: initiator => meetingNavigation?.restoreFocus(initiator),
+  findAction: (action, target) => meetingNavigation?.findPersonAction(action, target) ?? null,
+  announceInvalidation: () => { mustElement("#meeting-announcement").textContent = t("people.actionInvalidated"); },
+  runHostControlAction, participantLabel, runRoomSessionControlAction,
   removeRoomParticipant, transferRoomHost, transferRoomOwner, grantRoomPresenter, revokeRoomPresenter
 });
 
 joinAudioButton.addEventListener("click", () => {
-  void performAudioAction(() => audioSessionJoined ? leaveAudio() : joinAudio()).catch((error: unknown) => {
-    handleAudioActionError(error, audioSessionJoined ? "audio_leave_failed" : "audio_join_failed");
-  });
+  if (joinAudioButton.disabled) return;
+  if (audioSessionJoined) void performAudioAction(toggleLocalMute, "audio_mute_toggle_failed");
+  else void performAudioAction(joinAudio, "audio_join_failed");
 });
 
 joinMutedCheckbox.addEventListener("change", () => {
   joinMutedPreference = joinMutedCheckbox.checked;
   templatePreferences.setJoinMuted(joinMutedPreference);
-  updateAudioDeviceStatus(joinMutedPreference ? "Join muted enabled" : "Join muted disabled");
   syncAudioControls();
 });
 
@@ -7687,7 +7906,7 @@ drawWhiteboardButton.addEventListener("click", () => {
 });
 
 clearWhiteboardButton.addEventListener("click", () => {
-  void clearWhiteboard().catch((error: unknown) => {
+  void (meetingTools?.request({ kind: "clear-board" }) ?? Promise.resolve()).catch((error: unknown) => {
     console.error(error);
     setStatus("Whiteboard clear failed");
     const object = currentWhiteboardObject();
@@ -7714,7 +7933,7 @@ stopWhiteboardButton.addEventListener("click", () => {
 });
 
 startMarkdownBoardButton.addEventListener("click", () => {
-  void startMarkdownBoard().catch((error: unknown) => {
+  void (meetingTools?.request({ kind: "sticky" }) ?? Promise.resolve()).catch((error: unknown) => {
     console.error(error);
     setStatus("Sticky board start failed");
     const object = currentMarkdownBoardObject();
@@ -7842,6 +8061,9 @@ window.addEventListener("focusin", event => {
   if (isRuntimeUiKeyboardTarget(event.target)) clearRuntimeKeyboardState(keyState);
 });
 window.addEventListener("blur", () => clearRuntimeKeyboardState(keyState));
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) clearRuntimeKeyboardState(keyState);
+});
 
 renderer.domElement.addEventListener("pointerdown", (event) => {
   whiteboardPointerActive = whiteboardDrawToolActive && canUseWhiteboardDrawTool()
@@ -8067,6 +8289,9 @@ window.addEventListener("resize", () => {
 });
 
 window.addEventListener("beforeunload", () => {
+  microphonePublicationOperation.invalidate();
+  mediaRoomConnection.invalidate();
+  mediaSourceUpgrade.invalidate();
   activeSceneEffects?.dispose();
   sceneSwitches.bind(undefined);
   if (!sessionControlBlocked) void removePresence(apiBaseUrl, roomId, participantId, roomStateAccessToken).catch(() => undefined);
@@ -8276,14 +8501,14 @@ function executeXrMenuCommand(command: XrMenuCommand): void {
   } else if (command.type === "leave_space") {
     void leaveSpace();
   } else if (runtimeFlags.audioJoin) {
-    void performAudioAction(async () => {
+    void performAudioAction(async ticket => {
       if (!audioSessionJoined) {
-        await joinAudio();
-        if (audioSessionJoined && !microphoneEnabled) await toggleLocalMute();
+        await joinAudio(ticket);
+        if (ticket === microphonePublicationOperation.epoch() && audioSessionJoined && !microphoneEnabled) await toggleLocalMute(ticket);
       } else {
-        await toggleLocalMute();
+        await toggleLocalMute(ticket);
       }
-    }).catch((error: unknown) => handleAudioActionError(error, "audio_xr_microphone_failed"));
+    }, "audio_xr_microphone_failed");
   }
 }
 
@@ -8331,6 +8556,7 @@ async function main(): Promise<void> {
     try { sessionStorage.setItem("vrata.participantId", participantId); } catch { /* tab storage may be disabled */ }
   }
   activeIdentityProtocolVersion = boot.identityProtocolVersion ?? null;
+  sessionUpgradeUi.admit(boot.identityProtocolVersion === 2 ? participantId : null);
   startIdentitySessionRenewal(boot.access.expiresInSeconds);
   templatePreferences.setTemplate(boot.templateSettings);
   joinMutedPreference = templatePreferences.joinMuted();
@@ -8377,7 +8603,7 @@ async function main(): Promise<void> {
     lastSurfaceCommandAccepted: null
   };
   observeAdmissionRevision(boot.authorityRevision, { participantId: boot.participantId, access: boot.access, isOwner: boot.isOwner });
-  initializeMeetingTools(boot);
+  initializeMeetingTools();
   meetingNavigation?.configureTemplate(boot.templateSurfaces ?? [], boot.templateSettings?.presentation.surfaceId);
   debugState.avatarPresenceMode = runtimeFlags.avatarLegIkEnabled ? "experimental-leg-ik" : "baseline";
   debugState.roomStateUrl = boot.roomStateUrl;
@@ -8394,6 +8620,9 @@ async function main(): Promise<void> {
     wallMaterial,
     setRoomStateStatus
   });
+  // The catalogue below supplies the room's display name, when available.
+  roomTitleEl.removeAttribute("data-i18n");
+  roomTitleEl.textContent = boot.templateLabel ?? boot.roomId;
   latestMode = presenceXrMockEnabled ? "vr" : boot.joinMode;
   refreshClientCompatibility();
   await syncPresence(boot.joinMode, false);
@@ -8454,12 +8683,13 @@ async function main(): Promise<void> {
   if (!sessionControlBlocked) {
     roomEntered = true;
     leaveSpaceButton.disabled = false;
+    syncAudioControls();
   }
 
   if (avatarSandboxEnabled) {
     avatarPresetLabel.textContent = "Avatar Sandbox";
     joinAudioButton.disabled = true;
-    muteButton.disabled = true;
+    leaveAudioButton.disabled = true;
     startShareButton.disabled = true;
     stopShareButton.disabled = true;
     setStatus("Avatar sandbox ready");
@@ -8571,7 +8801,7 @@ async function main(): Promise<void> {
     shareMockEnabled,
     elements: {
       joinAudioButton,
-      muteButton,
+      leaveAudioButton,
       startShareButton
     },
     setStatus,
@@ -8593,15 +8823,19 @@ async function main(): Promise<void> {
   })) {
     passiveMediaRequired = transitionPassiveMediaOwnership(passiveMediaRequired, "startup-requested");
     clearMediaRoomIdleDisconnect();
+    const audioTicket = microphonePublicationOperation.epoch();
     void ensureMediaRoom().then((room) => {
+      if (!isCurrentAudioRoom(room)) return;
       passiveMediaRequired = transitionPassiveMediaOwnership(passiveMediaRequired, "startup-succeeded");
       reconcileMediaRoomIdleDisconnect(room, "passive_media_required");
+      if (audioTicket !== microphonePublicationOperation.epoch() || audioActionInFlight || audioSessionJoined || voicePlaybackDisabled) return;
       clearAudioIssue({ key: "status.joinedAs", params: { name: displayName } });
       debugState.audioState = "connected-passive";
       void reportDiagnostics("media_connected_passive");
     }).catch((error: unknown) => {
       passiveMediaRequired = transitionPassiveMediaOwnership(passiveMediaRequired, "startup-failed");
       reconcileMediaRoomIdleDisconnect(livekitRoom, "passive_media_startup_failed_idle");
+      if (audioTicket !== microphonePublicationOperation.epoch() || spaceLeaving || sessionControlBlocked || audioActionInFlight || audioSessionJoined) return;
       console.error(error);
       const issue = classifyMediaError(error);
       if (runtimeUiState.issueCode === "room_state_failed" || runtimeUiState.issueCode === "xr_enter_failed" || runtimeUiState.roomStateMode === "api_fallback") {
@@ -8661,7 +8895,7 @@ async function main(): Promise<void> {
   });
   updateVrButtonState();
   if (runtimeFlags.enterVr) {
-    document.getElementById("primary-controls")?.appendChild(vrButton);
+    document.getElementById("meeting-scene-actions")?.appendChild(vrButton);
   }
   if (runtimeFlags.enterVr && !getEnterVrVisibility(xrSupport, runtimeFlags.enterVr)) {
     const issue = getRuntimeIssue("xr_unavailable");
@@ -8711,11 +8945,21 @@ const sessionUpgradeUi = mountSessionUpgradeUi({
       void renderer.xr.getSession()?.end().catch(() => undefined);
     }
   },
-  confirmDiscard: () => window.confirm("The browser could not retain your note draft. Copy or download it first. Update anyway?")
+  confirmDiscard: () => window.confirm(t("notes.updateWithoutDraft"))
 });
+onLocaleChange(() => { syncNotesAccessUi(); renderHostControls(); syncRemoteMicStatus(); });
 
 meetingNavigation = createMeetingNavigationRuntime({
-  document, selectSurface: selectMediaSurface, authority: peopleAuthority,
+  document, selectSurface: selectMediaSurface, authority: peopleAuthority, participantCommands, offlinePresenter,
+  requestHostAction: (action, target, button) => hostBindings?.request(action, target, button),
+  handOffSceneInput(destination) {
+    clearRuntimeKeyboardState(keyState);
+    if (destination === "scene") {
+      // A direct pointerdown on a remote browser can set this before the canvas gains DOM focus.
+      debugState.surfaceInput.focusedSurfaceId = null;
+    }
+    if (document.pointerLockElement) document.exitPointerLock();
+  },
   context: () => ({
     admitted: Boolean(roomStateAccessToken), blocked: sessionControlBlocked || Boolean(runtimeSessionGate.reason),
     connected: roomStateConnected, permissions: debugState.access.permissions,
@@ -8723,9 +8967,9 @@ meetingNavigation = createMeetingNavigationRuntime({
       documents: roomDocumentsEnabled(), notes: runtimeFlags.notesEnabled, hostControls: runtimeFlags.hostControlsEnabled },
     capabilities: { microphone: audioMockEnabled || browserMediaCapabilities.audioInput.supported,
       screenCapture: shareMockEnabled || browserMediaCapabilities.screenShare.supported, speakerSelection: supportsAudioOutputSelection() },
-    audioJoined: audioSessionJoined, audioBusy: audioActionInFlight || mediaRoomTransitionInFlight,
+    audioJoined: audioSessionJoined, audioBusy: audioActionInFlight || audioReconnecting || mediaRoomTransitionInFlight || audioDisabling,
     documentSelected: Boolean(selectedDocument()), documentDisplayable: ["pdf", "image", "video"].includes(selectedDocument()?.metadata?.kind ?? ""),
-    canManagePeople: canManageHostControls(), participantSelected: Boolean(hostParticipantSelect.value),
+    canManagePeople: canManageHostControls(),
     selectedSurfaceId: selectedMediaSurfaceId, localParticipantId: participantId,
     toolReasons: meetingToolReasons(),
     physicalSurfaceIds: new Set([...mediaSurfaceViews].filter(([, surface]) => surface.object.visible).map(([id]) => id)),
@@ -8741,7 +8985,11 @@ void main().catch((error: unknown) => {
       try { roomIdentityTab.rememberWaiting(error.waitingCredential); } catch { /* invalid proof is never stored */ }
     }
     const message = describeRoomAccessError(error);
-    showRoomEnded(error.reason);
+    if (error.initialIdentityRequired && !roomStateAccessToken) {
+      showRoomEnded("identity_invitation_required");
+      sessionUpgradeUi.mountRecovery(mustElement("#room-access-recovery"), true);
+      roomRecoveryCredential.focus();
+    } else showRoomEnded(error.reason);
     setStatus(message);
     guestAccessLineEl.textContent = error.accessRequestId
       ? t("access.request", { message, requestId: error.accessRequestId })

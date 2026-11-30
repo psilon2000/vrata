@@ -2,17 +2,39 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Vrata Room</title>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
     <dialog id="meeting-replace-dialog" class="meeting-replace-dialog" aria-labelledby="meeting-replace-title" aria-describedby="meeting-replace-explanation">
-      <h2 id="meeting-replace-title">Replace surface content?</h2>
+      <h2 id="meeting-replace-title" data-i18n="meeting.replace.title">Replace surface content?</h2>
       <p id="meeting-replace-explanation"></p>
       <div class="controls">
-        <button id="meeting-replace-cancel" type="button" autofocus>Keep current content</button>
+        <button id="meeting-replace-cancel" type="button" data-i18n="meeting.replace.cancel" autofocus>Keep current content</button>
         <button id="meeting-replace-confirm" type="button">Stop and replace</button>
+      </div>
+    </dialog>
+    <dialog id="meeting-departure" class="meeting-replace-dialog" aria-labelledby="meeting-departure-title"
+      aria-describedby="meeting-departure-scope">
+      <h2 id="meeting-departure-title"></h2>
+      <p id="meeting-departure-scope" data-i18n="departure.scope">Only you will leave. The meeting continues for everyone else.</p>
+      <p id="meeting-departure-capture" data-i18n="departure.capture" hidden>Your screen share will stop.</p>
+      <p id="meeting-departure-note" hidden></p>
+      <p id="meeting-departure-status" role="status"></p>
+      <div class="controls">
+        <button id="meeting-departure-cancel" type="button" data-i18n="departure.cancel" autofocus>Stay in the room</button>
+        <button id="meeting-departure-confirm" type="button"></button>
+        <button id="meeting-departure-download" type="button" data-i18n="departure.download" hidden>Download a copy</button>
+        <button id="meeting-departure-copy-confirmed" type="button" hidden></button>
+      </div>
+    </dialog>
+    <dialog id="host-action-dialog" class="meeting-replace-dialog" aria-labelledby="host-action-title" aria-describedby="host-action-question">
+      <h2 id="host-action-title" data-i18n="people.confirmTitle">Confirm meeting action</h2>
+      <p id="host-action-question"></p>
+      <div class="controls compact-controls">
+        <button id="host-action-cancel" type="button" data-i18n="people.cancel" autofocus>Cancel</button>
+        <button id="host-action-confirm" type="button"></button>
       </div>
     </dialog>
     <dialog id="session-upgrade-dialog" aria-labelledby="session-upgrade-title" aria-describedby="session-upgrade-message">
@@ -54,6 +76,8 @@
           <div class="brand">Vrata</div>
           <h1 id="room-access-ended-title" data-room-access-ended-title>This room has ended</h1>
           <p class="guest-onboarding-copy" data-room-access-ended-message></p>
+          <div id="room-access-recovery"></div>
+          <div id="room-access-drafts"></div>
           <div class="guest-onboarding-actions">
             <a id="room-access-ended-back" class="button-link" hidden data-i18n="ended.back">Back to Vrata</a>
           </div>
@@ -80,135 +104,198 @@
           </div>
         </div>
       </section>
-      <details class="hud" open>
-        <summary class="hud-summary">
-          <span class="brand">Vrata</span>
-        </summary>
-        <div class="hud-body">
-          <button id="stand-up" class="stand-up-button" type="button" hidden data-i18n="audio.standUp">Stand up</button>
-          <div class="hud-content">
-          <div class="room-actions">
-            <button id="leave-space" type="button" disabled data-i18n="leave.button">Leave the space</button>
-            <select id="language-select" class="language-select" data-i18n-aria-label="language.label" aria-label="Language">
-              <option value="ru">Русский</option>
-              <option value="en">English</option>
-            </select>
+      <div id="meeting-shell">
+        <header class="meeting-header">
+          <div class="meeting-identity">
+            <h1 id="meeting-room-title" data-i18n="room.loading">Loading room...</h1>
+            <span id="meeting-self-role" hidden></span>
           </div>
+          <div id="meeting-scene-actions">
+            <button id="stand-up" type="button" hidden data-i18n="audio.standUp">Stand up</button>
+          </div>
+        </header>
+        <div class="meeting-shows">
+          <details id="meeting-active-shows" hidden>
+            <summary></summary>
+            <ul id="meeting-active-shows-list"></ul>
+          </details>
+          <p id="meeting-show-stop-status" class="meeting-tool-status" role="status"></p>
+        </div>
+        <div class="meeting-workspace">
           <nav id="meeting-nav" class="meeting-nav" aria-label="Meeting tools" data-i18n-aria-label="nav.label">
-            <button id="meeting-nav-audio" type="button" aria-controls="meeting-audio" data-i18n="nav.audio">Audio</button>
-            <button id="meeting-nav-present" type="button" aria-controls="meeting-present" data-i18n="nav.present">Present</button>
-            <button id="meeting-nav-board" type="button" aria-controls="meeting-board" data-i18n="nav.board">Board</button>
-            <button id="meeting-nav-notes" type="button" aria-controls="meeting-notes" data-i18n="nav.notes">Notes</button>
-            <button id="meeting-nav-people" type="button" aria-controls="meeting-people" data-i18n="nav.people">People</button>
+            <div class="meeting-panel-header meeting-compact-only">
+              <h2 id="meeting-nav-heading" tabindex="-1" data-i18n="nav.tools">Tools</h2>
+              <button id="meeting-list-close" type="button" aria-label="Close tools" data-i18n-aria-label="nav.closeTools">×</button>
+            </div>
+            <button id="meeting-nav-present" type="button" aria-controls="meeting-present" aria-expanded="false"><span aria-hidden="true" class="meeting-icon meeting-icon-present"></span><span data-i18n="nav.present">Present</span></button>
+            <button id="meeting-nav-board" type="button" aria-controls="meeting-board" aria-expanded="false"><span aria-hidden="true" class="meeting-icon meeting-icon-board"></span><span data-i18n="nav.board">Board</span></button>
+            <button id="meeting-nav-notes" type="button" aria-controls="meeting-notes" aria-expanded="false"><span aria-hidden="true" class="meeting-icon meeting-icon-notes"></span><span data-i18n="nav.notes">Notes</span></button>
+            <button id="meeting-nav-people" type="button" aria-controls="meeting-people" aria-expanded="false"><span aria-hidden="true" class="meeting-icon meeting-icon-people"></span><span data-i18n="nav.people">People</span></button>
+            <div class="meeting-room-nav">
+              <button id="meeting-nav-room" type="button" aria-controls="meeting-advanced" aria-expanded="false"><span aria-hidden="true" class="meeting-icon meeting-icon-room"></span><span data-i18n="nav.room">Room</span></button>
+            </div>
           </nav>
-          <p id="meeting-transition-status" class="meeting-tool-status" role="status" aria-live="polite" aria-busy="false"></p>
+          <div id="meeting-work-panel" class="meeting-work-panel" hidden>
+            <div class="meeting-panel-header">
+              <button id="meeting-panel-back" type="button" class="meeting-compact-only" aria-label="Back to tools" data-i18n-aria-label="nav.back">‹</button>
+              <h2 id="meeting-panel-heading" tabindex="-1"></h2>
+              <button id="meeting-panel-close" type="button" aria-label="Close panel" data-i18n-aria-label="nav.close">×</button>
+            </div>
+            <div id="meeting-panel-scroll" class="meeting-panel-scroll">
+              <label id="meeting-surface-picker" class="surface-picker" for="media-surface-select" hidden>
+                <span data-i18n="nav.surface">Surface</span>
+                <select id="media-surface-select" disabled>
+                  <option value="debug-main">Main screen</option>
+                </select>
+              </label>
+          <section id="meeting-advanced" class="meeting-panel" aria-labelledby="meeting-panel-heading" hidden>
           <div class="room-meta">
-            <h1 id="room-name">Loading room...</h1>
+            <div id="room-name">Loading room...</div>
             <div id="status-line">Connecting...</div>
             <div id="branding-line"></div>
             <div id="room-state-line"></div>
             <div id="report-line" hidden></div>
-            <a id="diagnostics-link" class="diagnostics-link" href="/diagnostics?roomId=demo-room" target="_blank" rel="noreferrer">Connectivity diagnostics</a>
+            <a id="diagnostics-link" class="diagnostics-link" href="/diagnostics?roomId=demo-room" target="_blank" rel="noreferrer" data-i18n="room.diagnostics">Connectivity diagnostics</a>
             <div id="guest-access-line"></div>
             <div id="compatibility-status" class="audio-device-status">Checking compatibility...</div>
+            <label for="language-select" data-i18n="language.label">Language</label>
+            <select id="language-select" class="language-select">
+              <option value="ru">Русский</option>
+              <option value="en">English</option>
+            </select>
           </div>
           <section id="room-plugin-statuses" class="attributions-panel" aria-labelledby="room-plugin-statuses-title" hidden>
-            <div id="room-plugin-statuses-title" class="attributions-title">Room behaviors</div>
+            <div id="room-plugin-statuses-title" class="attributions-title" data-i18n="room.behaviors">Room behaviors</div>
             <div id="room-plugin-status-list" role="status" aria-live="polite"></div>
             <label id="room-plugin-seat-choice" class="room-plugin-seat-choice" hidden>
               <input id="room-plugin-seat-choice-input" type="checkbox" checked />
-              Let room behaviors seat me automatically when I enter
+              <span data-i18n="room.autoSeat">Let room behaviors seat me automatically when I enter</span>
             </label>
           </section>
           <div id="scene-attributions" class="attributions-panel" hidden>
-            <div class="attributions-title">Scene credits</div>
+            <div class="attributions-title" data-i18n="room.credits">Scene credits</div>
             <ul id="scene-attributions-list"></ul>
           </div>
           <div class="space-picker">
-            <label for="space-select">Space</label>
+            <label for="space-select" data-i18n="departure.space">Space</label>
             <select id="space-select" disabled>
               <option>Loading spaces...</option>
             </select>
-            <button id="open-personal-room" type="button" disabled>Open my room</button>
+            <button id="open-personal-room" type="button" data-i18n="departure.personalRoom" disabled>Open my room</button>
             <div id="space-select-status" class="space-select-status">Loading spaces...</div>
           </div>
           <details id="room-recovery-panel" class="room-recovery-panel">
-            <summary>Recover room access</summary>
-            <label for="room-recovery-credential">Administrator recovery code</label>
+            <summary data-i18n="people.recovery">Recover room access</summary>
+            <label for="room-recovery-credential" data-i18n="people.recoveryCode">Administrator recovery code</label>
             <input id="room-recovery-credential" type="password" autocomplete="off" spellcheck="false" />
-            <button id="room-recovery-submit" type="button">Restore access</button>
+            <button id="room-recovery-submit" type="button" data-i18n="people.recoverySubmit">Restore access</button>
             <p id="room-recovery-status" role="status"></p>
           </details>
-          <section id="session-upgrade-drafts" hidden aria-labelledby="session-upgrade-drafts-title">
-              <h2 id="session-upgrade-drafts-title">Local note drafts</h2>
-              <p id="session-upgrade-draft-status" role="status"></p>
-              <div id="session-upgrade-draft-list"></div>
-              <button id="session-upgrade-discard-drafts" type="button">Discard local drafts</button>
+          <section id="room-plugin-author" class="host-controls-panel room-plugin-author" aria-labelledby="room-plugin-author-title" hidden>
+            <div id="room-plugin-author-title" class="host-controls-title" data-i18n="room.behaviors">Room behaviors</div>
+            <p class="audio-device-status" data-i18n="room.pluginHint">Packages run in an isolated sandbox without network or page access. Enable only a version whose permissions you accept for this room.</p>
+            <label for="room-plugin-upload-input" data-i18n="room.pluginPackage">Plugin package (.vrata-plugin.json, up to 1 MiB)</label>
+            <input id="room-plugin-upload-input" type="file" accept=".json,application/json,application/octet-stream" />
+            <button id="room-plugin-upload-button" type="button" disabled data-i18n="room.pluginUpload">Upload package</button>
+            <p id="room-plugin-author-message" class="meeting-tool-status" role="status" aria-live="polite"></p>
+            <div id="room-plugin-author-list"></div>
           </section>
-          <details id="meeting-notes" class="meeting-panel" open>
-            <summary><h2>Notes</h2></summary>
+          <div id="avatar-sandbox-panel" class="avatar-sandbox" hidden>
+            <label for="avatar-preset-select">Avatar Sandbox</label>
+            <select id="avatar-preset-select" disabled>
+              <option>Loading presets...</option>
+            </select>
+            <div id="avatar-sandbox-status" class="avatar-sandbox-status">Sandbox idle</div>
+          </div>
+          <div id="xr-debug-panel" class="audio-device-status" hidden></div>
+          <pre id="debug-panel" hidden></pre>
+          <div class="help">
+            <div data-i18n="help.move">WASD or arrows - move</div>
+            <div data-i18n="help.sprint">Hold Shift - sprint</div>
+            <div data-i18n="help.look">Drag mouse - look around</div>
+            <div data-i18n="help.mobile">Mobile: left drag - move, right drag - look</div>
+            <div data-i18n="help.panel">To move with the keyboard, return to the scene</div>
+            <div data-i18n="help.vr">VR: left stick move, right stick snap turn, B or Y - menu</div>
+          </div>
+          <section id="host-controls" class="host-controls-panel" aria-labelledby="host-controls-title" hidden>
+            <h3 id="host-controls-title" class="host-controls-title" data-i18n="people.manage">Manage meeting</h3>
+            <p id="host-controls-status" class="audio-device-status" role="status"></p>
+            <div class="controls compact-controls">
+              <button id="lock-room" type="button" disabled data-i18n="people.action.lock">Lock entry</button>
+              <button id="unlock-room" type="button" disabled data-i18n="people.action.unlock">Unlock entry</button>
+              <button id="end-session" type="button" disabled data-i18n="people.action.end">End for everyone</button>
+            </div>
+            <p class="audio-device-status" data-i18n="people.lockHint">Locking entry prevents new joins. People already here can stay.</p>
+          </section>
+          </section>
+          <section id="meeting-notes" class="meeting-panel" aria-labelledby="meeting-panel-heading" hidden>
             <p id="meeting-notes-status" class="meeting-tool-status"></p>
           <div id="notes-panel" class="notes-panel">
-            <div class="notes-title">Notes</div>
-            <label for="notes-scope-select">Scope</label>
+            <label for="notes-scope-select" data-i18n="nav.notesScope">Scope</label>
             <select id="notes-scope-select">
-              <option value="shared">Shared room note</option>
-              <option value="private">My private note</option>
+              <option value="private" data-i18n="nav.notesPrivate">My private note</option>
+              <option value="shared" data-i18n="nav.notesShared">Shared room note</option>
             </select>
-            <textarea id="notes-editor" rows="7" maxlength="20000" placeholder="Write Markdown or plain text notes..."></textarea>
+            <p id="notes-audience" class="audio-device-status"></p>
+            <textarea id="notes-editor" rows="7" maxlength="20000" placeholder="Write Markdown or plain text notes..." data-i18n-placeholder="nav.notesPlaceholder" aria-label="Note text" data-i18n-aria-label="nav.notesEditor" aria-describedby="notes-audience" disabled></textarea>
             <div class="notes-actions">
-              <button id="notes-retry-save" type="button" hidden>Retry save</button>
+              <button id="notes-retry-save" type="button" hidden data-i18n="notes.retry">Retry save</button>
               <div id="notes-status" class="audio-device-status" role="status" aria-live="polite">Notes loading...</div>
             </div>
-            <div class="notes-history">
-              <label for="notes-version-select">History</label>
-              <select id="notes-version-select" disabled>
+            <details class="notes-history">
+              <summary id="notes-history-label">History and export</summary>
+              <select id="notes-version-select" aria-labelledby="notes-history-label" disabled>
                 <option value="">No versions</option>
               </select>
               <div class="notes-actions compact-controls">
                 <button id="notes-restore-version" type="button" disabled>Restore version</button>
                 <button id="notes-export-markdown" type="button" disabled>Export Markdown</button>
                 <button id="notes-export-json" type="button" disabled>Export JSON</button>
-                <button id="notes-export-room-json" type="button" disabled>Export room JSON</button>
+                <button id="notes-export-room-json" type="button" disabled data-i18n="notes.archive">Export room archive (shared and my private notes)</button>
               </div>
-            </div>
-            <div class="notes-preview-title">Preview</div>
-            <div id="notes-preview" class="notes-preview" aria-live="polite"></div>
+            </details>
+            <div class="notes-preview-title" data-i18n="nav.notesPreview">Preview</div>
+            <div id="notes-preview" class="notes-preview"></div>
           </div>
-          </details>
-          <details id="meeting-present" class="meeting-panel" open>
-            <summary><h2>Present</h2></summary>
+          <section id="session-upgrade-drafts" hidden aria-labelledby="session-upgrade-drafts-title">
+            <h3 id="session-upgrade-drafts-title" data-i18n="notes.drafts">Recover local note drafts</h3>
+            <p id="session-upgrade-draft-status" role="status"></p>
+            <div id="session-upgrade-draft-list"></div>
+            <button id="session-upgrade-discard-drafts" type="button" data-i18n="notes.discardDrafts">Discard local drafts</button>
+          </section>
+          </section>
+          <section id="meeting-present" class="meeting-panel" aria-labelledby="meeting-panel-heading" hidden>
             <p id="meeting-present-status" class="meeting-tool-status"></p>
             <p id="meeting-presentation-target" class="meeting-target-status"></p>
             <button id="meeting-use-presentation-surface" type="button" aria-describedby="meeting-presentation-target" hidden>Use presentation surface</button>
           <div id="documents-panel" class="documents-panel" hidden>
-            <div class="documents-title">Documents</div>
-            <label for="document-upload-input">Upload PDF, image, video, or text</label>
+            <div class="documents-title" data-i18n="meeting.media.library">Room library</div>
+            <label for="document-upload-input" data-i18n="meeting.media.import">Upload PDF, image, video, or text</label>
             <input id="document-upload-input" type="file" aria-describedby="document-upload-policy" accept="application/pdf,image/png,image/jpeg,image/webp,video/mp4,video/webm,text/plain,.pdf,.png,.jpg,.jpeg,.webp,.mp4,.webm,.txt" />
             <p id="document-upload-policy" class="document-upload-policy">Checking server upload limits…</p>
-            <button id="document-upload-button" type="button">Upload document</button>
-            <label for="document-select">Room library</label>
+            <button id="document-upload-button" type="button" data-i18n="meeting.media.upload">Upload document</button>
+            <label for="document-select" data-i18n="meeting.media.library">Room library</label>
             <select id="document-select" disabled>
               <option value="">No documents</option>
             </select>
             <div class="documents-actions">
-              <button id="document-download-button" type="button" disabled>Download selected</button>
-              <button id="document-surface-button" type="button" disabled>Select for surface</button>
-              <button id="document-delete-button" type="button" disabled>Delete selected</button>
-              <button id="document-refresh-button" type="button">Refresh library</button>
+              <button id="document-download-button" type="button" disabled data-i18n="meeting.media.download">Download selected</button>
+              <button id="document-delete-button" type="button" disabled data-i18n="meeting.media.delete">Delete selected</button>
+              <button id="document-refresh-button" type="button" data-i18n="meeting.media.refresh">Refresh library</button>
             </div>
+            <button id="document-surface-button" type="button" disabled>Select for surface</button>
             <progress id="document-operation-progress" aria-label="Document operation" hidden></progress>
             <div id="document-status" class="audio-device-status" role="status" aria-live="polite">Documents loading...</div>
             <div id="presentation-controls" class="presentation-controls" hidden>
-              <div class="presentation-controls-title">PDF presentation</div>
+              <div class="presentation-controls-title" data-i18n="meeting.replace.pdf">PDF presentation</div>
               <div class="documents-actions">
-                <button id="presentation-prev" type="button" disabled>Previous</button>
+                <button id="presentation-prev" type="button" disabled data-i18n="meeting.media.prev">Previous</button>
                 <span id="presentation-page-label">Page 1 / 1</span>
-                <button id="presentation-next" type="button" disabled>Next</button>
+                <button id="presentation-next" type="button" disabled data-i18n="meeting.media.next">Next</button>
                 <button id="presentation-large" type="button" disabled aria-pressed="false">Large mode</button>
-                <button id="presentation-stop" type="button" disabled>Stop presentation</button>
+                <button id="presentation-stop" type="button" disabled data-i18n="meeting.media.pdfStop">Stop presentation</button>
               </div>
-              <div id="presentation-thumbnails" class="presentation-thumbnails" aria-label="Slide thumbnails"></div>
+              <div id="presentation-thumbnails" class="presentation-thumbnails" aria-label="Slide thumbnails" data-i18n-aria-label="meeting.media.slides"></div>
               <div id="presentation-status" class="audio-device-status" role="status" aria-live="polite">Presentation idle</div>
             </div>
             <div id="document-media-controls" class="presentation-controls" hidden>
@@ -216,22 +303,17 @@
               <div class="documents-actions">
                 <button id="document-media-play" type="button" disabled>Play</button>
                 <button id="document-media-fit" type="button" disabled>Cover</button>
-                <label id="document-media-loop-label"><input id="document-media-loop" type="checkbox" disabled /> Loop</label>
-                <button id="document-media-stop" type="button" disabled>Stop media</button>
+                <label id="document-media-loop-label"><input id="document-media-loop" type="checkbox" disabled /> <span data-i18n="meeting.media.loop">Loop</span></label>
+                <button id="document-media-stop" type="button" disabled data-i18n="meeting.media.stop">Stop media</button>
               </div>
-              <input id="document-media-seek" type="range" min="0" max="1000" value="0" disabled aria-label="Video position" />
+              <input id="document-media-seek" type="range" min="0" max="1000" value="0" disabled aria-label="Video position" data-i18n-aria-label="meeting.media.videoPosition" />
               <div id="document-media-time" class="audio-device-status">00:00 / 00:00</div>
               <div id="document-media-status" class="audio-device-status" role="status" aria-live="polite">Media idle</div>
             </div>
           </div>
-          <div class="controls meeting-share-controls">
-            <label class="surface-picker" for="media-surface-select">Surface
-              <select id="media-surface-select" disabled>
-                <option value="debug-main">Main screen</option>
-              </select>
-            </label>
-            <button id="start-share" disabled>Start Share</button>
-            <button id="stop-share" disabled>Stop Share</button>
+           <div class="controls meeting-share-controls">
+             <button id="start-share" disabled>Start Share</button>
+            <button id="stop-share" disabled data-i18n="meeting.media.shareStop">Stop screen share</button>
           </div>
           <div id="surface-audio-control" class="surface-audio-control" hidden>
             <label class="surface-audio-toggle" for="surface-audio-enabled">
@@ -240,21 +322,29 @@
             </label>
             <div id="surface-audio-status" class="audio-device-status">Surface audio follows admin policy</div>
           </div>
-          </details>
-          <details id="meeting-audio" class="meeting-panel" open>
-            <summary><h2 data-i18n="audio.heading">Audio</h2></summary>
-            <p id="meeting-audio-status" class="meeting-tool-status"></p>
-          <div id="primary-controls" class="controls">
-            <button id="join-audio">Join Audio</button>
-            <button id="toggle-mute" disabled>Mute</button>
-            <button id="scene-sounds" type="button" aria-pressed="false" hidden>
+          <div id="remote-browser-control" class="remote-browser-panel" hidden>
+            <label for="remote-browser-url">Remote Browser URL <span id="remote-browser-experimental-badge" class="experimental-badge">Experimental</span></label>
+            <div class="remote-browser-row">
+              <input id="remote-browser-url" type="url" value="/remote-browser-demo.html" spellcheck="false" />
+              <button id="open-remote-browser" disabled>Open Browser</button>
+            </div>
+            <div class="controls compact-controls">
+              <button id="take-remote-browser-control" disabled>Take Control</button>
+              <button id="release-remote-browser-control" disabled>Release Control</button>
+              <button id="stop-remote-browser" disabled>Stop Browser</button>
+            </div>
+            <div id="remote-browser-status" class="audio-device-status">Remote browser idle</div>
+          </div>
+          </section>
+          <section id="meeting-audio" class="meeting-panel" aria-labelledby="meeting-panel-heading" hidden>
+             <p id="meeting-audio-status" class="meeting-tool-status"></p>
+             <button id="scene-sounds" type="button" aria-pressed="false" hidden>
               <span data-i18n="audio.sceneSounds">Scene sounds</span>
               <span class="scene-sounds-state" aria-hidden="true">
                 <span data-scene-sounds-state="off" data-i18n="audio.sceneSoundsOff">Off</span>
                 <span data-scene-sounds-state="on" data-i18n="audio.sceneSoundsOn">On</span>
               </span>
             </button>
-          </div>
           <div class="audio-panel">
             <label for="mic-select" data-i18n="audio.microphone">Microphone</label>
             <select id="mic-select">
@@ -276,111 +366,59 @@
               <span data-i18n="audio.speakerLevel">Speaker level</span>
               <div class="audio-meter"><div id="speaker-level-fill" class="audio-meter-fill"></div></div>
             </div>
-            <div id="audio-device-status" class="audio-device-status">Audio devices idle</div>
+            <div id="audio-device-status" class="audio-device-status"></div>
+            <button id="leave-audio" type="button" data-i18n="audio.leave" disabled>Disconnect audio</button>
           </div>
-          </details>
-          <details id="meeting-board" class="meeting-panel" open>
-            <summary><h2>Board</h2></summary>
+          </section>
+          <section id="meeting-board" class="meeting-panel" aria-labelledby="meeting-panel-heading" hidden>
             <p id="meeting-board-status" class="meeting-tool-status"></p>
             <p id="meeting-board-target" class="meeting-target-status"></p>
             <button id="meeting-use-board-surface" type="button" aria-describedby="meeting-board-target" hidden>Use board surface</button>
+            <p id="meeting-drawing-status" class="meeting-tool-status"></p>
           <div class="controls">
-            <button id="start-whiteboard" disabled>Start Board</button>
+            <button id="start-whiteboard" disabled data-i18n="meeting.board.start">Start Board</button>
             <button id="draw-whiteboard" disabled aria-pressed="false">Draw: Off</button>
-            <button id="clear-whiteboard" disabled>Clear Board</button>
-            <button id="stop-whiteboard" disabled>Stop Board</button>
-            <button id="start-markdown-board" disabled>Start Sticky Board</button>
+            <button id="clear-whiteboard" disabled data-i18n="meeting.board.clear">Clear whiteboard</button>
+            <button id="stop-whiteboard" disabled data-i18n="meeting.board.stop">Stop Board</button>
+            <button id="start-markdown-board" disabled data-i18n="meeting.board.stickyStart">Start Sticky Board</button>
           </div>
           <div id="markdown-board-control" class="markdown-board-panel" hidden>
-            <label for="markdown-board-note-text">Sticky note Markdown</label>
+            <label for="markdown-board-note-text" data-i18n="meeting.board.stickyText">Sticky note Markdown</label>
             <textarea id="markdown-board-note-text" rows="3" maxlength="2000" placeholder="# Decision\n- next step"></textarea>
             <div class="controls compact-controls">
-              <button id="add-sticky-note" type="button" disabled>Add Note</button>
-              <button id="update-sticky-note" type="button" disabled>Update Last</button>
-              <button id="move-sticky-note" type="button" disabled>Move Last</button>
-              <button id="delete-sticky-note" type="button" disabled>Delete Last</button>
-              <button id="stop-markdown-board" type="button" disabled>Stop Sticky Board</button>
+              <button id="add-sticky-note" type="button" disabled data-i18n="meeting.board.stickyAdd">Add Note</button>
+              <button id="update-sticky-note" type="button" disabled data-i18n="meeting.board.stickyUpdateLast">Update Last</button>
+              <button id="move-sticky-note" type="button" disabled data-i18n="meeting.board.stickyMoveLast">Move Last</button>
+              <button id="delete-sticky-note" type="button" disabled data-i18n="meeting.board.stickyDeleteLast">Delete Last</button>
+              <button id="stop-markdown-board" type="button" disabled data-i18n="meeting.board.stickyStop">Stop Sticky Board</button>
             </div>
             <div id="markdown-board-status" class="audio-device-status" role="status" aria-live="polite">Sticky board idle</div>
           </div>
-          </details>
-          <details id="meeting-people" class="meeting-panel" open>
-            <summary><h2>People</h2></summary>
+          </section>
+          <section id="meeting-people" class="meeting-panel" aria-labelledby="meeting-panel-heading" hidden>
             <p id="meeting-people-status" class="meeting-tool-status"></p>
             <p id="meeting-people-count" class="meeting-target-status">Joining room…</p>
-            <ul id="meeting-people-list" class="meeting-people-list" aria-label="Participants"></ul>
+            <ul id="meeting-people-list" class="meeting-people-list" aria-label="Participants" data-i18n-aria-label="nav.people"></ul>
             <div id="presenter-line">Presenter: none</div>
             <div id="remote-mic-status" class="audio-device-status">Remote microphones idle</div>
-          <div id="host-controls" class="host-controls-panel" hidden>
-            <div class="host-controls-title">Host Controls</div>
-            <div id="host-controls-status" class="audio-device-status">Host controls idle</div>
-            <div class="controls compact-controls">
-              <button id="lock-room" disabled>Lock Room</button>
-              <button id="unlock-room" disabled>Unlock Room</button>
-              <button id="end-session" disabled>End Session</button>
-            </div>
-            <label for="host-participant-select">Participant</label>
-            <select id="host-participant-select" disabled>
-              <option value="">No participants</option>
-            </select>
-            <div class="controls compact-controls">
-              <button id="remove-participant" disabled>Remove</button>
-              <button id="transfer-host" disabled>Transfer Host</button>
-              <button id="transfer-owner" hidden disabled>Transfer Ownership</button>
-              <button id="grant-presenter" disabled title="Allow the selected participant to show documents and share their screen">Give presenting access</button>
-              <button id="revoke-presenter" disabled title="Stop screen sharing and take back control; the shared PDF can stay visible">Take back presenting access</button>
-            </div>
-          </div>
-          </details>
-          <details id="meeting-advanced" class="meeting-panel" open>
-            <summary><h2>More tools and details</h2></summary>
-          <section id="room-plugin-author" class="host-controls-panel room-plugin-author" aria-labelledby="room-plugin-author-title" hidden>
-            <div id="room-plugin-author-title" class="host-controls-title">Room behaviors</div>
-            <p class="audio-device-status">Packages run in an isolated sandbox without network or page access. Enable only a version whose permissions you accept for this room.</p>
-            <label for="room-plugin-upload-input">Plugin package (.vrata-plugin.json, up to 1 MiB)</label>
-            <input id="room-plugin-upload-input" type="file" accept=".json,application/json,application/octet-stream" />
-            <button id="room-plugin-upload-button" type="button" disabled>Upload package</button>
-            <p id="room-plugin-author-message" class="meeting-tool-status" role="status" aria-live="polite"></p>
-            <div id="room-plugin-author-list"></div>
+            <p id="host-people-status" class="audio-device-status" role="status"></p>
           </section>
-          <div id="remote-browser-control" class="remote-browser-panel" hidden>
-            <label for="remote-browser-url">Remote Browser URL <span id="remote-browser-experimental-badge" class="experimental-badge">Experimental</span></label>
-            <div class="remote-browser-row">
-              <input id="remote-browser-url" type="url" value="/remote-browser-demo.html" spellcheck="false" />
-              <button id="open-remote-browser" disabled>Open Browser</button>
             </div>
-            <div class="controls compact-controls">
-              <button id="take-remote-browser-control" disabled>Take Control</button>
-              <button id="release-remote-browser-control" disabled>Release Control</button>
-              <button id="stop-remote-browser" disabled>Stop Browser</button>
-            </div>
-            <div id="remote-browser-status" class="audio-device-status">Remote browser idle</div>
-          </div>
-          <div id="avatar-sandbox-panel" class="avatar-sandbox" hidden>
-            <label for="avatar-preset-select">Avatar Sandbox</label>
-            <select id="avatar-preset-select" disabled>
-              <option>Loading presets...</option>
-            </select>
-            <div id="avatar-sandbox-status" class="avatar-sandbox-status">Sandbox idle</div>
-          </div>
-          <div id="xr-debug-panel" class="audio-device-status" hidden></div>
-          <pre id="debug-panel" hidden></pre>
-          <div class="help">
-            <div data-i18n="help.move">WASD or arrows - move</div>
-            <div data-i18n="help.sprint">Hold Shift - sprint</div>
-            <div data-i18n="help.look">Drag mouse - look around</div>
-            <div data-i18n="help.mobile">Mobile: left drag - move, right drag - look</div>
-            <div data-i18n="help.panel">Tap panel title - show or hide controls</div>
-            <div data-i18n="help.vr">VR: left stick move, right stick snap turn, B or Y - menu</div>
-            <div>`?debug=1` shows diagnostics, `?bot=orbit` emulates second client</div>
-            <div>`?avatarsandbox=1` opens the technical avatar sandbox</div>
-          </div>
-          </details>
-          <div id="meeting-action-descriptions" class="visually-hidden"></div>
-          <div id="meeting-announcement" class="visually-hidden" role="status" aria-live="polite"></div>
+            <p id="meeting-transition-status" class="meeting-tool-status" role="status" aria-live="polite" aria-busy="false"></p>
+            <a id="meeting-to-scene" href="#scene" data-i18n="nav.toScene">Go to the scene</a>
           </div>
         </div>
-      </details>
+        <p id="meeting-notes-warning" role="status" hidden></p>
+        <div class="meeting-personal" role="group" aria-label="Personal controls" data-i18n-aria-label="nav.personal">
+          <button id="join-audio" type="button" aria-describedby="local-audio-status" disabled>Connect audio</button>
+          <button id="meeting-nav-audio" type="button" aria-controls="meeting-audio" aria-expanded="false"><span class="meeting-label-wide" data-i18n="nav.audioSettings">Audio settings</span><span class="meeting-compact-only" data-i18n="nav.audio">Audio</span></button>
+          <button id="meeting-tools-toggle" type="button" class="meeting-compact-only" aria-controls="meeting-nav" aria-expanded="false" data-i18n="nav.tools">Tools</button>
+          <button id="leave-space" type="button" disabled data-i18n="leave.button">Leave</button>
+          <span id="local-audio-status" class="visually-hidden" role="status"></span>
+        </div>
+        <div id="meeting-action-descriptions" hidden></div>
+        <div id="meeting-announcement" class="visually-hidden" role="status" aria-live="polite"></div>
+      </div>
       <div id="scene"></div>
     </div>
     <script type="module" src="/src/main.ts"></script>

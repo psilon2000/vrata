@@ -104,20 +104,16 @@ test("a scope changed during loading cannot edit the previous scope's content", 
   assert.equal(h.state.notesSaveState, "loading");
   assert.equal(h.elements.notesEditor.disabled, true);
   assert.deepEqual(h.calls[0].args, ["https://example.test", "room", "shared", "token-1"]);
-  h.state.activeNotesScope = "private";
   h.controls.token = "token-2";
-  const versions = [version()];
-  h.handlers.listRoomNoteVersions = async () => versions;
-  pending.resolve(note("loaded"));
+  h.handlers.fetchRoomNote = async () => ({ ...note("Personal"), scope: "private" });
+  await h.runtime.changeNotesScope("private");
+  pending.resolve(note("Late shared text"));
   await run;
-  assert.equal(h.elements.notesEditor.value, "loaded");
-  assert.equal(h.state.notesLastSavedContent, "loaded");
-  assert.equal(h.state.notesLastUpdatedAt, note().updatedAt);
+  assert.equal(h.elements.notesEditor.value, "Personal");
+  assert.equal(h.state.notesLastSavedContent, "Personal");
   assert.equal(h.state.notesSaveState, "ready");
-  assert.equal(h.state.notesVersions, versions);
-  assert.equal(h.elements.notesStatusEl.textContent, "Notes read-only");
-  assert.equal(h.elements.notesEditor.disabled, true);
-  assert.deepEqual(h.calls[1].args, ["https://example.test", "room", "private", "token-2"]);
+  assert.equal(h.elements.notesEditor.disabled, false);
+  assert.deepEqual(h.calls.map(call => call.args.slice(2)), [["shared", "token-1"], ["private", "token-2"], ["private", "token-2"]]);
   assert.ok(h.calls.every((call) => call.receiver === undefined));
 });
 
@@ -222,7 +218,7 @@ test("save preserves submitted content, refreshes history without waiting, and r
   assert.equal(h.state.notesSaveState, "saving");
   assert.deepEqual(h.calls[0].args, ["https://example.test", "room", "shared", "token-1", "submitted"]);
   h.elements.notesEditor.value = "new edit";
-  pending.resolve(note("server normalized", "saved-time"));
+  pending.resolve(note("submitted", "saved-time"));
   await run;
   assert.equal(h.state.notesLastSavedContent, "submitted");
   assert.equal(h.state.notesLastUpdatedAt, "saved-time");
@@ -236,7 +232,7 @@ test("save preserves submitted content, refreshes history without waiting, and r
 });
 
 for (const outcome of ["success", "failure"] as const) {
-  test(`superseded save ${outcome} is ignored`, async (t) => {
+  test(`new edits are sent after the previous save settles (${outcome})`, async (t) => {
     const h = notesHarness(t);
     const older = deferred<RuntimeNoteRecord>();
     h.elements.notesEditor.value = "old";
@@ -244,17 +240,57 @@ for (const outcome of ["success", "failure"] as const) {
     const oldRun = h.runtime.saveActiveNote();
     h.elements.notesEditor.value = "latest";
     h.handlers.saveRoomNote = async () => note("latest");
-    await h.runtime.saveActiveNote();
+    const newRun = h.runtime.saveActiveNote();
+    assert.equal(h.calls.filter(call => call.name === "saveRoomNote").length, 1);
     if (outcome === "success") older.resolve(note("old"));
     else older.reject(new Error("stale save"));
-    await oldRun;
+    await Promise.all([oldRun, newRun]);
     await settle();
     assert.equal(h.state.notesLastSavedContent, "latest");
     assert.equal(h.state.notesSaveState, "saved");
-    assert.equal(h.calls.filter((call) => call.name === "listRoomNoteVersions").length, 1);
-    assert.deepEqual(h.warnings, []);
+    assert.equal(h.calls.filter((call) => call.name === "listRoomNoteVersions").length, outcome === "success" ? 2 : 1);
+    assert.equal(h.warnings.length, outcome === "success" ? 0 : 1);
   });
 }
+
+test("departure retries the captured text after autosave, and ignores a newer edit until it is explicitly saved", async t => {
+  const h = notesHarness(t);
+  await h.runtime.changeNotesScope("private");
+  const older = deferred<RuntimeNoteRecord>();
+  h.elements.notesEditor.value = "old";
+  h.handlers.saveRoomNote = () => older.promise;
+  const oldSave = h.runtime.saveActiveNote();
+  h.elements.notesEditor.value = "intermediate";
+  const resume = h.runtime.pauseNotesAutosave();
+  const departure = h.runtime.saveDepartureNote(h.runtime.getUnsavedNote()!, () => true);
+  h.elements.notesEditor.value = "new";
+  older.resolve({ ...note("old"), scope: "private" });
+  await oldSave;
+  assert.equal(await departure, false);
+  assert.deepEqual(h.runtime.getUnsavedNote(), { scope: "private", content: "new" });
+  assert.equal(h.calls.filter(call => call.name === "saveRoomNote").length, 1);
+  h.handlers.saveRoomNote = async () => ({ ...note("new"), scope: "private" });
+  assert.equal(await h.runtime.saveDepartureNote(h.runtime.getUnsavedNote()!, () => true), true);
+  assert.deepEqual(h.calls.filter(call => call.name === "saveRoomNote").map(call => [call.args[2], call.args[4]]),
+    [["private", "old"], ["private", "new"]]);
+  resume(false);
+});
+
+test("a mismatched or lost save does not prove that the reverted text is saved", async t => {
+  const h = notesHarness(t);
+  await h.runtime.loadActiveNote();
+  const pending = deferred<RuntimeNoteRecord>();
+  h.elements.notesEditor.value = "attempted change";
+  h.handlers.saveRoomNote = () => pending.promise;
+  const write = h.runtime.saveActiveNote();
+  h.elements.notesEditor.value = "stored";
+  pending.resolve({ ...note("attempted change"), scope: "private" });
+  await write;
+  assert.deepEqual(h.runtime.getUnsavedNote(), { scope: "shared", content: "stored" });
+  h.handlers.saveRoomNote = async () => note("stored");
+  assert.equal(await h.runtime.saveDepartureNote(h.runtime.getUnsavedNote()!, () => true), true);
+  assert.equal(h.calls.filter(call => call.name === "saveRoomNote").length, 2);
+});
 
 for (const [error, expected] of [[new Error("save:a:b:c"), "save:a:b"], ["", "notes_error"], [0, "0"], [null, "null"]] as const) {
   test(`save failure retains original error normalization (${expected})`, async (t) => {
@@ -292,7 +328,7 @@ test("restore applies server content, save state and history after confirmation"
   assert.equal(h.state.notesLastSavedContent, "restored");
   assert.equal(h.state.notesSaveState, "saved");
   assert.equal(h.elements.notesStatusEl.textContent, "Notes version restored");
-  assert.deepEqual(h.confirmations, [`Restore notes version from ${new Date(version().createdAt).toLocaleString()}?`]);
+  assert.deepEqual(h.confirmations, [`Restore the version from ${new Date(version().createdAt).toLocaleString()}? Audience: Shared room note.`]);
 });
 
 test("restore request failure leaves unsaved text in the editor", async (t) => {
@@ -343,6 +379,23 @@ for (const format of ["markdown", "json", "room-json"] as const) {
     assert.equal(h.elements.notesStatusEl.textContent, `${format === "room-json" ? "Room notes" : "Notes"} exported: ${download.filename}`);
   });
 }
+
+test("ending the note session removes editor and history and prevents a late export from downloading", async t => {
+  const h = notesHarness(t);
+  await h.runtime.loadActiveNote();
+  const pending = deferred<{ blob: Blob; filename: string }>();
+  h.handlers.exportRoomNote = () => pending.promise;
+  const exported = h.runtime.exportActiveNote("markdown");
+  h.context.isSessionBlocked = () => true;
+  h.runtime.clearNotesSession();
+  pending.resolve({ blob: new Blob(["Old author's note"]), filename: "old.md" });
+  await exported;
+  assert.equal(h.elements.notesEditor.value, "");
+  assert.equal(h.elements.notesPreviewEl.children.length, 0);
+  assert.equal(h.state.notesVersions.length, 0);
+  assert.equal(h.downloads.length, 0);
+  assert.equal(h.state.notesExportInFlight, false);
+});
 
 for (const source of ["note-request", "archive-request", "download"] as const) {
   test(`export failure from ${source} retains diagnostics and clears busy state`, async (t) => {

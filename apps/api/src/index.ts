@@ -32,6 +32,7 @@ import {
 
 import {
   createStorage,
+  PostgresStorage,
   type AssetRecord,
   type RoomDocumentRecord,
   type RoomDocumentMetadata,
@@ -41,6 +42,8 @@ import {
   type TenantRecord,
   type WaitingRoomRequestRecord
 } from "./storage.js";
+import { parseSurfaceGuardInternal, parseSurfaceGuardWrite, readPublishedDocumentSurface, surfaceGuardInternalPath } from "./document-surface-guard-http.js";
+import { DocumentSurfaceCleanupPending } from "./document-surface-guard-storage.js";
 
 import {
   isDevRoleQueryAllowed,
@@ -1559,6 +1562,12 @@ function normalizeDocumentSurfaceId(input: unknown): string | null | undefined {
   return /^[A-Za-z0-9._:-]{1,80}$/.test(value) ? value : undefined;
 }
 
+function isPresentableDocument(document: RoomDocumentRecord): boolean {
+  const metadata = document.metadata;
+  return metadata?.kind === "pdf" ? Boolean(metadata.pageCount)
+    : (metadata?.kind === "image" || metadata?.kind === "video") && Boolean(metadata.widthPx && metadata.heightPx);
+}
+
 async function canReadRoomDetails(request: IncomingMessage, room: RoomRecord, options: { managedPrivate?: boolean } = {}): Promise<boolean> {
   // The record of a portal-managed room (its name and access window) is the customer's even when the room is unlisted;
   // the manifest stays readable for the runtime's boot.
@@ -2074,7 +2083,8 @@ async function cleanupDocumentMediaObjects(roomId: string, documentId: string): 
   }
   const response = await fetch(new URL(`/api/internal/rooms/${encodeURIComponent(roomId)}/documents/${encodeURIComponent(documentId)}/media-objects`, baseUrl), {
     method: "DELETE",
-    headers: getInternalServiceHeaders()
+    headers: getInternalServiceHeaders(),
+    signal: AbortSignal.timeout(10_000)
   });
   if (!response.ok) {
     throw new Error(`presentation_cleanup_failed:${response.status}`);
@@ -2478,6 +2488,49 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     const roomId = url.searchParams.get("roomId");
     const roomRequiresV2 = roomId ? await storage.hasRoomIdentityAuthority(roomId) : false;
     return json(response, 200, { minimumProtocolVersion, roomRequiresV2 });
+  }
+
+  if (method === "POST" && url.pathname === surfaceGuardInternalPath) {
+    if (!isAuthorizedInternalRequest(request)) return json(response, 403, { error: "forbidden" });
+    if (!(storage instanceof PostgresStorage) || !getInternalServiceToken()) return json(response, 200, { supported: false });
+    const input = parseSurfaceGuardInternal(await parseBody<unknown>(request).catch(() => null));
+    if (!input) return json(response, 400, { error: "invalid_surface_guard" });
+    if (input.action === "observe") return json(response, 200, { generation: await storage.readSurfaceHandlerGeneration() });
+    if (input.action === "activate") {
+      const generation = await storage.activateSurfaceHandler(input.observedGeneration, input.instanceId);
+      return generation ? json(response, 200, { generation }) : json(response, 409, { error: "surface_handler_replaced" });
+    }
+    const { effect } = input;
+    if (!effect) {
+      const status = await storage.markSurfaceChanges(input);
+      return json(response, status === "stale" ? 409 : 200, { status });
+    }
+    // The identity operation and the mark share one transaction: role and
+    // identity changes take the same parent room lock as the guarded effect.
+    const status = await (async () => {
+      if ("guard" in effect) {
+        return storage.withRoomIdentityEffect(effect.guard, async scoped => {
+          const room = await scoped.getRoom(input.roomId);
+          if (!room || getManagedAccessBlockReason(room)) return "selection_changed";
+          return scoped.markSurfaceChanges(input);
+        });
+      }
+      const room = await storage.getRoom(input.roomId);
+      if (!room) return "selection_changed";
+      return storage.withLegacyRoomEffect({ tenantId: room.tenantId, roomId: room.roomId }, {}, async scoped => {
+        const current = await scoped.getRoom(room.roomId);
+        const role = resolveEffectiveRoomRole(current, effect.actorId, effect.legacyRole);
+        if (!current || getSessionControlBlockReason(current, effect.actorId, role, true)
+          || !hasRoomPermission(getRoomPermissions(role), effect.permission)) return "selection_changed";
+        return scoped.markSurfaceChanges(input);
+      });
+    })().catch(error => {
+      if ((error instanceof IdentityStorageError && ["room_not_found", "room_blocked", "identity_not_active",
+        "identity_session_expired", "identity_forbidden"].includes(error.code))
+        || (error instanceof IdentityBoundaryError && error.reason === "identity_upgrade_required")) return "selection_changed";
+      throw error;
+    });
+    return json(response, status === "stale" || status === "selection_changed" ? 409 : 200, { status });
   }
 
   if (method === "POST" && url.pathname === REMOTE_BROWSER_ROOM_POLICY_PATH) {
@@ -3215,7 +3268,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     } finally { audit.settle(response); }
   }
 
-  const roomDocumentItemMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/documents\/([^/]+)(?:\/(download|presentation|content|surface))?$/);
+  const roomDocumentItemMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/documents\/([^/]+)(?:\/(download|presentation|content|surface|surface-guard))?$/);
   if ((method === "GET" || method === "DELETE" || method === "POST") && roomDocumentItemMatch) {
     if (!isDocumentsFeatureEnabled()) return json(response, 404, { error: "documents_disabled" });
     const roomId = decodeURIComponent(roomDocumentItemMatch[1]);
@@ -3342,19 +3395,50 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         return;
       }
 
-      if (method === "POST" && actionPath === "surface") {
-        if (!document.metadata?.kind || !["pdf", "image", "video"].includes(document.metadata.kind)
-          || (document.metadata.kind === "pdf" && !document.metadata.pageCount)
-          || ((document.metadata.kind === "image" || document.metadata.kind === "video") && (!document.metadata.widthPx || !document.metadata.heightPx))) {
-          return json(response, 422, { error: "document_not_presentable" });
+      if ((method === "GET" || method === "POST") && actionPath === "surface-guard") {
+        if (!(storage instanceof PostgresStorage)) return json(response, 503, { error: "surface_guard_unavailable" });
+        if (!isPresentableDocument(document)) return json(response, 422, { error: "document_not_presentable" });
+        const payload = method === "POST" ? await parseBody<{ surfaceId?: unknown }>(request).catch(() => null) : null;
+        const surfaceId = method === "GET" ? url.searchParams.get("surfaceId") : payload?.surfaceId;
+        const action = method === "GET" ? { action: "read" } as const : parseSurfaceGuardWrite(payload);
+        if (typeof surfaceId !== "string" || !/^[A-Za-z0-9._:-]{1,96}$/.test(surfaceId) || !action) return json(response, 400, { error: "invalid_surface_guard" });
+        // Do not use a cached capability or call room-state from the identity transaction.
+        const published = await readPublishedDocumentSurface(process.env.ROOM_STATE_INTERNAL_URL?.trim(), getInternalServiceHeaders(), roomId, surfaceId);
+        if (!published) return json(response, 503, { error: "surface_guard_unavailable" });
+        const result = await audit.effect(() => runGuardedRoomEffect(storage, actor, room, permission, async scoped => {
+          await requireRoomDocumentMode(scoped, room, document.contentType);
+          const current = await scoped.getRoom(roomId);
+          if (!current) throw new RoomEffectNotFound("room_not_found");
+          return scoped.applyDocumentSurfaceGuard({ roomId, documentId, surfaceId, actorId: actor.participantId ?? actor.actorId,
+            published, request: action, canRestore: candidate => isPresentableDocument(candidate) && roomAllowsDocument(current, candidate.contentType) });
+        }));
+        if (result.kind === "missing") return json(response, 404, { error: "document_not_found" });
+        if (result.kind === "changed") return json(response, 409, { error: "surface_guard_changed" });
+        if (result.kind === "snapshot") {
+          const { kind: _kind, ...binding } = result;
+          return json(response, 200, { version: 1, surfaceId, ...published, ...binding });
         }
+        if (result.kind !== "applied") return json(response, 503, { error: "surface_guard_unavailable" });
+        metrics.documentSurfaceSelectionsTotal += 1;
+        return json(response, 200, { version: 1, binding: result.binding, assignment: result.assignment, document: serializeRoomDocument(request, result.document),
+          restored: result.restored ? serializeRoomDocument(request, result.restored) : null });
+      }
+
+      if (method === "POST" && actionPath === "surface") {
+        if (!isPresentableDocument(document)) return json(response, 422, { error: "document_not_presentable" });
         const payload = (await parseBody<{ surfaceId?: unknown }>(request)) ?? {};
         const surfaceId = normalizeDocumentSurfaceId(payload.surfaceId);
         if (surfaceId === undefined) return json(response, 400, { error: "invalid_document_surface_id" });
-        const updated = await audit.effect(() => runGuardedRoomEffect(storage, actor, room, permission, async scoped => {
-          await requireRoomDocumentMode(scoped, room, document.contentType);
-          return scoped.updateRoomDocumentSurface(roomId, documentId, surfaceId);
-        }));
+        let updated;
+        try {
+          updated = await audit.effect(() => runGuardedRoomEffect(storage, actor, room, permission, async scoped => {
+            await requireRoomDocumentMode(scoped, room, document.contentType);
+            return scoped.updateRoomDocumentSurface(roomId, documentId, surfaceId);
+          }));
+        } catch (error) {
+          if (error instanceof DocumentSurfaceCleanupPending) return json(response, 409, { error: "surface_guard_changed" });
+          throw error;
+        }
         if (!updated) return json(response, 404, { error: "document_not_found" });
         metrics.documentSurfaceSelectionsTotal += 1;
         json(response, 200, { document: serializeRoomDocument(request, updated) });

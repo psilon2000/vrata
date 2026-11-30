@@ -1,8 +1,9 @@
-import { hasRoomPermission, type MediaObjectInstance, type MediaSurface, type RoomPermission, type RoomTemplateSurface } from "@vrata/shared-types";
-import { resolveMeetingSurfaceTarget } from "./meeting-surface-target.js";
+import { hasRoomPermission, type MediaObjectInstance, type MediaSurface, type RoomPermission } from "@vrata/shared-types";
+import { sameSurfaceObject, surfaceObjectAddress, type SurfaceObjectAddress } from "./meeting-surface-object.js";
+import { DocumentSurfaceFailure } from "../document-surface-transaction.js";
 
-export type MeetingToolIntent = { kind: "board" } | { kind: "screen" }
-  | { kind: "document"; documentId: string; checksum: string; objectType: "pdf-presentation" | "image-viewer" | "video-player" };
+export type MeetingToolIntent = { kind: "board" | "sticky" | "clear-board" | "screen" }
+  | { kind: "document"; documentId: string; checksum: string; filename?: string; objectType: string };
 export interface MeetingToolContext {
   leaseKey: string;
   blocked: boolean;
@@ -12,6 +13,7 @@ export interface MeetingToolContext {
   screenSupported: boolean;
   screenEnabled: boolean;
   documentsEnabled: boolean;
+  objectAllowed?(type: string): boolean;
   stopRevisionSupported: boolean;
   whiteboardResumeSupported?: boolean;
   xrActive: boolean;
@@ -22,8 +24,6 @@ export interface MeetingToolContext {
   physicalSurfaceIds: ReadonlySet<string>;
   surfaces: Readonly<Record<string, MediaSurface>> | null;
   objects: Readonly<Record<string, MediaObjectInstance>>;
-  templateSurfaces: readonly RoomTemplateSurface[];
-  preferredPresentationSurfaceId?: string;
 }
 export type MeetingToolBlock = "session-unavailable" | "connection-unavailable" | "permission-required" | "capture-unsupported"
   | "tool-disabled" | "document-changed" | "surface-unavailable" | "surface-locked" | "unsupported-content" | "replacement-unsupported" | "already-sharing" | "replacement-unavailable-xr";
@@ -31,9 +31,8 @@ export interface MeetingToolPlan {
   intent: MeetingToolIntent;
   leaseKey: string;
   surfaceId: string;
-  requestedSelection: string;
   label: string;
-  previous: { objectId: string; revision: number; type: string; ownerParticipantId: string } | null;
+  previous: (SurfaceObjectAddress & { filename?: string }) | null;
   replace: boolean;
   keepsWhiteboardStrokes: boolean;
 }
@@ -44,7 +43,9 @@ function authorize(context: MeetingToolContext, intent: MeetingToolIntent): Meet
   if (context.blocked) return "session-unavailable";
   if (!context.connected) return "connection-unavailable";
   const needed: RoomPermission[] = intent.kind === "board" ? ["surface.create-object", "whiteboard.draw"]
-    : intent.kind === "screen" ? ["screen-share.start", "surface.create-object"] : ["document.present", "surface.create-object"];
+    : intent.kind === "sticky" ? ["surface.create-object", "markdown-board.edit"]
+    : intent.kind === "clear-board" ? ["whiteboard.clear"]
+    : intent.kind === "screen" ? ["screen-share.start", "surface.create-object"] : ["document.present"];
   if (needed.some(permission => !hasRoomPermission(context.permissions, permission))) return "permission-required";
   if (intent.kind === "screen" && !context.screenSupported) return "capture-unsupported";
   if (intent.kind === "screen" && !context.screenEnabled || intent.kind === "document" && !context.documentsEnabled) return "tool-disabled";
@@ -52,35 +53,49 @@ function authorize(context: MeetingToolContext, intent: MeetingToolIntent): Meet
   return null;
 }
 
+function intentType(intent: MeetingToolIntent): string {
+  if (intent.kind === "document") return intent.objectType;
+  if (intent.kind === "screen") return "screen-share";
+  return intent.kind === "sticky" ? "markdown-board" : "whiteboard";
+}
+
 export function planMeetingTool(context: MeetingToolContext, intent: MeetingToolIntent): MeetingToolDecision {
   const denial = authorize(context, intent); if (denial) return { kind: "blocked", reason: denial };
   if (intent.kind === "document" && (context.selectedDocumentId !== intent.documentId || context.selectedDocumentChecksum !== intent.checksum)) return { kind: "blocked", reason: "document-changed" };
-  const objectType = intent.kind === "board" ? "whiteboard" : intent.kind === "screen" ? "screen-share" : intent.objectType;
-  const target = resolveMeetingSurfaceTarget({ purpose: intent.kind === "board" ? "collaboration" : "presentation", objectType,
-    selectedSurfaceId: context.selectedSurfaceId, physicalSurfaceIds: context.physicalSurfaceIds, surfaces: context.surfaces,
-    templateSurfaces: context.templateSurfaces, preferredPresentationSurfaceId: context.preferredPresentationSurfaceId });
-  if (!target) return { kind: "blocked", reason: "surface-unavailable" };
-  const surface = context.surfaces![target.surfaceId];
+  const objectType = intentType(intent);
+  if (context.objectAllowed?.(objectType) === false) return { kind: "blocked", reason: "tool-disabled" };
+  const surface = context.surfaces?.[context.selectedSurfaceId];
+  if (!surface || !context.physicalSurfaceIds.has(context.selectedSurfaceId) || surface.visible === false
+    || !surface.allowedObjectTypes.includes(objectType)) return { kind: "blocked", reason: "surface-unavailable" };
   if (surface.lockedByParticipantId && surface.lockedByParticipantId !== context.participantId) return { kind: "blocked", reason: "surface-locked" };
   const previous = surface.activeObjectId ? context.objects[surface.activeObjectId] : null;
-  if (surface.activeObjectId && !previous) return { kind: "blocked", reason: "surface-unavailable" };
+  if (surface.activeObjectId && (!previous || previous.surfaceId !== surface.surfaceId)) return { kind: "blocked", reason: "surface-unavailable" };
   if (previous && !replaceable.has(previous.type)) return { kind: "blocked", reason: "unsupported-content" };
   if (previous?.type === "screen-share" && intent.kind === "screen" && previous.ownerParticipantId === context.participantId) return { kind: "blocked", reason: "already-sharing" };
-  const replace = Boolean(previous && previous.type !== objectType || previous && intent.kind === "screen");
+  if (intent.kind === "clear-board" && previous?.type !== objectType) return { kind: "blocked", reason: "surface-unavailable" };
+  const replace = Boolean(previous && (previous.type !== objectType || intent.kind === "screen"));
+  if ((!previous || replace) && !hasRoomPermission(context.permissions, "surface.create-object")) return { kind: "blocked", reason: "permission-required" };
   if (replace && !hasRoomPermission(context.permissions, "surface.stop-object")) return { kind: "blocked", reason: "permission-required" };
   if (replace && !context.stopRevisionSupported) return { kind: "blocked", reason: "replacement-unsupported" };
   if (replace && context.xrActive) return { kind: "blocked", reason: "replacement-unavailable-xr" };
-  const plan: MeetingToolPlan = { intent: { ...intent }, leaseKey: context.leaseKey, surfaceId: target.surfaceId, requestedSelection: context.selectedSurfaceId,
-    label: target.label, replace, keepsWhiteboardStrokes: previous?.type === "whiteboard" && context.whiteboardResumeSupported === true,
-    previous: previous ? { objectId: previous.objectId, revision: previous.revision,
-      type: previous.type, ownerParticipantId: previous.ownerParticipantId } : null };
-  return { kind: replace ? "confirm" : "ready", plan };
+  const state = previous?.state as { filename?: string } | null;
+  const named = state?.filename ?? undefined;
+  if (replace && previous && (
+    (previous.type === "screen-share" && !hasRoomPermission(context.permissions, "screen-share.stop"))
+    || (["pdf-presentation", "image-viewer", "video-player"].includes(previous.type) && !hasRoomPermission(context.permissions, "document.present"))
+  )) return { kind: "blocked", reason: "permission-required" };
+  const plan: MeetingToolPlan = { intent: { ...intent }, leaseKey: context.leaseKey, surfaceId: surface.surfaceId,
+    label: surface.label ?? surface.surfaceId, replace, keepsWhiteboardStrokes: previous?.type === "whiteboard" && context.whiteboardResumeSupported === true,
+    previous: previous ? { ...surfaceObjectAddress(previous), filename: named } : null };
+  return { kind: replace || intent.kind === "clear-board" || Boolean(previous && intent.kind === "document") ? "confirm" : "ready", plan };
 }
 
 export interface MeetingToolTransitionState {
   phase: "idle" | "confirm" | "capturing" | "preparing" | "stopping" | "starting";
   plan: MeetingToolPlan | null;
   message: string | null;
+  messageSurface?: string;
+  afterStop?: boolean;
 }
 export class MeetingToolTransitionError extends Error {
   constructor(readonly code: "context-changed" | "surface-changed" | "capture-ended" | "stop-unconfirmed" | "start-unconfirmed") {
@@ -94,16 +109,16 @@ export function createMeetingToolTransition(input: {
   current(): MeetingToolContext;
   capture(plan: MeetingToolPlan): Promise<MediaStream>;
   prepareScreen?(plan: MeetingToolPlan, stream: MediaStream): Promise<void>;
-  stop(plan: MeetingToolPlan): Promise<{ accepted: boolean; blockedReason?: string | null }>;
-  start(plan: MeetingToolPlan, stream: MediaStream | undefined, assertActive: () => void): Promise<boolean>;
+  stop(plan: MeetingToolPlan, assertActive: () => void, markStopped: () => void): Promise<{ accepted: boolean; blockedReason?: string | null }>;
+  start(plan: MeetingToolPlan, stream: MediaStream | undefined, assertActive: () => void, markStopped: () => void): Promise<boolean>;
   changed(state: MeetingToolTransitionState): void;
   failed?(error: unknown, plan: MeetingToolPlan): void;
 }) {
   let generation = 0, running = false, captured: MediaStream | undefined;
   let leaseKey: string | undefined;
   let state: MeetingToolTransitionState = { phase: "idle", plan: null, message: null };
-  const publish = (phase: MeetingToolTransitionState["phase"], plan: MeetingToolPlan | null, message: string | null = null) => {
-    state = { phase, plan, message }; input.changed(state);
+  const publish = (phase: MeetingToolTransitionState["phase"], plan: MeetingToolPlan | null, message: string | null = null, messageSurface?: string, afterStop?: boolean) => {
+    state = { phase, plan, message, ...(messageSurface ? { messageSurface, afterStop } : {}) }; input.changed(state);
   };
   const dispose = (stream: MediaStream | undefined) => {
     for (const track of stream?.getTracks() ?? []) try { track.stop(); } catch { /* Finish stopping the rest of this owned capture. */ }
@@ -113,18 +128,25 @@ export function createMeetingToolTransition(input: {
     if (!running && state.phase === "confirm") publish("idle", null, message);
   }
   function sync(): void {
-    const next = input.current().leaseKey;
+    const current = input.current();
+    const next = JSON.stringify([current.leaseKey, current.selectedSurfaceId, current.selectedDocumentId, current.selectedDocumentChecksum]);
     const previous = leaseKey; leaseKey = next;
-    if (previous !== undefined && next !== previous) invalidate();
+    if (previous !== undefined && next !== previous && (state.plan || running)) invalidate();
+    if (!running && state.phase === "confirm" && state.plan) {
+      const plan = state.plan;
+      try { checkPrevious(plan); } catch { invalidate("surface-changed"); }
+    }
   }
   function check(plan: MeetingToolPlan, ticket: number): void {
     sync();
     const current = input.current();
-    if (ticket !== generation || plan.leaseKey !== current.leaseKey || authorize(current, plan.intent)) throw new MeetingToolTransitionError("context-changed");
+    if (ticket !== generation || plan.leaseKey !== current.leaseKey || plan.surfaceId !== current.selectedSurfaceId
+      || authorize(current, plan.intent)) throw new MeetingToolTransitionError("context-changed");
     if (plan.replace && (!current.stopRevisionSupported || current.xrActive)) throw new MeetingToolTransitionError("context-changed");
     if (plan.keepsWhiteboardStrokes && !current.whiteboardResumeSupported) throw new MeetingToolTransitionError("context-changed");
     const surface = current.surfaces?.[plan.surfaceId];
-    const type = plan.intent.kind === "board" ? "whiteboard" : plan.intent.kind === "screen" ? "screen-share" : plan.intent.objectType;
+    const type = intentType(plan.intent);
+    if (current.objectAllowed?.(type) === false) throw new MeetingToolTransitionError("context-changed");
     if (!surface || !current.physicalSurfaceIds.has(plan.surfaceId) || surface.visible === false || !surface.allowedObjectTypes.includes(type)
       || surface.lockedByParticipantId && surface.lockedByParticipantId !== current.participantId) throw new MeetingToolTransitionError("surface-changed");
     if (captured && !captured.getVideoTracks().some(track => track.readyState === "live")) throw new MeetingToolTransitionError("capture-ended");
@@ -132,13 +154,14 @@ export function createMeetingToolTransition(input: {
   function checkPrevious(plan: MeetingToolPlan): void {
     const current = input.current(), id = current.surfaces?.[plan.surfaceId]?.activeObjectId ?? null;
     const previous = id ? current.objects[id] : null;
-    if (id !== (plan.previous?.objectId ?? null) || previous && (previous.revision !== plan.previous?.revision
-      || previous.type !== plan.previous?.type || previous.ownerParticipantId !== plan.previous?.ownerParticipantId)) throw new MeetingToolTransitionError("surface-changed");
+    if (id !== (plan.previous?.objectId ?? null) || !sameSurfaceObject(plan.previous, previous ?? null)) throw new MeetingToolTransitionError("surface-changed");
   }
   async function execute(plan: MeetingToolPlan): Promise<void> {
     if (running) return;
     running = true; const ticket = generation;
     let owned: MediaStream | undefined, transferred = false;
+    let stoppedPrevious = false;
+    const markStopped = () => { stoppedPrevious = true; };
     try {
       check(plan, ticket); checkPrevious(plan);
       if (plan.intent.kind === "screen") {
@@ -152,16 +175,17 @@ export function createMeetingToolTransition(input: {
           check(plan, ticket); checkPrevious(plan);
         }
       }
-      if (plan.replace) {
+      if (plan.replace && plan.intent.kind !== "document") {
         publish("stopping", plan); check(plan, ticket); checkPrevious(plan);
-        const stopped = await input.stop(plan);
-        check(plan, ticket);
+        const stopped = await input.stop(plan, () => check(plan, ticket), markStopped);
         if (!stopped.accepted) throw new MeetingToolTransitionError(["revision-mismatch", "missing-object", "object-surface-mismatch"].includes(stopped.blockedReason ?? "") ? "surface-changed" : "stop-unconfirmed");
+        markStopped();
+        check(plan, ticket);
         if (input.current().surfaces?.[plan.surfaceId]?.activeObjectId) throw new MeetingToolTransitionError("surface-changed");
       }
       publish("starting", plan); check(plan, ticket);
-      if (!plan.replace) checkPrevious(plan);
-      const started = await input.start(plan, owned, () => check(plan, ticket));
+      if (!plan.replace || plan.intent.kind === "document") checkPrevious(plan);
+      const started = await input.start(plan, owned, () => check(plan, ticket), markStopped);
       if (!started) { check(plan, ticket); throw new MeetingToolTransitionError("start-unconfirmed"); }
       // A successful owner has committed the operation and owns its lifecycle.
       // Later room changes must not turn that commit into a capture rollback.
@@ -171,8 +195,9 @@ export function createMeetingToolTransition(input: {
     } catch (error) {
       input.failed?.(error, plan);
       const name = error && typeof error === "object" && "name" in error ? error.name : null;
-      publish("idle", null, error instanceof MeetingToolTransitionError ? error.code
-        : state.phase === "capturing" && (name === "NotAllowedError" || name === "AbortError") ? "capture-cancelled" : "operation-unconfirmed");
+      const message = error instanceof MeetingToolTransitionError || error instanceof DocumentSurfaceFailure ? error.code
+        : state.phase === "capturing" && (name === "NotAllowedError" || name === "AbortError") ? "capture-cancelled" : "operation-unconfirmed";
+      publish("idle", null, message, plan.label, stoppedPrevious);
     } finally {
       if (!transferred) dispose(owned);
       if (captured === owned) captured = undefined;
@@ -193,5 +218,6 @@ export function createMeetingToolTransition(input: {
     return execute(plan);
   }
   return { request, confirm, sync, invalidate, cancel: () => invalidate("cancelled"),
+    hasLocalCapture: () => Boolean(captured?.getTracks().some(track => track.readyState === "live")),
     busy: () => running, snapshot: () => state };
 }

@@ -4,7 +4,6 @@ import { clearRuntimeKeyboardState, collectRuntimeKeyboardSample, isRuntimeUiKey
 import { resolveDesktopTouchInputIntents } from "./input-intents.js";
 
 const target = (ui: boolean) => ({ closest: () => ui ? {} : null }) as unknown as EventTarget;
-const buttonTarget = { closest: (selector: string) => selector.includes(".hud") ? {} : null } as unknown as EventTarget;
 const intent = (keys: Record<string, boolean>) => resolveDesktopTouchInputIntents({ keys, touchActive: false, touchVector: { x: 0, z: 0 } });
 
 test("scene keyboard samples retain standing movement and key-release semantics", () => {
@@ -15,7 +14,7 @@ test("scene keyboard samples retain standing movement and key-release semantics"
   assert.deepEqual(intent(keys).move, { x: 0, z: 0 });
 });
 
-test("typing or keyboard navigation in the HUD cannot move the player or forward media-surface input", () => {
+test("typing or keyboard navigation in room controls cannot move the player or forward media-surface input", () => {
   const keys: Record<string, boolean> = { KeyW: true, ShiftLeft: true };
   assert.equal(collectRuntimeKeyboardSample(keys, { code: "KeyD", target: target(true) }, true), false);
   assert.deepEqual(intent(keys).move, { x: 0, z: 0 }); assert.equal(keys.ShiftLeft, false);
@@ -33,13 +32,20 @@ test("focus transfer releases held keys and missing/non-element targets stay saf
   assert.equal(Object.hasOwn(keys, ""), false);
 });
 
-test("HUD buttons preserve legacy WASD/Shift movement without forwarding UI activation or scrolling to a surface", () => {
+test("held scene keys stay released through focus handoff and auto-repeat", () => {
   const keys: Record<string, boolean> = {};
-  assert.equal(collectRuntimeKeyboardSample(keys, { code: "KeyW", target: buttonTarget }, true), false);
+  const scene = { code: "KeyW", target: target(false) };
+  assert.equal(collectRuntimeKeyboardSample(keys, scene, true), true);
   assert.notEqual(intent(keys).move.z, 0);
-  collectRuntimeKeyboardSample(keys, { code: "ShiftLeft", target: buttonTarget }, true); assert.equal(keys.ShiftLeft, true);
-  collectRuntimeKeyboardSample(keys, { code: "KeyW", target: buttonTarget }, false); assert.deepEqual(intent(keys).move, { x: 0, z: 0 });
-  for (const code of ["Enter", "Space", "Tab", "Escape", "ArrowUp", "ArrowLeft", "ArrowRight", "ArrowDown"]) {
-    assert.equal(collectRuntimeKeyboardSample(keys, { code, target: buttonTarget }, true), false); assert.equal(keys[code], false);
+  assert.equal(collectRuntimeKeyboardSample(keys, { ...scene, repeat: true }, true), true);
+  clearRuntimeKeyboardState(keys);
+  for (const code of ["KeyW", "ShiftLeft", "ArrowUp", "Tab", "Escape"]) {
+    assert.equal(collectRuntimeKeyboardSample(keys, { code, target: target(true) }, true), false);
+    assert.equal(collectRuntimeKeyboardSample(keys, { code, target: target(false), repeat: true }, true), false);
   }
+  assert.equal(collectRuntimeKeyboardSample(keys, scene, false), false);
+  assert.deepEqual(intent(keys).move, { x: 0, z: 0 });
+  assert.equal(collectRuntimeKeyboardSample(keys, scene, true), true);
+  assert.notEqual(intent(keys).move.z, 0);
+  assert.equal(collectRuntimeKeyboardSample(keys, { code: "Escape", target: target(false), defaultPrevented: true }, true), false);
 });

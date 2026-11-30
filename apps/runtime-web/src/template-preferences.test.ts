@@ -35,7 +35,7 @@ test("presentation defaults muted, while an explicit choice survives reload and 
   const legacy = createRoomTemplatePreferences("legacy", storage());
   assert.equal(legacy.joinMuted(), false);
   assert.equal(legacy.joinMuted(true), true);
-  assert.equal(legacy.notesScope(), "shared");
+  assert.equal(legacy.notesScope(), "private");
 });
 
 const presentation: RoomTemplateSettings = { ...settings, layout: "presentation", audio: { ...settings.audio, joinMutedByDefault: true } };
@@ -94,7 +94,7 @@ test("a failed pre-join read keeps the guest joining muted unless they chose oth
   const failed = createRoomTemplatePreferences("meeting", persisted); failed.setTemplate("unavailable");
   assert.equal(failed.joinMuted(), true, "a shared choice from another room does not open the microphone");
   assert.equal(failed.joinMuted(true), true);
-  assert.equal(failed.notesScope(), "shared");
+  assert.equal(failed.notesScope(), "private");
 
   const chosen = createRoomTemplatePreferences("meeting", persisted); chosen.setTemplate(settings); chosen.setJoinMuted(false);
   const reloaded = createRoomTemplatePreferences("meeting", persisted); reloaded.setTemplate("unavailable");
@@ -105,10 +105,14 @@ test("a failed pre-join read keeps the guest joining muted unless they chose oth
 
 test("the user's saved choice in a room wins over the template read before entry", () => {
   const persisted = storage(); persisted.values.set("vrata.audio.joinMuted.talk", "false");
+  persisted.values.set("noah.notes.scope.talk", "shared");
   const preferences = createRoomTemplatePreferences("talk", persisted); preferences.setTemplate(presentation);
   assert.equal(preferences.joinMuted(true), false);
+  assert.equal(preferences.notesScope(), "shared");
   const untouched = createRoomTemplatePreferences("other", persisted); untouched.setTemplate(presentation);
   assert.equal(untouched.joinMuted(true), true, "a room the user has not chosen in follows its template");
+  untouched.setTemplate({ ...presentation, notes: { enabled: true, defaultScope: "shared" } });
+  assert.equal(untouched.notesScope(), "private");
 });
 
 test("a choice made while the template was unknown stays with that room when it turns out to have none", () => {

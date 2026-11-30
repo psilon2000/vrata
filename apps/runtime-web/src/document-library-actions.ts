@@ -50,7 +50,7 @@ export function createDocumentLibraryActions(context: DocumentLibraryContext, up
     });
   }
 
-  async function loadRoomDocuments(options: { preserveFeedback?: boolean; retryOnMutation?: 0 | 1 } = {}): Promise<void> {
+  async function loadRoomDocuments(options: { preserveFeedback?: boolean; retryOnMutation?: 0 | 1 } = {}): Promise<RuntimeApi.RuntimeDocumentRecord[] | undefined> {
     if (!context.canViewDocuments()) { context.renderDocumentsUi(); return; }
     context.renderDocumentsUi();
     const currentGeneration = generation;
@@ -70,6 +70,7 @@ export function createDocumentLibraryActions(context: DocumentLibraryContext, up
         context.selectedDocumentId = "";
       }
       if (!options.preserveFeedback) context.setDocumentStatus(documents.length ? `Documents ready: ${documents.length}` : "No room documents yet");
+      return documents;
     } catch {
       if (!options.preserveFeedback && current() && mutation === mutationRevision && context.canViewDocuments()) context.setDocumentStatus("Documents unavailable", "documents_unavailable");
     } finally {

@@ -144,27 +144,27 @@ export function createMediaObjectQueries(context: MediaObjectQueriesContext) {
   }
 
   function currentWhiteboardObject(): MediaObjectInstance<WhiteboardState> | null {
-    return activeWhiteboardObjectForSurface(context.selectedMediaSurfaceId) ?? findActiveWhiteboardObject();
+    return activeWhiteboardObjectForSurface(context.selectedMediaSurfaceId);
   }
 
   function currentMarkdownBoardObject(): MediaObjectInstance<MarkdownBoardState> | null {
-    return activeMarkdownBoardObjectForSurface(context.selectedMediaSurfaceId) ?? findActiveMarkdownBoardObject();
+    return activeMarkdownBoardObjectForSurface(context.selectedMediaSurfaceId);
   }
 
   function currentRemoteBrowserObject(): MediaObjectInstance<RemoteBrowserObjectState> | null {
-    return activeRemoteBrowserObjectForSurface(context.selectedMediaSurfaceId) ?? findActiveRemoteBrowserObject();
+    return activeRemoteBrowserObjectForSurface(context.selectedMediaSurfaceId);
   }
 
   function currentPdfPresentationObject(): MediaObjectInstance<PdfPresentationState> | null {
-    return activePdfPresentationObjectForSurface(context.selectedMediaSurfaceId) ?? findActivePdfPresentationObject();
+    return activePdfPresentationObjectForSurface(context.selectedMediaSurfaceId);
   }
 
   function currentImageViewerObject(): MediaObjectInstance<ImageViewerState> | null {
-    return activeImageViewerObjectForSurface(context.selectedMediaSurfaceId) ?? findActiveImageViewerObject();
+    return activeImageViewerObjectForSurface(context.selectedMediaSurfaceId);
   }
 
   function currentVideoPlayerObject(): MediaObjectInstance<VideoPlayerState> | null {
-    return activeVideoPlayerObjectForSurface(context.selectedMediaSurfaceId) ?? findActiveVideoPlayerObject();
+    return activeVideoPlayerObjectForSurface(context.selectedMediaSurfaceId);
   }
 
   function activeWhiteboardObjects(): Array<MediaObjectInstance<WhiteboardState>> {

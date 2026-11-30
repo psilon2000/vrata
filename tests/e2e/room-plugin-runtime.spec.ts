@@ -25,10 +25,10 @@ for (const staging of [false, true]) test(`${staging ? "@staging " : ""}room wit
       if (floor === 2) await expect.poll(() => actor.requests.plugin, { timeout: 15_000 }).toBeGreaterThan(0);
       else await actor.page.waitForTimeout(2200);
       expect({ ...actor.requests, plugin: Math.min(actor.requests.plugin, 1) }).toEqual({ plugin: floor === 2 ? 1 : 0, workers: 0, wasm: 0 });
-      await expect(actor.page.locator("#room-plugin-statuses")).toBeHidden();
+      await expect(actor.page.locator("#room-plugin-statuses")).toHaveAttribute("hidden", "");
       // The admitted Host authors plugins only where the v2 plugin family exists.
       if (floor === 2) await expect(actor.page.locator("#room-plugin-author")).toContainText("No packages uploaded", { timeout: 15_000 });
-      else await expect(actor.page.locator("#room-plugin-author")).toBeHidden();
+      else await expect(actor.page.locator("#room-plugin-author")).toHaveAttribute("hidden", "");
     });
   } finally { await value.close(); }
 });
@@ -58,7 +58,7 @@ for (const staging of [false, true]) test(`${staging ? "@staging shared" : "isol
       await expectStatus(actor.page, "config-update", "updated config");
       const beforeDisable = actor.requests.workers;
       revision = await bind(value, actor, pkg, revision, "updated config", false);
-      await expect(actor.page.locator("#room-plugin-statuses")).toBeHidden({ timeout: 10_000 });
+      await expect(actor.page.locator("#room-plugin-statuses")).toHaveAttribute("hidden", "", { timeout: 10_000 });
       await bind(value, actor, pkg, revision, "enabled again");
       await expectStatus(actor.page, "re-enable", "enabled again");
       expect(actor.requests.workers).toBeGreaterThan(beforeDisable);

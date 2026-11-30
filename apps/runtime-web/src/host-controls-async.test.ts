@@ -30,7 +30,7 @@ test("a forced refresh does not overlap a pending request and reads current stat
   const pending = h.runtime.refreshSessionControl(true);
   await h.runtime.refreshSessionControl(true);
   assert.equal(h.fetchCalls.length, 1);
-  h.state.latestRealtimeParticipants = [makeHostParticipant("new", "New participant")];
+  h.realtime([makeHostParticipant("new", "New participant")]);
   h.state.roomStateAccessToken = "token-new";
   response.resolve({ state: { presenterParticipantId: "new" } }); await pending;
   assert.equal(h.elements.presenterLineEl.textContent, "Presenter: New participant");
@@ -91,22 +91,22 @@ test("access is applied only with both access and a truthy token, before final r
 
 test("host actions disable controls before invoking the unbound action and reject overlap", async (t) => {
   const h = createHostControlsHarness(t); const result = deferred<RuntimeSessionControlResponse>();
-  h.state.latestRealtimeParticipants = [makeHostParticipant("peer")];
+  h.realtime([makeHostParticipant("peer")]);
   let calls = 0;
   const pending = h.runtime.runHostControlAction(function (this: unknown) {
     assert.equal(this, undefined); calls += 1;
     assert.equal(h.elements.hostControlsStatusEl.textContent, "Applying host action...");
     for (const [name, element] of Object.entries(h.elements)) {
-      if (name.endsWith("Button") || name === "hostParticipantSelect") assert.equal(element.disabled, true, name);
+      if (name.endsWith("Button")) assert.equal(element.disabled, true, name);
     }
     return result.promise;
   }, "Room locked");
   await h.runtime.runHostControlAction(async () => { calls += 1; return { state: {} }; }, "duplicate");
   assert.equal(calls, 1);
   result.resolve({ state: { lockedAt: "locked" } }); await pending;
-  assert.deepEqual(h.elements.hostControlsStatusEl.textWrites, ["Applying host action...", "Room locked", "Room locked"]);
+  assert.deepEqual(h.elements.hostControlsStatusEl.textWrites, ["Applying host action...", "Room locked"]);
   assert.equal(h.elements.unlockRoomButton.disabled, false);
-  assert.equal(h.elements.hostParticipantSelect.disabled, false);
+  assert.ok(h.runtime.participantCommands("peer").includes("remove-participant"));
 });
 
 test("host action uncertainty remains visible through finally and always releases the action guard", async (t) => {
@@ -114,7 +114,7 @@ test("host action uncertainty remains visible through finally and always release
   await h.runtime.runHostControlAction(async () => { throw error; }, "not applied");
   assert.deepEqual(h.errors, [[error]]);
   const message = "Host action could not be confirmed. Check the current room state before retrying.";
-  assert.deepEqual(h.elements.hostControlsStatusEl.textWrites, ["Applying host action...", message, message]);
+  assert.deepEqual(h.elements.hostControlsStatusEl.textWrites, ["Applying host action...", message]);
   await h.runtime.runHostControlAction(async () => ({ state: { endedAt: "ended" } }), "Session ended");
   assert.equal(h.elements.hostControlsStatusEl.textContent, "Session ended");
   assert.equal(h.elements.hostControlsEl.hidden, true);
@@ -173,10 +173,10 @@ test("Owner projection and self-action guards use the server-issued identity ado
   const h = createHostControlsHarness(t);
   h.state.participantId = "server-issued"; h.state.activeIdentityProtocolVersion = 2;
   h.state.debugState.personalRoom = { roomType: "personal", isOwner: false, ownerParticipantId: null };
-  h.state.latestRealtimeParticipants = [makeHostParticipant("server-issued")];
+  h.realtime([makeHostParticipant("server-issued")]);
   await h.respond({ state: {}, authorityRevision: 2, ownerParticipantId: "server-issued" });
   assert.equal(h.state.debugState.personalRoom.isOwner, true);
-  assert.equal(h.elements.removeParticipantButton.disabled, true, "the adopted self ID is not removable through its own panel");
+  assert.equal(h.runtime.participantCommands("server-issued").includes("remove-participant"), false, "the adopted self ID is not removable through its own panel");
   assert.equal(h.elements.hostControlsEl.hidden, false);
 });
 
@@ -311,7 +311,7 @@ test("committed authority does not claim that pending or mismatched native enfor
   const h = createHostControlsHarness(t); h.state.activeIdentityProtocolVersion = 2;
   const payload = authorityPayload("host", 2);
   payload.mediaScreenReconciliation = { state: "pending", desiredVersion: { authorityRevision: 2, roomActive: true } };
-  await h.respond(payload); assert.match(h.elements.hostControlsStatusEl.textContent, /synchronization pending/);
+  await h.respond(payload); assert.match(h.elements.hostControlsStatusEl.textContent, /synchronization.*not been confirmed/);
   h.runtime.renderHostControls("Presenter access changed");
   assert.match(h.elements.hostControlsStatusEl.textContent, /has not been confirmed/);
   payload.mediaScreenReconciliation.state = "observed"; await h.respond(payload);

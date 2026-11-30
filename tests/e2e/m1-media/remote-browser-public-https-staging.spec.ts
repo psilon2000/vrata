@@ -1,4 +1,5 @@
 import { createPrivateKey, randomUUID } from "node:crypto";
+import { openMeetingPanel } from "../meeting-tools-acceptance";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -154,7 +155,7 @@ test("@staging-extended managed private room publishes controlled HTTPS video an
     expect(identities.every(Boolean) && identities[0] !== identities[1], "independent admitted participants").toBe(true);
 
     await update(selectedId, { remoteBrowserUrlPolicy: "public-https", mediaModes: { ...selected.mediaModes, remoteBrowser: false } });
-    await expect(host.locator("#remote-browser-control")).toBeHidden();
+    await expect(host.locator("#remote-browser-control")).toHaveAttribute("hidden", "");
     await expect(host.locator("#open-remote-browser")).toBeDisabled();
     expect((await readBrowserRoom(host))?.mediaObjects?.surfaces?.some(surface => surface.activeObjectType === "remote-browser")).toBe(false);
     await update(selectedId, { mediaModes: { ...selected.mediaModes, remoteBrowser: true } });
@@ -186,6 +187,7 @@ test("@staging-extended managed private room publishes controlled HTTPS video an
     await expect(otherHost.locator("#remote-browser-status")).toHaveText("This address is blocked by the room's browser policy.");
     await openBrowserAddress(otherHost, legacyTarget.href);
     await waitForBrowserObject(otherHost, legacyTarget.href);
+    await openMeetingPanel(otherHost, "present");
     await otherHost.locator("#stop-remote-browser").click();
 
     // Prove it is still the same working publication just before revocation.
@@ -201,6 +203,7 @@ test("@staging-extended managed private room publishes controlled HTTPS video an
     await expect(host.locator("#remote-browser-status")).toHaveText("This address is blocked by the room's browser policy.");
     await openBrowserAddress(host, legacyTarget.href);
     await waitForBrowserObject(host, legacyTarget.href);
+    await openMeetingPanel(host, "present");
     await host.locator("#stop-remote-browser").click();
   } finally {
     const restored = await Promise.allSettled([...changed].map(async id => {

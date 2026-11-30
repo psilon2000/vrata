@@ -1,7 +1,9 @@
 import { expect, test, type APIRequestContext, type Page, type Route } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { PDFDocument, rgb } from "pdf-lib";
+import type { RuntimePersonalState } from "../../apps/runtime-web/src/index.js";
 import { inlineSceneBundleUrl } from "./scene-bundle-fixtures.js";
+import { confirmPersonAction, openMeetingPanel, openPersonCard, personAction } from "./meeting-tools-acceptance.js";
 
 test.describe.configure({ mode: "serial" });
 
@@ -229,7 +231,7 @@ test("room shell loads and presence is registered", async ({ page, request }) =>
   await expect(page.locator("#room-name")).toContainText("meeting-room-basic - demo-room");
   await expect(page.locator("#status-line")).toContainText("Joined as", { timeout: 10000 });
   await expect(page.locator("#room-state-line")).toContainText(/Room-state:/);
-  await expect(page.locator("#start-share")).toBeHidden();
+  await expect(page.locator("#start-share")).toHaveAttribute("hidden", "");
 
   const debug = await page.evaluate(() => (window as Window & { __VRATA_DEBUG__?: unknown }).__VRATA_DEBUG__);
   expect(debug).toBeTruthy();
@@ -252,6 +254,7 @@ test("room shell loads and presence is registered", async ({ page, request }) =>
 
 test("room shell exposes audio device selectors and level meters", async ({ page }) => {
   await page.goto("/rooms/demo-room");
+  await openMeetingPanel(page, "audio");
 
   await expect(page.locator("#mic-select")).toBeVisible();
   await expect(page.locator("#speaker-select")).toBeVisible();
@@ -280,6 +283,7 @@ test("persistent notes panel autosaves markdown and reloads safely", async ({ pa
 
   await page.goto(e2eRoomLink(invite.inviteLink));
   await completeGuestOnboarding(page, "Notes Member", true);
+  await openMeetingPanel(page, "notes");
   await expect(page.locator("#notes-panel")).toBeVisible();
   await page.selectOption("#notes-scope-select", "private");
   await expect(page.locator("#notes-status")).toContainText(/Notes ready|Notes saved/, { timeout: 10000 });
@@ -319,11 +323,17 @@ test("persistent notes panel autosaves markdown and reloads safely", async ({ pa
     timeout: 10000
   }).toBeGreaterThanOrEqual(3);
 
+  await page.locator("#notes-history-label").click();
   const oldestVersionId = await page.locator("#notes-version-select option").nth(2).getAttribute("value");
   expect(oldestVersionId).toBeTruthy();
   await page.selectOption("#notes-version-select", oldestVersionId!);
-  page.once("dialog", (dialog) => dialog.accept());
+  const acceptedRestore = page.waitForEvent("dialog").then(async dialog => {
+    const message = dialog.message();
+    await dialog.accept();
+    return message;
+  });
   await page.click("#notes-restore-version");
+  expect(await acceptedRestore).toContain("Audience: My private note");
   await expect(page.locator("#notes-status")).toContainText("Notes version restored", { timeout: 10000 });
   await expect(page.locator("#notes-editor")).toHaveValue(note, { timeout: 10000 });
 
@@ -339,6 +349,7 @@ test("persistent notes panel autosaves markdown and reloads safely", async ({ pa
 
   await page.reload();
   await completeGuestOnboarding(page, "Notes Member", true);
+  await openMeetingPanel(page, "notes");
   await expect(page.locator("#notes-editor")).toHaveValue(note, { timeout: 10000 });
   await expect.poll(async () => page.evaluate(() => (window as Window & { __VRATA_DEBUG__?: { notes?: { contentLength?: number } } }).__VRATA_DEBUG__?.notes?.contentLength ?? 0), {
     timeout: 10000
@@ -372,6 +383,7 @@ test("room documents library uploads downloads selects and deletes PDF", async (
 
   await page.goto(e2eRoomLink(hostInvite.inviteLink));
   await completeGuestOnboarding(page, "Documents Host", true);
+  await openMeetingPanel(page, "present");
   await expect(page.locator("#documents-panel")).toBeVisible();
   await expect(page.locator("#document-upload-button")).toBeEnabled({ timeout: 10000 });
   await expect(page.locator("#document-status")).toContainText(/No room documents yet|Documents ready/, { timeout: 10000 });
@@ -423,6 +435,7 @@ test("room documents library uploads downloads selects and deletes PDF", async (
   try {
     await memberPage.goto(e2eRoomLink(memberInvite.inviteLink));
     await completeGuestOnboarding(memberPage, "Documents Member", true);
+    await openMeetingPanel(memberPage, "present");
     await expect(memberPage.locator("#documents-panel")).toBeVisible();
     await expect(memberPage.locator("#document-select")).toContainText("meeting.pdf", { timeout: 10000 });
     await expect(memberPage.locator("#presentation-next")).toBeDisabled({ timeout: 10000 });
@@ -453,11 +466,8 @@ test("room documents library uploads downloads selects and deletes PDF", async (
 
     const memberParticipantId = await memberPage.evaluate(() => (window as Window & { __VRATA_DEBUG__?: { participantId?: string } }).__VRATA_DEBUG__?.participantId ?? "");
     expect(memberParticipantId).not.toBe("");
-    await expect.poll(async () => page.locator("#host-participant-select").evaluate((select) => Array.from((select as HTMLSelectElement).options).map((option) => option.value)), {
-      timeout: 10000
-    }).toContain(memberParticipantId);
-    await page.locator("#host-participant-select").selectOption(memberParticipantId);
-    await clickEnabledDomButton(page, "#grant-presenter");
+    await openMeetingPanel(page, "people");
+    await confirmPersonAction(page, memberParticipantId, "grant-presenter");
     await expect(memberPage.locator("#presentation-next")).toBeEnabled({ timeout: 10000 });
     await clickEnabledDomButton(memberPage, "#presentation-next");
     await expect(memberPage.locator("#presentation-page-label")).toHaveText("Page 2 / 2", { timeout: 10000 });
@@ -467,7 +477,7 @@ test("room documents library uploads downloads selects and deletes PDF", async (
       return `${debug?.pdfPresentation?.renderState}:${debug?.pdfPresentation?.page}`;
     }), { timeout: 30000 }).toBe("ready:2");
     await expect(memberPage.locator("#presentation-prev")).toBeEnabled();
-    await clickEnabledDomButton(page, "#revoke-presenter");
+    await confirmPersonAction(page, memberParticipantId, "revoke-presenter");
     await expect(memberPage.locator("#presentation-prev")).toBeDisabled({ timeout: 10000 });
   } finally {
     await memberPage.close();
@@ -477,7 +487,7 @@ test("room documents library uploads downloads selects and deletes PDF", async (
   try {
     await guestPage.goto(e2eRoomLink(guestInvite.inviteLink));
     await completeGuestOnboarding(guestPage, "Documents Guest", true);
-    await expect(guestPage.locator("#documents-panel")).toBeHidden();
+    await expect(guestPage.locator("#documents-panel")).toHaveAttribute("hidden", "");
     await expect.poll(async () => guestPage.evaluate(() => {
       const debug = (window as Window & { __VRATA_DEBUG__?: { pdfPresentation?: { renderState?: string; page?: number; pageCount?: number; displayMode?: string } } }).__VRATA_DEBUG__;
       return `${debug?.pdfPresentation?.renderState}:${debug?.pdfPresentation?.page}:${debug?.pdfPresentation?.pageCount}:${debug?.pdfPresentation?.displayMode}`;
@@ -486,6 +496,7 @@ test("room documents library uploads downloads selects and deletes PDF", async (
     await guestPage.close();
   }
 
+  await openMeetingPanel(page, "present");
   await clickEnabledDomButton(page, "#document-delete-button");
   await expect(page.locator("#document-select")).toContainText("No documents");
   await expect(page.locator("#presentation-controls")).toBeHidden({ timeout: 10000 });
@@ -493,6 +504,7 @@ test("room documents library uploads downloads selects and deletes PDF", async (
     const debug = (window as Window & { __VRATA_DEBUG__?: { pdfPresentation?: { documentId?: string | null } } }).__VRATA_DEBUG__;
     return debug?.pdfPresentation?.documentId ?? null;
   }), { timeout: 10000 }).toBeNull();
+  await openMeetingPanel(page, "board");
   await clickEnabledDomButton(page, "#start-whiteboard");
   await expect.poll(async () => page.evaluate(() => {
     const debug = (window as Window & { __VRATA_DEBUG__?: { mediaObjects?: { surfaces?: Array<{ surfaceId?: string; activeObjectType?: string | null }> }; whiteboard?: { active?: boolean } } }).__VRATA_DEBUG__;
@@ -514,6 +526,7 @@ test("image and video documents render and synchronize playback", async ({ page,
 
   await page.goto(e2eRoomLink(hostInvite.inviteLink));
   await completeGuestOnboarding(page, "Media Host", true);
+  await openMeetingPanel(page, "present");
   await expect(page.locator("#document-upload-button")).toBeEnabled({ timeout: 10000 });
 
   const pngBase64 = await page.evaluate(() => {
@@ -632,6 +645,7 @@ test("image and video documents render and synchronize playback", async ({ page,
 });
 
 test("personal room mode opens owner room, restores pose, and allows invite guest", async ({ page, request, browser }) => {
+  test.setTimeout(90_000);
   const ownerId = `owner-e2e-${Date.now()}`;
   await page.addInitScript((id) => {
     localStorage.setItem("vrata.personalOwnerId", id);
@@ -640,8 +654,20 @@ test("personal room mode opens owner room, restores pose, and allows invite gues
   }, ownerId);
 
   await page.goto("/rooms/demo-room");
+  await openMeetingPanel(page, "room");
   await expect(page.locator("#open-personal-room")).toBeVisible({ timeout: 10000 });
-  await page.click("#open-personal-room");
+  let started = false;
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/personal-room", async route => { started = true; await wait; await route.continue(); }, { times: 1 });
+  try {
+    await page.click("#open-personal-room");
+    await expect.poll(() => started).toBe(true);
+    await page.locator("#leave-space").click();
+    await expect(page.locator("#space-left")).toBeHidden();
+    await expect(page.locator("#meeting-departure")).toBeHidden();
+    expect(new URL(page.url()).pathname).toBe("/rooms/demo-room");
+  } finally { release(); }
   await page.waitForURL(/\/rooms\/personal-[a-f0-9]{16}$/,{ timeout: 15000 });
   await expect(page.locator("#status-line")).toContainText("Joined as", { timeout: 10000 });
 
@@ -672,7 +698,6 @@ test("personal room mode opens owner room, restores pose, and allows invite gues
       yaw: root?.yaw ?? 0
     };
   });
-  const savedAtBeforeMove = await page.evaluate(() => (window as Window & { __VRATA_DEBUG__?: { personalRoom?: { lastPoseSavedAt?: string | null } } }).__VRATA_DEBUG__?.personalRoom?.lastPoseSavedAt ?? null);
   await page.keyboard.down("KeyW");
   await page.waitForTimeout(800);
   await page.keyboard.up("KeyW");
@@ -680,10 +705,6 @@ test("personal room mode opens owner room, restores pose, and allows invite gues
     const root = (window as Window & { __VRATA_DEBUG__?: { localPose?: { root?: { x?: number; z?: number } } } }).__VRATA_DEBUG__?.localPose?.root;
     return Math.hypot((root?.x ?? start.x) - start.x, (root?.z ?? start.z) - start.z) > 0.2;
   }, initialPose), { timeout: 10000 }).toBe(true);
-  await expect.poll(async () => page.evaluate((previousSavedAt) => {
-    const savedAt = (window as Window & { __VRATA_DEBUG__?: { personalRoom?: { lastPoseSavedAt?: string | null } } }).__VRATA_DEBUG__?.personalRoom?.lastPoseSavedAt ?? null;
-    return Boolean(savedAt && savedAt !== previousSavedAt);
-  }, savedAtBeforeMove), { timeout: 10000 }).toBe(true);
   const savedPose = await page.evaluate(() => {
     const root = (window as Window & { __VRATA_DEBUG__?: { localPose?: { root?: { x?: number; z?: number; yaw?: number } } } }).__VRATA_DEBUG__?.localPose?.root;
     return {
@@ -692,6 +713,21 @@ test("personal room mode opens owner room, restores pose, and allows invite gues
       yaw: Math.round((root?.yaw ?? 0) * 10) / 10
     };
   });
+
+  // The periodic save can acknowledge a position sampled while W was held.
+  await expect.poll(async () => {
+    const response = await request.get(`/api/rooms/${roomId}/personal-state`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    if (!response.ok()) return null;
+    const { state } = await response.json() as { state: RuntimePersonalState };
+    const pose = state.lastPose;
+    return pose ? {
+      x: Math.round(pose.position.x * 100) / 100,
+      z: Math.round(pose.position.z * 100) / 100,
+      yaw: Math.round(pose.yaw * 10) / 10,
+    } : null;
+  }, { timeout: 10000 }).toEqual(savedPose);
 
   await page.reload();
   await expect(page.locator("#status-line")).toContainText("Joined as", { timeout: 10000 });
@@ -812,15 +848,16 @@ test("guest onboarding makes a muted audio join explicit and shows how to speak"
   await expect(page.locator("#status-line")).toContainText("Joined as Muted Audio Guest");
 
   await expect(page.locator("#join-muted")).toBeChecked();
-  await expect(page.locator("#join-audio")).toHaveText("Join Audio Muted");
-  await expect(page.locator("#join-audio")).toHaveAttribute("title", /Unmute to speak/);
+  await expect(page.locator("#join-audio")).toHaveText("Connect audio muted");
+  await expect(page.locator("#join-audio")).toHaveAttribute("title", /turn it on to speak/);
   await expect.poll(() => page.evaluate(() => {
     const media = (window as any).__VRATA_DEBUG__?.media;
     return { joined: media?.audioJoined ?? false, published: media?.publishedAudio ?? false };
   })).toEqual({ joined: false, published: false });
 
+  await openMeetingPanel(page, "audio");
   await page.locator("#join-muted").uncheck();
-  await expect(page.locator("#join-audio")).toHaveText("Join Audio");
+  await expect(page.locator("#join-audio")).toHaveText("Connect audio");
   await expect(page.locator("#join-audio")).toHaveAttribute("title", "Connect and publish your microphone");
 });
 
@@ -880,6 +917,7 @@ test("host controls lock room and remove guest", async ({ page, browser, request
 
   await page.goto(`${e2eRoomLink(hostInvite.inviteLink)}&name=Host`);
   await expect(page.locator("#status-line")).toContainText("Joined as", { timeout: 30000 });
+  await openMeetingPanel(page, "room");
   await expect(page.locator("#host-controls")).toBeVisible({ timeout: 30000 });
   await expect(page.locator("#lock-room")).toBeEnabled();
 
@@ -892,14 +930,21 @@ test("host controls lock room and remove guest", async ({ page, browser, request
     const guestParticipantId = await guestPage.evaluate(() => (window as Window & { __VRATA_DEBUG__?: { participantId?: string } }).__VRATA_DEBUG__?.participantId ?? "");
     expect(guestParticipantId).not.toBe("");
 
-    await expect.poll(async () => page.locator("#host-participant-select").evaluate((select) => Array.from((select as HTMLSelectElement).options).map((option) => option.value)), {
-      timeout: 30000,
-      intervals: [500, 1000]
-    }).toContain(guestParticipantId);
-    await page.locator("#host-participant-select").selectOption(guestParticipantId);
-    await page.locator("#remove-participant").click();
+    await guestPage.route("**/notes/private", route => route.request().method() === "PUT"
+      ? route.fulfill({ status: 503 }) : route.continue());
+    await openMeetingPanel(guestPage, "notes");
+    const guestEditor = guestPage.locator("#notes-editor");
+    await guestEditor.fill("Private copy before removal");
+    await expect(guestPage.locator("#notes-status")).toContainText("Notes save failed");
+    await openMeetingPanel(page, "people");
+    await confirmPersonAction(page, guestParticipantId, "remove-participant", 30_000);
     await expect(guestPage.locator("#status-line")).toContainText("Access denied: removed by host", { timeout: 30000 });
+    await expect(guestEditor).toHaveValue("");
+    const guestDraft = guestPage.locator("#room-access-ended #session-upgrade-draft-private");
+    await expect(guestDraft).toBeVisible();
+    await expect(guestDraft).toHaveValue("Private copy before removal");
 
+    await openMeetingPanel(page, "room");
     await page.locator("#lock-room").click();
     await expect(page.locator("#host-controls-status")).toContainText("Room locked");
     const lockedInvite = await createRoomInvite(request, room.roomId, false, "guest");
@@ -912,6 +957,16 @@ test("host controls lock room and remove guest", async ({ page, browser, request
     const unlockedInvite = await createRoomInvite(request, room.roomId, false, "guest");
     await lockedPage.goto(`${e2eRoomLink(unlockedInvite.inviteLink)}&name=UnlockedGuest`);
     await expect(lockedPage.locator("#status-line")).toContainText("Joined as", { timeout: 30000 });
+    await page.locator("#end-session").click();
+    await expect(page.locator("#host-action-question")).toContainText("Everyone in this room will be disconnected");
+    await expect(page.locator("#host-action-cancel")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#end-session")).toBeFocused();
+    await expect(lockedPage.locator("#status-line")).toContainText("Joined as");
+    await page.locator("#end-session").click();
+    await page.locator("#host-action-confirm").click();
+    await expect(lockedPage.locator("#status-line")).toContainText(/meeting has ended|session ended/i, { timeout: 30_000 });
+    await expect(lockedPage.locator("#room-access-ended-title")).toBeVisible();
   } finally {
     await lockedContext.close();
     await guestContext.close();
@@ -926,7 +981,7 @@ test("host controls grant and revoke presenter role", async ({ page, browser, re
 
   await page.goto(`${e2eRoomLink(hostInvite.inviteLink)}&name=Host&sharemock=1&debug=1`);
   await expect(page.locator("#status-line")).toContainText("Joined as", { timeout: 30000 });
-  await expect(page.locator("#host-controls")).toBeVisible({ timeout: 30000 });
+  await openMeetingPanel(page, "people");
   await expect(page.locator("#presenter-line")).toContainText("Presenter: none");
 
   const memberContext = await browser.newContext();
@@ -934,30 +989,26 @@ test("host controls grant and revoke presenter role", async ({ page, browser, re
     const memberPage = await memberContext.newPage();
     await memberPage.goto(`${e2eRoomLink(memberInvite.inviteLink)}&name=Member&sharemock=1&debug=1`);
     await expect(memberPage.locator("#status-line")).toContainText("Joined as", { timeout: 30000 });
-    await expect(memberPage.locator("#host-controls")).toBeHidden();
-    await expect(memberPage.locator("#start-share")).toBeHidden();
+    await expect(memberPage.locator("#host-controls")).toHaveAttribute("hidden", "");
+    await expect(memberPage.locator("#start-share")).toHaveAttribute("hidden", "");
     const memberParticipantId = await memberPage.evaluate(() => (window as Window & { __VRATA_DEBUG__?: { participantId?: string } }).__VRATA_DEBUG__?.participantId ?? "");
     expect(memberParticipantId).not.toBe("");
 
-    await expect.poll(async () => page.locator("#host-participant-select").evaluate((select) => Array.from((select as HTMLSelectElement).options).map((option) => option.value)), {
-      timeout: 30000,
-      intervals: [500, 1000]
-    }).toContain(memberParticipantId);
-    await page.locator("#host-participant-select").selectOption(memberParticipantId);
-    await expect(page.locator("#grant-presenter")).toBeEnabled();
-    await page.locator("#grant-presenter").click();
+    await expect(personAction(page, memberParticipantId, "grant-presenter")).toBeEnabled({ timeout: 30_000 });
+    await confirmPersonAction(page, memberParticipantId, "grant-presenter");
     await expect(page.locator("#presenter-line")).toContainText("Member", { timeout: 30000 });
     await expect(memberPage.locator("#presenter-line")).toContainText("Member", { timeout: 30000 });
     await expect.poll(async () => memberPage.evaluate(() => (window as Window & { __VRATA_DEBUG__?: { access?: { role?: string; canManageRoomSession?: boolean; canStartScreenShare?: boolean } } }).__VRATA_DEBUG__?.access), {
       timeout: 30000,
       intervals: [500, 1000]
     }).toMatchObject({ role: "presenter", canManageRoomSession: false, canStartScreenShare: true });
-    await expect(memberPage.locator("#host-controls")).toBeHidden();
+    await expect(memberPage.locator("#host-controls")).toHaveAttribute("hidden", "");
+    await openMeetingPanel(memberPage, "present");
     await expect(memberPage.locator("#start-share")).toBeVisible({ timeout: 30000 });
     await expect(memberPage.locator("#start-share")).toBeEnabled();
 
-    await expect(page.locator("#revoke-presenter")).toBeEnabled();
-    await page.locator("#revoke-presenter").click();
+    await expect(personAction(page, memberParticipantId, "revoke-presenter")).toBeEnabled();
+    await confirmPersonAction(page, memberParticipantId, "revoke-presenter");
     await expect(memberPage.locator("#presenter-line")).toContainText("Presenter: none", { timeout: 30000 });
     await expect.poll(async () => memberPage.evaluate(() => (window as Window & { __VRATA_DEBUG__?: { access?: { role?: string; canStartScreenShare?: boolean } } }).__VRATA_DEBUG__?.access), {
       timeout: 30000,
@@ -969,39 +1020,86 @@ test("host controls grant and revoke presenter role", async ({ page, browser, re
   }
 });
 
-test("mobile room HUD can collapse and scroll without covering the scene", async ({ page }) => {
+test("an open participant confirmation expires on departure and on host-rights loss", async ({ page, browser, request }) => {
+  test.setTimeout(120_000);
+  const room = await createPrivateRoom(request, `Stale participant confirmation ${Date.now()}`);
+  const hostInvite = await createRoomInvite(request, room.roomId, false, "host");
+  const memberInvite = await createRoomInvite(request, room.roomId, false, "member");
+  const context = await browser.newContext();
+  const member = await context.newPage();
+  const memberLink = `${e2eRoomLink(memberInvite.inviteLink)}&name=Participant`;
+  const dialog = page.locator("#host-action-dialog");
+  const focused = page.locator("#meeting-panel-heading");
+  let removalRequests = 0;
+  page.on("request", item => {
+    if (item.method() === "POST" && new URL(item.url()).pathname.endsWith("/remove")) removalRequests++;
+  });
+  try {
+    await page.goto(`${e2eRoomLink(hostInvite.inviteLink)}&name=Host`);
+    await member.goto(memberLink);
+    const originalHostId = await page.evaluate(() => (window as any).__VRATA_DEBUG__?.participantId as string);
+    const memberId = await member.evaluate(() => (window as any).__VRATA_DEBUG__?.participantId as string);
+    await openMeetingPanel(page, "people");
+    const remove = personAction(page, memberId, "remove-participant");
+    await openPersonCard(page, memberId, 30_000);
+    await remove.click({ timeout: 30_000 });
+    await expect(page.locator("#host-action-cancel")).toBeFocused();
+    await member.locator("#leave-space").click();
+    await expect(dialog).toBeHidden({ timeout: 20_000 });
+    await expect(focused).toBeFocused();
+    await member.goto(memberLink);
+    await expect(remove).toBeEnabled({ timeout: 30_000 });
+    expect(await member.evaluate(() => (window as any).__VRATA_DEBUG__?.participantId)).toBe(memberId);
+    await page.locator("#host-action-confirm").evaluate((button: HTMLButtonElement) => button.click());
+    expect(removalRequests).toBe(0);
+    await openPersonCard(page, memberId);
+    await remove.click();
+    const transferred = await request.post(`/api/rooms/${room.roomId}/host/transfer`, {
+      headers: { "x-vrata-admin-token": "test-admin-token" }, data: { participantId: memberId }
+    });
+    expect(transferred.status()).toBe(200);
+    await expect(dialog).toBeHidden();
+    await expect(focused).toBeFocused();
+    await expect(remove).toHaveCount(0);
+    await page.locator("#host-action-confirm").evaluate((button: HTMLButtonElement) => button.click());
+    expect(removalRequests).toBe(0);
+    await expect(member.locator("#status-line")).toContainText("Joined as");
+    await openMeetingPanel(member, "people");
+    await confirmPersonAction(member, originalHostId, "transfer-host");
+    await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role)).toBe("host");
+  } finally { await context.close(); }
+});
+
+test("mobile room panel can close and scroll while personal controls stay reachable", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 520 });
   await page.goto("/rooms/demo-room?debug=1");
 
-  const hud = page.locator(".hud");
-  const summary = page.locator(".hud-summary");
-
-  await expect(summary).toBeVisible();
-  await expect(hud).toHaveJSProperty("open", true);
-
-  const openMetrics = await hud.evaluate((element) => {
-    const rect = element.getBoundingClientRect();
-    const content = element.querySelector<HTMLElement>(".hud-content");
+  const panel = page.locator("#meeting-work-panel");
+  await expect(panel).toBeHidden();
+  await openMeetingPanel(page, "room");
+  const openMetrics = await page.locator("#meeting-panel-scroll").evaluate(content => {
+    const rect = content.parentElement!.getBoundingClientRect();
+    const bar = document.querySelector(".meeting-personal")!.getBoundingClientRect();
     return {
-      bottom: rect.bottom,
-      contentClientHeight: content?.clientHeight ?? 0,
-      contentOverflowY: content ? getComputedStyle(content).overflowY : "",
-      contentScrollHeight: content?.scrollHeight ?? 0,
-      height: rect.height,
+      panelBottom: rect.bottom,
+      barTop: bar.top,
+      barBottom: bar.bottom,
+      contentClientHeight: content.clientHeight,
+      contentOverflowY: getComputedStyle(content).overflowY,
+      contentScrollHeight: content.scrollHeight,
       viewportHeight: window.innerHeight
     };
   });
 
-  expect(openMetrics.bottom).toBeLessThanOrEqual(openMetrics.viewportHeight);
-  expect(openMetrics.height).toBeLessThanOrEqual(openMetrics.viewportHeight * 0.75);
+  expect(openMetrics.panelBottom).toBeLessThanOrEqual(openMetrics.barTop);
+  expect(openMetrics.barBottom).toBeLessThanOrEqual(openMetrics.viewportHeight);
   expect(openMetrics.contentOverflowY).toBe("auto");
   expect(openMetrics.contentScrollHeight).toBeGreaterThan(openMetrics.contentClientHeight);
 
-  await summary.click();
-  await expect(hud).toHaveJSProperty("open", false);
-
-  const collapsedHeight = await hud.evaluate((element) => element.getBoundingClientRect().height);
-  expect(collapsedHeight).toBeLessThan(openMetrics.height);
+  await page.locator("#meeting-panel-close").click();
+  await expect(panel).toBeHidden();
+  await expect(page.locator("#meeting-tools-toggle")).toBeFocused();
+  expect(await page.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.matches("#scene canvas"))).toBe(true);
 });
 
 test("mobile unsupported media APIs disable audio and share controls with diagnostics", async ({ browser }) => {
@@ -1932,6 +2030,7 @@ test("avatar-enabled room lets user switch self-avatar preset in normal room flo
   const room = (await createRoomResponse.json()) as { roomLink: string };
 
   await page.goto(`${room.roomLink}?debug=1`);
+  await openMeetingPanel(page, "room");
   await expect(page.locator("#avatar-sandbox-panel")).toBeVisible();
   await page.selectOption("#avatar-preset-select", "preset-02");
 
@@ -2054,7 +2153,7 @@ test("room creation API returns a usable room link", async ({ page, request }) =
   await expect(page.locator("#room-name")).toContainText(`showroom-basic - ${room.roomId}`);
 });
 
-test("runtime HUD space selector lists guest-safe spaces and marks current room", async ({ page, request }) => {
+test("Room space selector lists guest-safe spaces and marks current room", async ({ page, request }) => {
   const uniqueSuffix = Date.now().toString(36);
   const sharedRoomName = `Shared Space Room ${uniqueSuffix}`;
   const privateRoomName = `Private Space Room ${uniqueSuffix}`;
@@ -2087,6 +2186,7 @@ test("runtime HUD space selector lists guest-safe spaces and marks current room"
   await page.goto("/rooms/demo-room");
   await page.waitForTimeout(3000);
 
+  await openMeetingPanel(page, "room");
   const spaceSelect = page.locator("#space-select");
   await expect(spaceSelect).toBeVisible();
   await expect(spaceSelect).toHaveValue(/\/rooms\/demo-room$/);
@@ -2097,7 +2197,7 @@ test("runtime HUD space selector lists guest-safe spaces and marks current room"
   expect(optionTexts).not.toContain(privateRoomName);
 });
 
-test("runtime HUD space selector navigates to another space", async ({ page, request }) => {
+test("Room space selector saves the current private note before navigating", async ({ page, request }) => {
   const targetRoomResponse = await request.post("/api/rooms", {
     headers: {
       "x-vrata-admin-token": "test-admin-token"
@@ -2113,8 +2213,27 @@ test("runtime HUD space selector navigates to another space", async ({ page, req
   const targetRoom = (await targetRoomResponse.json()) as { roomId: string; roomLink: string };
 
   await page.goto("/rooms/demo-room");
-  await page.waitForTimeout(3000);
-  await page.selectOption("#space-select", { value: targetRoom.roomLink });
+  await openMeetingPanel(page, "notes");
+  await expect(page.locator("#notes-scope-select")).toBeEnabled();
+  await page.locator("#notes-scope-select").selectOption("private");
+  await expect(page.locator("#notes-editor")).toBeEnabled();
+  await openMeetingPanel(page, "room");
+  await expect(page.locator("#space-select")).toBeEnabled({ timeout: 15_000 });
+  const text = "Save to the original room before switching.";
+  await page.locator("#space-select").evaluate((selector: HTMLSelectElement, { text, target }) => {
+    const editor = document.querySelector<HTMLTextAreaElement>("#notes-editor")!;
+    editor.value = text;
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    selector.value = target;
+    selector.dispatchEvent(new Event("change", { bubbles: true }));
+  }, { text, target: targetRoom.roomLink });
+  await expect(page.locator("#meeting-departure")).toHaveAccessibleName("Switch rooms?");
+  const write = page.waitForResponse(response => new URL(response.url()).pathname === "/api/rooms/demo-room/notes/private"
+    && response.request().method() === "PUT");
+  await page.locator("#meeting-departure-confirm").click();
+  const saved = await write;
+  expect(saved.ok()).toBe(true);
+  expect((await saved.json()).note).toMatchObject({ roomId: "demo-room", scope: "private", content: text });
   await page.waitForURL(`**/rooms/${targetRoom.roomId}`);
   await expect(page.locator("#room-name")).toContainText(`showroom-basic - ${targetRoom.roomId}`);
 });
@@ -2439,6 +2558,7 @@ test("real uploaded scene bundles drive manifest media surfaces and fallback def
   expect(await page.evaluate(() => (window as Window & {
     __VRATA_TEST__?: { selectMediaSurface(surfaceId: string): boolean };
   }).__VRATA_TEST__?.selectMediaSurface("whiteboard-wall") ?? false)).toBe(true);
+  await openMeetingPanel(page, "board");
   await expect(page.locator("#start-whiteboard")).toBeEnabled();
   await page.click("#start-whiteboard");
   await expect.poll(async () => page.evaluate(() => (window as Window & {
@@ -3479,6 +3599,7 @@ test("control plane can delete selected room", async ({ page }) => {
 
 test("mock screen share updates UI and diagnostics", async ({ page, request }) => {
   await page.goto("/rooms/demo-room?role=host&sharemock=1&debug=1");
+  await openMeetingPanel(page, "present");
   await page.waitForFunction(() => {
     const button = document.querySelector<HTMLButtonElement>("#start-share");
     return Boolean(button && !button.disabled);
@@ -3506,7 +3627,7 @@ test("fault-injected mic denied keeps room usable without audio", async ({ page,
   await expect(page.locator("#status-line")).toContainText("Joined as", { timeout: 30000 });
   await page.click("#join-audio");
 
-  await expect(page.locator("#status-line")).toContainText("Microphone blocked", { timeout: 30000 });
+  await expect(page.locator("#local-audio-status")).toContainText("Microphone blocked", { timeout: 30000 });
 
   const debug = await page.evaluate(() => (window as Window & {
     __VRATA_DEBUG__?: { issueCode?: string | null; degradedMode?: string; audioState?: string; lastReportId?: string | null; lastReportRequestId?: string | null };
@@ -3551,6 +3672,7 @@ test("fault-injected media network block explains WebRTC can fail while scene lo
   });
   await page.goto("/rooms/demo-room?role=host&failaudio=connection_failed&debug=1");
   await page.waitForTimeout(2500);
+  await openMeetingPanel(page, "present");
   await page.click("#start-share");
 
   await expect(page.locator("#status-line")).toContainText("Media connection blocked");

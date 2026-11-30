@@ -32,6 +32,7 @@ export interface DocumentLibraryContext {
   documentSelect: Pick<HTMLSelectElement, "disabled" | "replaceChildren">;
   documentDownloadButton: Pick<HTMLButtonElement, "disabled">;
   documentSurfaceButton: Pick<HTMLButtonElement, "disabled">;
+  canStartDocument?: () => boolean;
   documentDeleteButton: Pick<HTMLButtonElement, "disabled">;
   documentRefreshButton: Pick<HTMLButtonElement, "disabled">;
   documentStatusEl: Pick<HTMLElement, "textContent">;
@@ -113,6 +114,12 @@ export function createDocumentLibraryRuntime(context: DocumentLibraryContext) {
     };
   }
 
+  function syncDocumentPresentButton(): void {
+    const selected = selectedDocument();
+    documentSurfaceButton.disabled = !selected || !["pdf", "image", "video"].includes(selected.metadata?.kind ?? "")
+      || !canPresentDocuments() || documentsLoading || context.presentationActionInFlight || context.canStartDocument?.() === false;
+  }
+
   function renderDocumentsUi(message?: string): void {
     const next = permissions();
     const previous = lastPermissions;
@@ -172,7 +179,7 @@ export function createDocumentLibraryRuntime(context: DocumentLibraryContext) {
     documentUploadButton.disabled = !canUploadDocuments() || documentsLoading || documentUploadInFlight;
     documentSelect.disabled = documentsLoading || context.roomDocuments.length === 0;
     documentDownloadButton.disabled = !selected || !canDownloadDocuments() || documentsLoading || documentOperationsInFlight.download;
-    documentSurfaceButton.disabled = !selected || !["pdf", "image", "video"].includes(selected.metadata?.kind ?? "") || !canPresentDocuments() || documentsLoading || context.presentationActionInFlight;
+    syncDocumentPresentButton();
     documentDeleteButton.disabled = !selected || !canDeleteDocuments() || documentsLoading || documentOperationsInFlight.delete;
     documentRefreshButton.disabled = documentsLoading;
     renderDocumentStatus();
@@ -220,6 +227,7 @@ export function createDocumentLibraryRuntime(context: DocumentLibraryContext) {
     canViewDocuments,
     canUploadDocuments,
     canPresentDocuments,
+    syncDocumentPresentButton,
     selectedDocument,
     documentErrorCode,
     setDocumentStatus,

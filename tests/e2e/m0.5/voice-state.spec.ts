@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openMeetingPanel } from "../meeting-tools-acceptance";
 
 import { createM05Room, readM05Debug, roomPath, waitForConnectedOrFallback, waitForM05Debug } from "./helpers";
 
@@ -35,6 +36,7 @@ test("M0.5 join-muted preference survives reload without auto-publishing", async
   await waitForM05Debug(page);
   await waitForConnectedOrFallback(page);
 
+  await openMeetingPanel(page, "audio");
   await page.check("#join-muted");
   await expect(page.locator("#join-muted")).toBeChecked();
 

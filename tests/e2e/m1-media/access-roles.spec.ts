@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openMeetingPanel } from "../meeting-tools-acceptance";
 
 async function readAccessDebug(page: Page) {
   return page.evaluate(() => (window as Window & {
@@ -42,7 +43,7 @@ test("M1.1 guest has guest role and cannot use host controls", async ({ page }) 
   expect(debug?.access?.canStartScreenShare).toBe(false);
   expect(debug?.access?.canCreateWhiteboard).toBe(false);
   expect(debug?.access?.canControlSurface).toBe(false);
-  await expect(page.locator("#start-share")).toBeHidden();
+  await expect(page.locator("#start-share")).toHaveAttribute("hidden", "");
 
   const sent = await page.evaluate(() => (window as Window & {
     __VRATA_TEST__?: { sendPrivilegedSurfaceCreate: () => boolean };
@@ -65,6 +66,7 @@ test("M1.1 host role exposes host controls and privileged action", async ({ page
   const debug = await readAccessDebug(page);
   expect(debug?.access?.permissions).toContain("screen-share.start");
   expect(debug?.access?.canStartScreenShare).toBe(true);
+  await openMeetingPanel(page, "present");
   await expect(page.locator("#start-share")).toBeVisible();
   await expect(page.locator("#start-share")).toBeEnabled();
 

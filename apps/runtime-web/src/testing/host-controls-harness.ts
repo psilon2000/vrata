@@ -12,38 +12,6 @@ class HostTestElement extends EventTarget {
   set textContent(value: string) { this.text = value; this.textWrites.push(value); }
 }
 
-class HostTestOption extends HostTestElement {
-  value = "";
-  selected = false;
-}
-
-// Only the single-select operations used by host controls are modeled. In
-// particular, appending the first option selects it without an explicit value.
-export class HostTestSelect extends HostTestElement {
-  readonly options: HostTestOption[] = [];
-  private selection: HostTestOption | null = null;
-  get value(): string { return this.selection?.value ?? ""; }
-  set value(value: string) {
-    this.select(this.options.find((option) => option.value === value) ?? null);
-  }
-  private select(option: HostTestOption | null): void {
-    this.selection = option;
-    for (const item of this.options) item.selected = item === option;
-  }
-  replaceChildren(...nodes: (Node | string)[]): void {
-    assert.equal(nodes.length, 0, "host controls only clear the select");
-    this.options.length = 0;
-    this.selection = null;
-  }
-  appendChild<T extends Node>(node: T): T {
-    const option = node as unknown as HostTestOption;
-    assert.ok(option instanceof HostTestOption, "only options can be appended");
-    this.options.push(option);
-    if (option.selected || !this.selection) this.select(option);
-    return node;
-  }
-}
-
 export function makeHostParticipant(participantId: string, displayName = participantId): PresenceState {
   return {
     participantId, displayName, mode: "desktop", rootTransform: { x: 0, y: 0, z: 0 },
@@ -59,25 +27,11 @@ export function deferred<T>() {
 }
 
 export function createHostControlsHarness(t: TestContext) {
-  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
-  const created: HostTestOption[] = [];
-  Object.defineProperty(globalThis, "document", { configurable: true, value: {
-    createElement(tag: string) {
-      assert.equal(tag, "option");
-      const option = new HostTestOption(); created.push(option); return option;
-    }
-  } });
-  t.after(() => {
-    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
-    else Reflect.deleteProperty(globalThis, "document");
-  });
   const elements = {
     hostControlsEl: new HostTestElement(), hostControlsStatusEl: new HostTestElement(),
-    presenterLineEl: new HostTestElement(), hostParticipantSelect: new HostTestSelect(),
+    presenterLineEl: new HostTestElement(),
     lockRoomButton: new HostTestElement(), unlockRoomButton: new HostTestElement(),
-    endSessionButton: new HostTestElement(), removeParticipantButton: new HostTestElement(),
-    transferHostButton: new HostTestElement(), transferOwnerButton: new HostTestElement(), grantPresenterButton: new HostTestElement(),
-    revokePresenterButton: new HostTestElement()
+    endSessionButton: new HostTestElement()
   };
   const inputs: Pick<HostControlsContext,
     "runtimeFlags" | "roomStateAccessToken" | "latestRealtimeParticipants" | "latestFallbackParticipants" | "debugState" | "sessionControlBlocked" | "activeIdentityProtocolVersion" | "participantId"
@@ -144,6 +98,14 @@ export function createHostControlsHarness(t: TestContext) {
     hooks.fetch = async () => payload;
     await runtime.refreshSessionControl(true);
   }
-  return { context, state, elements, created, hooks, fetchCalls, accessCalls, blockCalls,
-    warnings, errors, runtime, respond };
+  function realtime(people: PresenceState[]) {
+    state.latestRealtimeParticipants = people;
+    runtime.observeRealtimePresence(people);
+  }
+  function fallback(people: PresenceState[]) {
+    state.latestFallbackParticipants = people;
+    runtime.beginFallbackPresence()(people);
+  }
+  return { context, state, elements, hooks, fetchCalls, accessCalls, blockCalls,
+    warnings, errors, runtime, respond, realtime, fallback };
 }

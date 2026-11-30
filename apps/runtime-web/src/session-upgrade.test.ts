@@ -64,30 +64,35 @@ test("ordinary API errors, invalid JSON and conflicts retain their readable resp
 test("room-scoped tab drafts and reload marker preserve identity, preferences and other room data", () => {
   const values = new Map([
     ["vrata.participantId", "tab-id"], ["noah.participantId", "legacy-id"], ["vrata.personalOwnerId", "owner-id"],
-    ["vrata.displayName", "Name"], ["vrata.audio.joinMuted", "true"]
+    ["vrata.displayName", "Name"], ["vrata.audio.joinMuted", "true"],
+    ["vrata.session-upgrade.room-a.drafts", JSON.stringify([{ scope: "private", content: "unowned" }])]
   ]);
   const original = [...values];
   const storage = { getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } };
   const first = createSessionUpgradeStorage(() => storage, "room-a", "build-1");
   const otherRoom = createSessionUpgradeStorage(() => storage, "room-b", "build-1");
-  assert.equal(first.saveDraft({ scope: "shared", content: "<h1>unsaved text</h1>" }), true);
-  assert.equal(first.saveDraft({ scope: "private", content: "" }), true);
-  assert.deepEqual(otherRoom.readDrafts(), []);
+  assert.deepEqual(first.readDrafts("author"), []);
+  assert.equal(first.saveDraft("author", { scope: "shared", content: "<h1>unsaved text</h1>" }), true);
+  assert.equal(first.saveDraft("author", { scope: "private", content: "" }), true);
+  assert.deepEqual(otherRoom.readDrafts("author"), []);
+  assert.deepEqual(first.readDrafts("another-author"), []);
   first.recordReload();
   assert.equal(first.alreadyReloaded(), true);
   assert.equal(otherRoom.alreadyReloaded(), false);
   const newBuild = createSessionUpgradeStorage(() => storage, "room-a", "build-2");
   assert.equal(newBuild.alreadyReloaded(), false);
-  assert.equal(newBuild.readDrafts().length, 2);
-  first.discardDrafts();
+  assert.equal(newBuild.readDrafts("author").length, 2);
+  first.discardDraft("author", { scope: "shared", content: "an older version" });
+  assert.equal(first.readDrafts("author").length, 2);
+  for (const draft of first.readDrafts("author")) first.discardDraft("author", draft);
   for (const [key, value] of original) assert.equal(values.get(key), value);
 });
 
 test("storage denial does not prevent the security gate or throw away the in-memory draft", () => {
   const storage = createSessionUpgradeStorage(() => { throw new Error("storage blocked"); }, "room", "build");
-  assert.deepEqual(storage.readDrafts(), []);
-  assert.equal(storage.saveDraft({ scope: "shared", content: "draft" }), false);
+  assert.deepEqual(storage.readDrafts("author"), []);
+  assert.equal(storage.saveDraft("author", { scope: "shared", content: "draft" }), false);
   assert.equal(storage.alreadyReloaded(), false);
   assert.doesNotThrow(() => storage.recordReload());
 });

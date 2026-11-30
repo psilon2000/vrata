@@ -35,7 +35,7 @@ function fixture(upgrade = false) {
   const context: Record<string, any> = {
     mediaLifecycle, livekitRoom: null, mediaRoomReady: false, mediaDiagnosticsTransports: [],
     Room: class { connect() { calls.push("connect"); return connect.promise; } async disconnect() { calls.push("disconnect"); } },
-    faultConfig: {}, roomStateAccessToken: "private-token", sessionControlBlocked: false,
+    faultConfig: {}, roomStateAccessToken: "private-token", sessionControlBlocked: false, spaceLeaving: false,
     debugState: { access: {}, media: {} }, runtimeSessionGate: { assertActive() {} },
     planBaseMedia: async () => ({ livekitUrl: "private-url", token: "private-token" }),
     planVoiceSession() { throw new Error("unused planning callback"); },
@@ -209,6 +209,42 @@ test("actual identical noncurrent subscription before install and after invalida
   assert.deepEqual(snapshot.events.filter(event => event.stage === "subscription").map(event => [event.relation, event.reason, event.atMs]),
     [["attempt", "room-not-current", 11], ["invalidated", "room-not-current", 14]]);
   assert.deepEqual(f.calls, []);
+});
+
+test("only the current room's reconnect and microphone events refresh local audio", () => {
+  const f = fixture(), current = f.options.create(), old = f.options.create(), microphone = { source: "microphone" };
+  const connect = (room: Room) => {
+    const handlers = new Map<string, (...args: unknown[]) => void>();
+    Object.assign(room, {
+      localParticipant: {},
+      on(name: string, callback: (...args: unknown[]) => void) { handlers.set(name, callback); return room; }
+    });
+    load<(room: Room) => void>("setupAudio", f.context)(room);
+    return (name: string, ...args: unknown[]) => handlers.get(name)!(...args);
+  };
+  Object.assign(f.context, {
+    RoomEvent: { Reconnecting: "reconnecting", Reconnected: "reconnected", LocalTrackPublished: "published",
+      TrackMuted: "muted", TrackUnmuted: "unmuted" },
+    livekitRoom: current, audioSessionJoined: true, audioReconnecting: false, microphoneAwaitingPublication: false,
+    shouldHandleMediaRoomEvent: (active: Room, observed: Room) => active === observed,
+    isCurrentAudioRoom: (room: Room) => room === f.context.livekitRoom,
+    isMicrophonePublication: (publication: typeof microphone) => publication.source === "microphone",
+    microphonePublication: () => microphone,
+    refreshLocalMicrophone: () => f.calls.push(f.context.audioReconnecting ? "pending" : "refresh")
+  });
+  const active = connect(current), stale = connect(old);
+  const stalePublication = { source: "microphone", track: { stop: () => f.calls.push("stop-old") } };
+  active("reconnecting"); stale("reconnected");
+  assert.equal(f.context.audioReconnecting, true);
+  stale("published", stalePublication);
+  stale("muted", microphone);
+  active("reconnected");
+  assert.equal(f.context.microphoneAwaitingPublication, true);
+  active("published", microphone);
+  assert.equal(f.context.microphoneAwaitingPublication, false);
+  active("muted", microphone, (current as unknown as { localParticipant: object }).localParticipant);
+  assert.equal(f.context.audioReconnecting, false);
+  assert.deepEqual(f.calls, ["pending", "stop-old", "refresh", "refresh", "refresh"]);
 });
 
 test("actual private screen binding resolves once and exposes only the observed safe reason", () => {

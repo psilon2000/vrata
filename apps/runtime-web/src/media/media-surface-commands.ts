@@ -157,8 +157,7 @@ export class MediaSurfaceCommandClient {
     });
   }
 
-  patchObjectState(objectId: string, surfaceId: string, expectedRevision: number, patch: unknown, kind = "patch"): Promise<SurfaceCommandResult> {
-    const commandId = this.createCommandId(kind);
+  patchObjectState(objectId: string, surfaceId: string, expectedRevision: number, patch: unknown, kind = "patch", commandId = this.createCommandId(kind)): Promise<SurfaceCommandResult> {
     return this.sendAndWait(commandId, (client) => {
       sendSurfacePatchObjectStateCommand(client, {
         commandId,
@@ -170,8 +169,7 @@ export class MediaSurfaceCommandClient {
     });
   }
 
-  stopObject(objectId: string, surfaceId: string, kind = "stop", expectedRevision?: number): Promise<SurfaceCommandResult> {
-    const commandId = this.createCommandId(kind);
+  stopObject(objectId: string, surfaceId: string, kind = "stop", expectedRevision?: number, commandId = this.createCommandId(kind)): Promise<SurfaceCommandResult> {
     return this.sendAndWait(commandId, (client) => {
       sendSurfaceStopObjectCommand(client, {
         commandId,

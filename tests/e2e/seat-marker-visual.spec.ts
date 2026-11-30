@@ -369,10 +369,7 @@ async function join(page: Page, url: string) {
   }
   await expect.poll(() => observation(page).measure("room-state", () => page.evaluate(() => (window as any).__VRATA_DEBUG__?.roomStateConnected)), { timeout: 30000 }).toBe(true);
   expect(await page.evaluate(() => (window as any).__VRATA_DEBUG__.sceneDebug.missingAssets)).toEqual([]);
-  await page.evaluate(() => {
-    const hud = document.querySelector("details.hud");
-    if (hud instanceof HTMLDetailsElement) hud.open = false;
-  });
+  await expect(page.locator("#meeting-work-panel")).toBeHidden();
 }
 async function readOwnSeatClient(page: Page, seatId: string): Promise<OwnSeatClient> {
   return page.evaluate(id => {

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openMeetingPanel } from "../meeting-tools-acceptance";
 
 type ScreenShareDebug = {
   roomStateConnected?: boolean;
@@ -121,6 +122,7 @@ test("M1.4 host mock screen share becomes active media object and syncs to membe
     await waitForKernel(member, "member");
 
     await expect(host.locator("#start-share")).toBeEnabled({ timeout: 10000 });
+    await openMeetingPanel(host, "present");
     await host.click("#start-share");
 
     await expect.poll(async () => {
@@ -185,6 +187,7 @@ test("M1.4 admin controls per-surface media audio policy", async ({ browser }) =
     await waitForKernel(admin, "admin");
     await waitForKernel(host, "host");
 
+    await openMeetingPanel(admin, "present");
     await expect(admin.locator("#surface-audio-control")).toBeVisible();
     await expect(admin.locator("#surface-audio-enabled")).not.toBeChecked();
     await admin.locator("#surface-audio-enabled").check();
@@ -212,7 +215,7 @@ test("M1.4 admin controls per-surface media audio policy", async ({ browser }) =
       intervals: [500, 1000, 2000]
     }).toBe(true);
 
-    await expect(host.locator("#surface-audio-control")).toBeHidden();
+    await expect(host.locator("#surface-audio-control")).toHaveAttribute("hidden", "");
     const hostSent = await host.evaluate(() => (window as Window & {
       __VRATA_TEST__?: { setDebugSurfaceMediaAudioEnabled: (enabled: boolean) => boolean };
     }).__VRATA_TEST__?.setDebugSurfaceMediaAudioEnabled(false) ?? false);

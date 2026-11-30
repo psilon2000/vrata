@@ -10,7 +10,7 @@ import { createAudioProgressTracker, hasLiveAudio } from "./audio-progress";
 import { identityProtocolAt } from "./staging-identity";
 import { captureRoomAuthority, expectExactRoomAuthority, installExistingSocketControl, type RoomAuthorityCapture } from "./room-state-observation";
 import { publicDemoPluginLifecycle, publicDemoAuthorityChanges } from "./public-demo-plugins";
-import { chooseMeetingPanel, installMeetingPerformanceObservation } from "./meeting-tools-acceptance";
+import { chooseMeetingPanel, confirmPersonAction, installMeetingPerformanceObservation, openMeetingPanel, personAction } from "./meeting-tools-acceptance";
 import { installFunctionalFrameBudget } from "./functional-frame-budget";
 
 type DemoRole = "host" | "member" | "guest";
@@ -744,6 +744,7 @@ async function waitForExactPresence(clients: DemoClient[]): Promise<void> {
 
 async function uploadHostDocument(host: DemoClient, roomId: string, testInfo: TestInfo): Promise<string> {
   const page = host.page;
+  await openMeetingPanel(page, "present");
   const path = `/api/rooms/${roomId}/documents`;
   const upload = async (file: { name: string; mimeType: string; buffer: Buffer }) => {
     await page.setInputFiles("#document-upload-input", file);
@@ -916,7 +917,7 @@ async function leaveClient(client: DemoClient, origin: string, roomId: string): 
 }
 
 async function denyGuestPresentationControl(guest: DemoClient, roomId: string, documentId: string): Promise<void> {
-  await expect(guest.page.locator("#documents-panel")).toBeHidden();
+  await expect(guest.page.locator("#documents-panel")).toHaveAttribute("hidden", "");
   await expect(guest.page.locator("#presentation-next")).toBeDisabled();
   const denied = await sessionRequest(new URL(guest.inviteLink).origin, roomId, guest.sessionToken, "/documents", { method: "POST" }, "public_demo_guest_document_upload");
   requireStatus(denied.status, 403, "public_demo_guest_document_upload");
@@ -1015,7 +1016,7 @@ async function runStrictStagingAudio(host: DemoClient, member: DemoClient): Prom
       if (new URL(response.url()).pathname === "/api/tokens/media") mediaTokenStatuses.push({ role: client.role, status: response.status() });
     });
     await expect(client.page.locator("#join-muted")).toBeChecked();
-    await expect(client.page.locator("#join-audio")).toHaveText("Join Audio Muted");
+    await expect(client.page.locator("#join-audio")).toHaveText("Connect audio muted");
     await activateButton(client.page, "#join-audio");
     try {
       await expect.poll(() => client.page.evaluate(() => ({
@@ -1028,8 +1029,8 @@ async function runStrictStagingAudio(host: DemoClient, member: DemoClient): Prom
       ]);
       throw new Error(`public_demo_muted_join_timeout:${JSON.stringify({ role: client.role, mediaTokenStatuses, hostState, memberState })}`);
     }
-    await expect(client.page.locator("#toggle-mute")).toHaveText("Unmute");
-    await activateButton(client.page, "#toggle-mute");
+    await expect(client.page.locator("#join-audio")).toHaveText("Turn on microphone");
+    await activateButton(client.page, "#join-audio");
   }
 
   try {
@@ -1071,7 +1072,7 @@ async function runStrictStagingAudio(host: DemoClient, member: DemoClient): Prom
     throw new Error(`public_demo_audio_progress_timeout:${JSON.stringify({ hostBaseline, memberBaseline, hostState, memberState })}`);
   }
 
-  await activateButton(member.page, "#toggle-mute");
+  await activateButton(member.page, "#join-audio");
   await expect.poll(async () => {
     const [hostState, memberState] = await Promise.all([
       readAudioSnapshot(host, member.participantId),
@@ -1087,7 +1088,7 @@ async function runStrictStagingAudio(host: DemoClient, member: DemoClient): Prom
 
   const mutedBaseline = await readAudioSnapshot(host, member.participantId);
   const unmutedProgress = createAudioProgressTracker(mutedBaseline.freshAudio);
-  await activateButton(member.page, "#toggle-mute");
+  await activateButton(member.page, "#join-audio");
   await expect.poll(async () => {
     const hostState = await readAudioSnapshot(host, member.participantId);
     const memberState = await readAudioSnapshot(member, host.participantId);
@@ -1306,7 +1307,10 @@ export async function runPublicDemoScenario(options: PublicDemoScenarioOptions):
       await waitForExactPresence([host, firstMember]);
       setPhase("strict-livekit-audio");
       await runStrictStagingAudio(host, firstMember);
-      for (const client of [host, firstMember]) await activateButton(client.page, "#join-audio");
+      for (const client of [host, firstMember]) {
+        await openMeetingPanel(client.page, "audio");
+        await client.page.locator("#leave-audio").click();
+      }
       await expect.poll(async () => Promise.all([host, firstMember].map(client => client.page.evaluate(() => (window as any).__VRATA_DEBUG__?.media?.audioState))), {
         timeout: 45_000, intervals: corePollIntervals
       }).toEqual(["not_joined", "not_joined"]);
@@ -1355,6 +1359,8 @@ export async function runPublicDemoScenario(options: PublicDemoScenarioOptions):
     setPhase("shared-notes");
     const note = "# Public demo decision\n- Keep the production invite flow.";
     await secondMember.page.bringToFront();
+    await openMeetingPanel(secondMember.page, "notes");
+    await secondMember.page.locator("#notes-scope-select").selectOption("shared");
     await expect(secondMember.page.locator("#notes-scope-select")).toHaveValue("shared");
     await expect(secondMember.page.locator("#notes-editor")).toBeEnabled();
     await secondMember.page.locator("#notes-editor").evaluate((editor: HTMLTextAreaElement, value) => {
@@ -1371,6 +1377,8 @@ export async function runPublicDemoScenario(options: PublicDemoScenarioOptions):
     const savedNote = await sessionRequest(options.origin, roomId, secondMember.sessionToken, "/notes/shared", { method: "GET" }, "public_demo_member_note_confirmation");
     requireStatus(savedNote.status, 200, "public_demo_member_note_confirmation");
     if (savedNote.data.note?.content !== note) throw new Error("public_demo_member_note_not_persisted");
+    await openMeetingPanel(guest.page, "notes");
+    await guest.page.locator("#notes-scope-select").selectOption("shared");
     await expect(guest.page.locator("#notes-editor")).toBeDisabled();
     await expect(guest.page.locator("#notes-status")).toContainText("Notes read-only");
     const guestNoteWrite = await sessionRequest(options.origin, roomId, guest.sessionToken, "/notes/shared", {
@@ -1405,8 +1413,12 @@ export async function runPublicDemoScenario(options: PublicDemoScenarioOptions):
       waitForPresentation([firstMember, guest], 2, ownDocumentId),
       waitForExactPresence(clients)
     ]);
+    await openMeetingPanel(firstMember.page, "notes");
+    await firstMember.page.locator("#notes-scope-select").selectOption("shared");
     await expect(firstMember.page.locator("#notes-editor")).toHaveValue(note, { timeout: 15_000 });
 
+    await openMeetingPanel(guest.page, "notes");
+    await guest.page.locator("#notes-scope-select").selectOption("shared");
     await expect(guest.page.locator("#notes-editor")).toHaveValue(note, { timeout: 15_000 });
     await expect(guest.page.locator("#notes-editor")).toBeDisabled();
     const memberSessionControl = await sessionRequest(options.origin, roomId, firstMember.sessionToken, "/session-control/lock", {
@@ -1434,6 +1446,7 @@ export async function runPublicDemoScenario(options: PublicDemoScenarioOptions):
     await leaveClient(guest, options.origin, roomId);
     setPhase("host-lock-guest-left");
     await waitForExactPresence([host, firstMember, secondMember]);
+    await openMeetingPanel(host.page, "room");
     await activateButton(host.page, "#lock-room");
     setPhase("host-lock-active");
     await expect.poll(async () => {
@@ -1459,18 +1472,14 @@ export async function runPublicDemoScenario(options: PublicDemoScenarioOptions):
     setPhase("host-lock-guest-rejoined");
     await waitForExactPresence(clients);
 
-    await expect.poll(async () => host.page.locator("#host-participant-select").evaluate((select, participantId) =>
-      Array.from((select as HTMLSelectElement).options).some((option) => option.value === participantId), guest.participantId), {
-      timeout: 30_000,
-      intervals: corePollIntervals
-    }).toBe(true);
-    await host.page.locator("#host-participant-select").selectOption(guest.participantId);
+    await openMeetingPanel(host.page, "people");
+    await expect(personAction(host.page, guest.participantId, "remove-participant")).toBeEnabled({ timeout: 30_000 });
     const removalResponse = host.page.waitForResponse((response) => {
       const request = response.request();
       return request.method() === "POST"
         && new URL(response.url()).pathname === `/api/rooms/${roomId}/participants/${guest.participantId}/remove`;
     }, { timeout: 30_000 });
-    await activateButton(host.page, "#remove-participant");
+    await confirmPersonAction(host.page, guest.participantId, "remove-participant");
     setPhase("host-remove-dispatched");
     requireStatus((await removalResponse).status(), 200, "public_demo_host_remove_guest");
     await waitForExactPresence([host, firstMember, secondMember]);

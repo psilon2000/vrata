@@ -4,10 +4,10 @@ import type { createDocumentSurfaceView } from "./document-surface-view.js";
 import type { createMediaObjectQueries } from "./media/media-object-queries.js";
 
 type LibraryActions = Pick<ReturnType<typeof createDocumentLibraryRuntime>,
-  "renderDocumentsUi" | "uploadSelectedDocument" | "downloadSelectedDocument" | "deleteSelectedDocument" | "loadRoomDocuments"
+  "renderDocumentsUi" | "uploadSelectedDocument" | "downloadSelectedDocument" | "deleteSelectedDocument"
 >;
 type SurfaceActions = Pick<ReturnType<typeof createDocumentSurfaceActions>,
-  "selectDocumentForSurface" | "goToPresentationPage" | "togglePresentationDisplayMode" |
+  "goToPresentationPage" | "togglePresentationDisplayMode" |
   "stopCurrentPresentation" | "toggleDocumentMediaPlayback" | "toggleDocumentMediaFit" |
   "patchCurrentDocumentMedia" | "stopCurrentDocumentMedia"
 >;
@@ -20,6 +20,8 @@ type Button = Pick<HTMLButtonElement, "addEventListener">;
 const rangeSeekKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 export interface DocumentControlBindingsContext extends LibraryActions, SurfaceActions, DocumentQueries, DocumentMediaControls {
+  selectDocumentForSurface(): Promise<void>;
+  loadRoomDocuments(): Promise<unknown>;
   roomId: string;
   selectedDocumentId: string;
   documentSelect: Pick<HTMLSelectElement, "addEventListener" | "value">;

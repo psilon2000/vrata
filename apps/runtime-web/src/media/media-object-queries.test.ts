@@ -192,7 +192,7 @@ for (const [type, bySurface, find] of kinds) {
 }
 
 for (const [type, current] of currentKinds) {
-  test(`${type}: current selection wins, updates live, then falls back to the first physical match`, () => {
+  test(`${type}: current controls follow selection and never fall back to another surface`, () => {
     const first = object(type, "first");
     const second = object(type, "second");
     const state = room(first, second);
@@ -203,14 +203,15 @@ for (const [type, current] of currentKinds) {
     h.select("first");
     assert.equal(query(), first);
     h.select("missing");
-    assert.equal(query(), first);
+    assert.equal(query(), null);
     h.physical.clear();
     assert.equal(query(), null);
     h.physical.add("second");
-    assert.equal(query(), second);
+    assert.equal(query(), null);
     h.select("second");
-    second.state = {};
     assert.equal(query(), second);
+    second.state = {};
+    assert.equal(query(), null);
   });
 }
 

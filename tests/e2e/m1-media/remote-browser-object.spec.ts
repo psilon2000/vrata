@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openMeetingPanel } from "../meeting-tools-acceptance";
 import { enterBrowserRoom, openBrowserAddress, waitForBrowserObject } from "./remote-browser-room";
 
 type RemoteBrowserDebug = {
@@ -34,6 +35,7 @@ type RemoteBrowserDebug = {
     errorCode?: string | null;
   };
   mediaObjects?: {
+    selectedSurfaceId?: string;
     surfaces?: Array<{
       surfaceId?: string;
       activeObjectId?: string | null;
@@ -42,8 +44,13 @@ type RemoteBrowserDebug = {
     blockedReason?: string | null;
   };
   surfaceInput?: {
+    acceptedEventCount?: number;
+    focusedSurfaceId?: string | null;
     lastEvent?: {
       kind?: string;
+      key?: string;
+      surfaceId?: string;
+      seq?: number;
       scrollDelta?: { x: number; y: number };
     } | null;
   };
@@ -140,6 +147,7 @@ test("M1.7 host opens remote browser and routes input through room-state", async
   await page.goto(`/rooms/${roomId}?role=host&debug=1`);
   await waitForKernel(page);
 
+  await openMeetingPanel(page, "present");
   await expect(page.locator("#remote-browser-control")).toBeVisible();
   await expect(page.locator("#remote-browser-experimental-badge")).toHaveText("Experimental");
   await expect(page.locator("#open-remote-browser")).toBeEnabled();
@@ -204,8 +212,29 @@ test("M1.7 host opens remote browser and routes input through room-state", async
     intervals: [500, 1000]
   }).toEqual({ advanced: true, eventKind: "scroll", scrollDelta: { x: 0, y: -480 } });
 
-  await expect(page.locator("#stop-remote-browser")).toBeEnabled();
-  await page.click("#stop-remote-browser");
+  const canvas = page.locator("#scene canvas");
+  const stopButton = page.locator("#stop-remote-browser");
+  await expect(stopButton).toBeEnabled();
+  await stopButton.focus();
+  await page.mouse.click(hoverPoint.x, hoverPoint.y);
+  await expect(canvas).toBeFocused();
+  await page.keyboard.press("x");
+  const keyEvent = (await readDebug(page))?.surfaceInput?.lastEvent;
+  expect(keyEvent).toMatchObject({ kind: "key-up", key: "x", surfaceId: "debug-main" });
+  await expect.poll(async () => (await readDebug(page))?.remoteBrowser?.lastInputSeq).toBe(keyEvent?.seq);
+
+  await openMeetingPanel(page, "notes");
+  const beforeHandoff = await readDebug(page);
+  await page.locator("#meeting-to-scene").press("Enter");
+  await expect(canvas).toBeFocused();
+  await page.keyboard.press("w");
+  const afterHandoff = await readDebug(page);
+  expect(afterHandoff?.surfaceInput?.acceptedEventCount).toBe(beforeHandoff?.surfaceInput?.acceptedEventCount);
+  expect(afterHandoff?.surfaceInput?.focusedSurfaceId).toBeNull();
+  expect(afterHandoff?.mediaObjects?.selectedSurfaceId).toBe(beforeHandoff?.mediaObjects?.selectedSurfaceId);
+
+  await openMeetingPanel(page, "present");
+  await stopButton.click();
   await expect.poll(async () => (await readDebug(page))?.remoteBrowser?.active ?? true, {
     timeout: 10000,
     intervals: [500, 1000]
@@ -218,6 +247,7 @@ test("M1.7 VR surface click and stick scroll route to the remote browser", async
   await page.goto(`/rooms/${roomId}?role=host&debug=1&avatarvrmock=1`);
   await waitForKernel(page);
 
+  await openMeetingPanel(page, "present");
   await expect(page.locator("#open-remote-browser")).toBeEnabled();
   await page.fill("#remote-browser-url", "/remote-browser-demo.html");
   await page.click("#open-remote-browser");
@@ -315,6 +345,7 @@ test("M1.7 VR keyboard toggles, switches layout, and sends remote browser key in
   await page.goto(`/rooms/${roomId}?role=host&debug=1&avatarvrmock=1`);
   await waitForKernel(page);
 
+  await openMeetingPanel(page, "present");
   await expect(page.locator("#open-remote-browser")).toBeEnabled();
   await page.fill("#remote-browser-url", "/remote-browser-demo.html");
   await page.click("#open-remote-browser");
@@ -481,6 +512,7 @@ test("M1.7 remote browser publishes required viewport video and audio track stat
   await page.goto(`/rooms/${roomId}?role=host&debug=1`);
   await waitForKernel(page);
 
+  await openMeetingPanel(page, "present");
   await expect(page.locator("#open-remote-browser")).toBeEnabled();
   await page.fill("#remote-browser-url", "/remote-browser-media-demo.html");
   await page.click("#open-remote-browser");

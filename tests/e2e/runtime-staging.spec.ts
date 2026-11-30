@@ -1,4 +1,5 @@
 import { expect, test, observeScenePage, type APIRequestContext, type Page } from "./scene-network-fixture";
+import { openMeetingPanel } from "./meeting-tools-acceptance";
 import { PDFDocument, rgb } from "pdf-lib";
 import { expectSceneRoomReady, type ExpectedBundleUrl } from "./scene-room-acceptance";
 import { createLegacyStagingRoom, releaseLegacyStagingRoom, disableRetainedStagingRooms, enterStagingRoomAsHost, stagingInvitation } from "./staging-legacy-room";
@@ -253,7 +254,7 @@ async function readSelfAvatarDebug(page: Page): Promise<{
   }).__VRATA_DEBUG__);
 }
 
-test.describe("@staging runtime HUD space selector", () => {
+test.describe("@staging room workspace and space selector", () => {
   // Public staging runs can hit transient scene or RTC startup misses on a cold VM.
   test.describe.configure({ retries: 1 });
 
@@ -271,6 +272,7 @@ test.describe("@staging runtime HUD space selector", () => {
   test("selector is visible for the configured staging room", async ({ page }) => {
     await page.goto(`/rooms/${stagingRoomId}`);
     await expect(page.locator("#room-name")).not.toContainText("Loading room");
+    await openMeetingPanel(page, "room");
     await expect(page.locator("#space-select")).toBeVisible();
 
     await expect.poll(async () => {
@@ -290,6 +292,7 @@ test.describe("@staging runtime HUD space selector", () => {
       timeout: 15000,
       intervals: [1000, 2000, 3000]
     }).toBe(1);
+    await openMeetingPanel(page, "audio");
     await expect(page.locator("#mic-select")).toBeVisible();
     await expect(page.locator("#speaker-select")).toBeVisible();
     await expect(page.locator("#audio-device-status")).toBeVisible();
@@ -317,6 +320,7 @@ test.describe("@staging runtime HUD space selector", () => {
     pageTwo.drawRectangle({ x: 0, y: 0, width: 640, height: 360, color: rgb(0.08, 0.18, 0.9) });
 
     invitationRevocations.push((await enterStagingRoomAsHost(page, request, room.roomId, stagingAdmin, "StagingPdfHost", { debug: "1" })).revoke);
+    await openMeetingPanel(page, "present");
     await expect(page.locator("#document-upload-button")).toBeEnabled({ timeout: 15000 });
     await page.setInputFiles("#document-upload-input", {
       name: "staging-slides.pdf",
@@ -360,6 +364,7 @@ test.describe("@staging runtime HUD space selector", () => {
     expect(createRoomResponse.ok()).toBeTruthy();
     const room = await createRoomResponse.json() as { roomId: string };
     invitationRevocations.push((await enterStagingRoomAsHost(page, request, room.roomId, stagingAdmin, "StagingMediaHost", { debug: "1" })).revoke);
+    await openMeetingPanel(page, "present");
     await expect(page.locator("#document-upload-button")).toBeEnabled({ timeout: 15000 });
 
     const pngBase64 = await page.evaluate(() => {
@@ -579,8 +584,8 @@ test.describe("@staging runtime HUD space selector", () => {
           spatialAudioLevelPresent: true
         });
 
-        await expect(source.locator("#toggle-mute")).toContainText("Mute");
-        await source.click("#toggle-mute");
+        await expect(source.locator("#join-audio")).toHaveText("Turn off microphone");
+        await source.click("#join-audio");
 
         await expect.poll(async () => {
           const listenerDebug = await listener.evaluate(() => (window as Window & {
@@ -620,8 +625,8 @@ test.describe("@staging runtime HUD space selector", () => {
           remoteMicStatusMuted: true
         });
 
-        await expect(source.locator("#toggle-mute")).toContainText("Unmute");
-        await source.click("#toggle-mute");
+        await expect(source.locator("#join-audio")).toHaveText("Turn on microphone");
+        await source.click("#join-audio");
 
         await expect.poll(async () => {
           const listenerDebug = await listener.evaluate(() => (window as Window & {
@@ -655,8 +660,8 @@ test.describe("@staging runtime HUD space selector", () => {
           remoteMicStatusLive: true
         });
 
-        await expect(source.locator("#join-audio")).toContainText("Leave Audio");
-        await source.click("#join-audio");
+        await openMeetingPanel(source, "audio");
+        await source.click("#leave-audio");
 
         await expect.poll(async () => {
           const listenerDebug = await listener.evaluate(() => (window as Window & {
@@ -679,7 +684,7 @@ test.describe("@staging runtime HUD space selector", () => {
           listenerSubscribedAudioCount: 0
         });
 
-        await expect(source.locator("#join-audio")).toContainText("Join Audio");
+        await expect(source.locator("#join-audio")).toHaveText("Connect audio");
         await source.click("#join-audio");
 
         await expect.poll(async () => {
@@ -781,6 +786,7 @@ test.describe("@staging runtime HUD space selector", () => {
         secureTarget: true
       });
 
+      await openMeetingPanel(page, "room");
       await page.selectOption("#space-select", { value: targetRoomLink });
       await expect.poll(async () => {
         const currentUrl = page.url();
@@ -823,6 +829,7 @@ test.describe("@staging runtime HUD space selector", () => {
     ];
 
     for (const target of targets) {
+      await openMeetingPanel(page, "room");
       await expect(page.locator("#space-select")).toBeVisible();
       await page.selectOption("#space-select", { value: target });
       await expect.poll(async () => {

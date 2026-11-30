@@ -39,15 +39,15 @@ for (const [enabled, view, scope, edit, visible, editable, status] of [
   [false, true, "shared", true, false, false, "Notes disabled"],
   [true, false, "private", true, false, false, "Notes permission required"],
   [true, true, "shared", false, true, false, "Notes read-only"],
-  [true, true, "shared", true, true, true, "unchanged"],
-  [true, true, "private", false, true, true, "unchanged"]
+  [true, true, "shared", true, true, true, "Notes saved"],
+  [true, true, "private", false, true, true, "Notes saved"]
 ] as const) {
-  test(`notes access enabled=${enabled} view=${view} scope=${scope} edit=${edit}`, (t) => {
+  test(`notes access enabled=${enabled} view=${view} scope=${scope} edit=${edit}`, async (t) => {
     const h = notesHarness(t);
     h.controls.flags = { notesEnabled: enabled };
     h.setPermissions(...(view ? ["notes.view" as const] : []), ...(edit ? ["notes.edit" as const] : []));
     h.state.activeNotesScope = scope;
-    h.elements.notesStatusEl.textContent = "unchanged";
+    await h.runtime.loadActiveNote();
     h.runtime.syncNotesAccessUi();
     assert.equal(h.elements.notesPanelEl.hidden, !visible);
     assert.equal(h.elements.notesEditor.disabled, !editable);
@@ -77,7 +77,7 @@ test("history retains enumeration order and selected version and formats labels"
   assert.equal(h.elements.notesVersionSelect.value, "old");
   assert.deepEqual(h.elements.notesVersionSelect.children.map((el) => el.value), ["new", "old"]);
   const when = new Date(version().createdAt).toLocaleString();
-  assert.deepEqual(h.elements.notesVersionSelect.children.map((el) => el.textContent), [`Current - restore - ${when}`, `Version 1 - save - ${when}`]);
+  assert.deepEqual(h.elements.notesVersionSelect.children.map((el) => el.textContent), [`Current - Restore - ${when}`, `Version 1 - Edit - ${when}`]);
   assert.equal(h.context.debugState.notes.versionCount, 2);
 });
 

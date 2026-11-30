@@ -13,7 +13,7 @@ const surface = (surfaceId: string, allowedObjectTypes = ["whiteboard", "screen-
 const context = (): MeetingAvailabilityContext => ({ admitted: true, blocked: false, connected: true,
   permissions: getRoomPermissions("host"), features: { audio: true, screenShare: true, documents: true, notes: true, hostControls: true },
   capabilities: { microphone: true, screenCapture: true, speakerSelection: true }, audioJoined: false, audioBusy: false,
-  documentSelected: false, documentDisplayable: false, canManagePeople: true, participantSelected: false,
+  documentSelected: false, documentDisplayable: false, canManagePeople: true,
   selectedSurfaceId: "screen", localParticipantId: "self", physicalSurfaceIds: new Set(["screen"]), surfaces: { screen: surface("screen") }, objects: {} });
 const disabled = { disabled: true, hidden: false };
 
@@ -32,12 +32,12 @@ test("meeting states distinguish joining, blocked session, role, feature, device
   state.features.screenShare = false; assert.match(meetingActionReason("start-share", disabled, state)!, /disabled for this room/);
   state.features.screenShare = true; state.capabilities.screenCapture = true; state.connected = false;
   assert.match(meetingActionReason("start-share", disabled, state)!, /connection unavailable/);
-  assert.doesNotMatch(meetingActionReason("notes-editor", disabled, state)!, /connection unavailable/, "HTTP notes do not require the realtime socket");
+  assert.equal(meetingActionReason("notes-editor", disabled, state), null, "HTTP notes do not require the realtime socket");
 });
 
 test("audio explanations preserve user intent and identify unsupported device selection", () => {
   const state = context();
-  assert.match(meetingActionReason("toggle-mute", disabled, state)!, /Join Audio/);
+  assert.match(meetingActionReason("leave-audio", disabled, state)!, /Connect audio/);
   state.audioBusy = true; assert.match(meetingActionReason("join-audio", disabled, state)!, /connecting or changing/);
   state.capabilities.speakerSelection = false; assert.match(meetingActionReason("speaker-select", disabled, state)!, /system default/);
   state.capabilities.microphone = false; assert.match(meetingActionReason("join-audio", disabled, state)!, /Microphone input is unavailable/);
@@ -65,15 +65,12 @@ test("tool planner explains replacement blocks for its own target without overri
   state.permissions = getRoomPermissions("guest"); assert.match(meetingActionReason("start-share", disabled, state)!, /Host or Presenter/);
 });
 
-test("documents and participant controls explain missing selection and do not mistake personal Owner for an ordinary Member", () => {
+test("documents explain missing selection and an editable personal note needs only notes.view", () => {
   const state = context();
   assert.match(meetingActionReason("document-surface-button", disabled, state)!, /select a room document/);
   state.documentSelected = true; assert.match(meetingActionReason("document-surface-button", disabled, state)!, /PDF, image or video/);
-  assert.match(meetingActionReason("grant-presenter", disabled, state)!, /Select a participant/);
-  state.permissions = getRoomPermissions("member");
-  assert.match(meetingActionReason("grant-presenter", disabled, state)!, /Select a participant/, "verified personal Owner can manage while remaining Member");
-  state.canManagePeople = false; assert.match(meetingActionReason("grant-presenter", disabled, state)!, /Host or personal-room Owner/);
-  state.features.hostControls = false; assert.match(meetingActionReason("grant-presenter", disabled, state)!, /disabled for this room/);
+  state.permissions = ["notes.view"];
+  assert.equal(meetingActionReason("notes-editor", disabled, state), null, "the scoped editor provides its own status");
 });
 
 test("surface targets use declared purpose and real type support instead of labels or option order", () => {

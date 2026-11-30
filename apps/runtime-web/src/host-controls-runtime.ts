@@ -4,7 +4,8 @@ import { mergePresenceSources } from "./presence-sources.js";
 import { canManageRoomControls, canTransferRoomOwnership, staleAuthorityResponse } from "./room-owner-controls.js";
 import { parseAuthorityRevision, parseAuthoritySlots, parseParticipantAuthority, participantAuthorityKey, type AuthoritySlots, type ParticipantAuthorityProjection } from "./participant-authority.js";
 import type { RoomAccessDebugState, RoomPermission, RoomRole } from "@vrata/shared-types";
-import { meetingDisplayName, meetingPersonRole, meetingRoleLabel, type MeetingPeopleAuthority } from "./meeting/meeting-people.js";
+import { meetingDisplayName, participantActions, type HostAction, type MeetingPeopleAuthority } from "./meeting/meeting-people.js";
+import { renderText, t, type LocalizedText } from "./i18n/i18n.js";
 
 type RuntimeDebugState = ReturnType<typeof createRuntimeDebugState>;
 type Button = Pick<HTMLButtonElement, "disabled" | "addEventListener">;
@@ -19,16 +20,11 @@ function isManagedRoomBlock(error: unknown): error is { reason: string } {
 export interface HostControlElements {
   hostControlsEl: Pick<HTMLElement, "hidden">;
   hostControlsStatusEl: Pick<HTMLElement, "textContent">;
+  hostPeopleStatusEl?: Pick<HTMLElement, "textContent">;
   presenterLineEl: Pick<HTMLElement, "textContent">;
-  hostParticipantSelect: Pick<HTMLSelectElement, "value" | "disabled" | "replaceChildren" | "appendChild" | "addEventListener">;
   lockRoomButton: Button;
   unlockRoomButton: Button;
   endSessionButton: Button;
-  removeParticipantButton: Button;
-  transferHostButton: Button;
-  transferOwnerButton: Button & Pick<HTMLButtonElement, "hidden">;
-  grantPresenterButton: Button;
-  revokePresenterButton: Button;
 }
 
 export interface HostControlsContext extends HostControlElements {
@@ -39,10 +35,11 @@ export interface HostControlsContext extends HostControlElements {
   readonly runtimeFlags: { hostControlsEnabled: boolean };
   readonly latestRealtimeParticipants: PresenceState[];
   readonly latestFallbackParticipants: PresenceState[];
+  readonly controlsActive?: boolean;
   readonly sessionControlBlocked: boolean;
   readonly activeIdentityProtocolVersion: 2 | null;
   debugState: {
-    access: Pick<RuntimeDebugState["access"], "canManageRoomSession"> & { role?: RoomRole };
+    access: Pick<RuntimeDebugState["access"], "canManageRoomSession"> & { role?: RoomRole; permissions?: RoomPermission[] };
     hostControls: RuntimeDebugState["hostControls"];
     personalRoom: Pick<RuntimeDebugState["personalRoom"], "roomType" | "isOwner" | "ownerParticipantId">;
   };
@@ -60,9 +57,8 @@ export const SESSION_CONTROL_REFRESH_INTERVAL_MS = 1000;
 export function createHostControlsRuntime(context: HostControlsContext) {
   const {
     apiBaseUrl, roomId, hostControlsEl,
-    hostControlsStatusEl, presenterLineEl, hostParticipantSelect,
-    lockRoomButton, unlockRoomButton, endSessionButton, removeParticipantButton,
-    transferHostButton, transferOwnerButton, grantPresenterButton, revokePresenterButton,
+    hostControlsStatusEl, presenterLineEl,
+    lockRoomButton, unlockRoomButton, endSessionButton,
     fetchRoomSessionControl, applyAccessDebug, applyAuthorityAccess, disableRuntimeForSessionBlock
   } = context;
   // These four values belong to this session controller. External runtime
@@ -77,15 +73,44 @@ export function createHostControlsRuntime(context: HostControlsContext) {
   let latestAccessRevision: number | null = null;
   let controlEpoch = 0;
   let refreshAfterAction = false;
-  let notification: string | null = null;
+  let notification: string | LocalizedText | null = null;
   const knownNames = new Map<string, string>();
   let latestControlKey: string | null = null;
   let ownerProjectionKnown = false;
   let mediaSynchronizationPending = false;
   let refreshStarted = 0, refreshFinished = 0, lastRefreshStartedAtMs = 0, lastRefreshFinishedAtMs = 0;
   let lastRefreshOutcome: "idle" | "pending" | "applied" | "ignored" | "failed" = "idle";
+  let realtimePresence = new Set<string>();
+  let fallbackPresence = new Set<string>();
+  // Local observation order only. Neither source identifies a connection generation for a participant.
+  let presenceRevision = 0;
+
+  function beginFallbackPresence() {
+    const revision = presenceRevision;
+    return (people: readonly PresenceState[]) => {
+      if (revision === presenceRevision) fallbackPresence = new Set(people.map(person => person.participantId));
+    };
+  }
+
+  function invalidateFallbackPresence() {
+    presenceRevision++;
+    fallbackPresence.clear();
+  }
+
+  function observeRealtimePresence(people: readonly PresenceState[]) {
+    const next = new Set(people.map(person => person.participantId));
+    if ([...realtimePresence].some(id => !next.has(id))) invalidateFallbackPresence();
+    realtimePresence = next;
+  }
+
+  function resetCommandPresence() {
+    realtimePresence.clear();
+    invalidateFallbackPresence();
+    renderHostControls();
+  }
 
   const sameBinding = (participantId: string, protocol: 2 | null) => !context.sessionControlBlocked
+    && context.controlsActive !== false
     && context.participantId === participantId && context.activeIdentityProtocolVersion === protocol;
 
   function projectOwner(payload: RuntimeSessionControlResponse, projection?: ParticipantAuthorityProjection): void {
@@ -102,7 +127,7 @@ export function createHostControlsRuntime(context: HostControlsContext) {
   }
 
   function canManageHostControls(): boolean {
-    return !context.sessionControlBlocked && canManageRoomControls({ enabled: context.runtimeFlags.hostControlsEnabled,
+    return !context.sessionControlBlocked && context.controlsActive !== false && canManageRoomControls({ enabled: context.runtimeFlags.hostControlsEnabled,
       canManageSession: context.debugState.access.canManageRoomSession === true,
       identityProtocolVersion: context.activeIdentityProtocolVersion,
       roomType: context.debugState.personalRoom.roomType, isOwner: context.debugState.personalRoom.isOwner });
@@ -110,7 +135,7 @@ export function createHostControlsRuntime(context: HostControlsContext) {
 
   function currentVisibleParticipants(): PresenceState[] {
     return mergePresenceSources(context.latestRealtimeParticipants, context.latestFallbackParticipants)
-      .sort((left, right) => (meetingDisplayName(left.displayName) ?? "Participant").localeCompare(meetingDisplayName(right.displayName) ?? "Participant"));
+      .sort((left, right) => (meetingDisplayName(left.displayName) ?? t("nav.personFallback")).localeCompare(meetingDisplayName(right.displayName) ?? t("nav.personFallback")));
   }
 
   function peopleAuthority(): MeetingPeopleAuthority {
@@ -125,13 +150,58 @@ export function createHostControlsRuntime(context: HostControlsContext) {
   function participantName(participantId: string, participants: PresenceState[]): string {
     const slot = latestAuthoritySlots && Object.values(latestAuthoritySlots).find(slot => slot?.participantId === participantId);
     return meetingDisplayName(slot?.displayName) ?? meetingDisplayName(participants.find(person => person.participantId === participantId)?.displayName)
-      ?? knownNames.get(participantId) ?? "Participant";
+      ?? knownNames.get(participantId) ?? t("nav.personFallback");
   }
 
-  function renderHostControls(statusMessage?: string): void {
+  function presenceSource(target: string) {
+    if (realtimePresence.has(target)) return "realtime";
+    return fallbackPresence.has(target) ? "fallback" : null;
+  }
+
+  function canRunCommand(action: HostAction, target: string | null): boolean {
+    const state = latestSessionControl;
+    if (!state || !canManageHostControls() || state.endedAt || hostControlActionInFlight || !context.roomStateAccessToken) return false;
+    const self = context.participantId;
+    const present = target !== null && presenceSource(target) !== null;
+    switch (action) {
+      case "lock": return !state.lockedAt;
+      case "unlock": return Boolean(state.lockedAt);
+      case "end": return true;
+      case "remove-participant": return present && target !== self;
+      case "transfer-host": return present && target !== state.hostParticipantId;
+      case "transfer-owner":
+        return canTransferRoomOwnership({ controlsVisible: true, identityProtocolVersion: context.activeIdentityProtocolVersion,
+          roomType: context.debugState.personalRoom.roomType, isOwner: context.debugState.personalRoom.isOwner,
+          selectedParticipantId: target ?? "", localParticipantId: self, selectedIsPresent: present,
+          authorityRevision: latestIdentityAuthorityRevision, actionInFlight: false });
+      case "grant-presenter": return present && target !== state.presenterParticipantId;
+      case "revoke-presenter": return target !== null && target === state.presenterParticipantId;
+    }
+  }
+
+  function commandSnapshot(action: HostAction, target: string | null) {
+    if (!canRunCommand(action, target)) return null;
+    const authorityRevision = latestIdentityAuthorityRevision;
+    const key = JSON.stringify([roomId, context.participantId, context.activeIdentityProtocolVersion, action, target, authorityRevision,
+      context.debugState.access.role, context.debugState.access.canManageRoomSession,
+      [...(context.debugState.access.permissions ?? [])].sort(), context.debugState.personalRoom.isOwner, latestControlKey,
+      target === null ? null : presenceSource(target)]);
+    return { key, authorityRevision, presenterId: latestSessionControl?.presenterParticipantId ?? null };
+  }
+
+  function participantCommands(target: string) {
+    return participantActions.filter(action => canRunCommand(action, target));
+  }
+
+  function offlinePresenter() {
+    const target = latestSessionControl?.presenterParticipantId;
+    return target && !presenceSource(target) ? { participantId: target, displayName: participantName(target, currentVisibleParticipants()) } : null;
+  }
+
+  function renderHostControls(statusMessage?: string | LocalizedText): void {
     if (statusMessage !== undefined) notification = statusMessage;
     const participantId = context.participantId;
-    const participants = currentVisibleParticipants(), authority = peopleAuthority();
+    const participants = currentVisibleParticipants();
     for (const person of participants) {
       const name = meetingDisplayName(person.displayName);
       if (name) { knownNames.delete(person.participantId); knownNames.set(person.participantId, name); }
@@ -147,63 +217,23 @@ export function createHostControlsRuntime(context: HostControlsContext) {
     context.debugState.hostControls.presenterParticipantId = latestSessionControl?.presenterParticipantId ?? null;
     const presenterParticipantId = latestSessionControl?.presenterParticipantId ?? null;
     presenterLineEl.textContent = presenterParticipantId
-      ? `Presenter: ${participantName(presenterParticipantId, participants)}${participants.some(person => person.participantId === presenterParticipantId) ? "" : " (offline)"}`
-      : "Presenter: none";
-    if (notification !== null) {
-      hostControlsStatusEl.textContent = notification + (mediaSynchronizationPending ? " Screen-sharing synchronization has not been confirmed yet." : "");
-      context.debugState.hostControls.status = hostControlsStatusEl.textContent;
-    } else if (visible) {
-      const state = latestSessionControl?.lockedAt ? "locked" : "open";
-      hostControlsStatusEl.textContent = `Room ${state}${presenterParticipantId ? "; presenting access assigned" : ""}${mediaSynchronizationPending ? "; screen-sharing synchronization pending" : ""}`;
-      context.debugState.hostControls.status = hostControlsStatusEl.textContent;
+      ? t(presenceSource(presenterParticipantId) ? "people.presenter" : "people.presenterOffline", { name: participantName(presenterParticipantId, participants) })
+      : t("people.noPresenter");
+    if (notification !== null || visible) {
+      const text = notification === null ? t(latestSessionControl?.lockedAt ? "people.roomLocked" : "people.roomOpen") : renderText(notification);
+      const status = text + (mediaSynchronizationPending ? ` ${t("people.syncPending")}` : "");
+      if (hostControlsStatusEl.textContent !== status) hostControlsStatusEl.textContent = status;
+      context.debugState.hostControls.status = status;
     }
-
-    const previousSelection = hostParticipantSelect.value;
-    hostParticipantSelect.replaceChildren();
-    for (const participant of participants) {
-      const option = document.createElement("option");
-      option.value = participant.participantId;
-      option.textContent = `${meetingRoleLabel(meetingPersonRole(participant, participantId, authority), authority.ownerParticipantId === participant.participantId)} — ${participantName(participant.participantId, participants)}${participant.participantId === participantId ? " (you)" : ""}`;
-      option.selected = participant.participantId === previousSelection;
-      hostParticipantSelect.appendChild(option);
-    }
-    if (presenterParticipantId && !participants.some((participant) => participant.participantId === presenterParticipantId)) {
-      const option = document.createElement("option");
-      option.value = presenterParticipantId;
-      option.textContent = `Presenter, offline — ${participantName(presenterParticipantId, participants)}`;
-      option.selected = presenterParticipantId === previousSelection;
-      hostParticipantSelect.appendChild(option);
-    }
-    if (participants.length === 0 && !presenterParticipantId) {
-      const option = document.createElement("option");
-      option.value = "";
-      option.textContent = "No participants";
-      hostParticipantSelect.appendChild(option);
-    }
-    const selected = hostParticipantSelect.value || participants[0]?.participantId || "";
-    if (selected) {
-      hostParticipantSelect.value = selected;
-    }
-    context.debugState.hostControls.selectedParticipantId = selected || null;
-    const selectedIsPresent = participants.some((participant) => participant.participantId === selected);
-
-    hostParticipantSelect.disabled = !visible || (!participants.length && !presenterParticipantId) || hostControlActionInFlight;
-    lockRoomButton.disabled = !visible || Boolean(latestSessionControl?.lockedAt) || hostControlActionInFlight;
-    unlockRoomButton.disabled = !visible || !latestSessionControl?.lockedAt || hostControlActionInFlight;
-    endSessionButton.disabled = !visible || hostControlActionInFlight;
-    removeParticipantButton.disabled = !visible || !selected || !selectedIsPresent || selected === participantId || hostControlActionInFlight;
-    transferHostButton.disabled = !visible || !selected || !selectedIsPresent || selected === latestSessionControl?.hostParticipantId || hostControlActionInFlight;
-    transferOwnerButton.hidden = !(context.activeIdentityProtocolVersion === 2 && context.debugState.personalRoom.roomType === "personal" && context.debugState.personalRoom.isOwner);
-    transferOwnerButton.disabled = !canTransferRoomOwnership({ controlsVisible: visible,
-      identityProtocolVersion: context.activeIdentityProtocolVersion, roomType: context.debugState.personalRoom.roomType,
-      isOwner: context.debugState.personalRoom.isOwner, selectedParticipantId: selected, localParticipantId: participantId,
-      selectedIsPresent, authorityRevision: latestIdentityAuthorityRevision, actionInFlight: hostControlActionInFlight });
-    grantPresenterButton.disabled = !visible || !selected || !selectedIsPresent || selected === presenterParticipantId || hostControlActionInFlight;
-    revokePresenterButton.disabled = !visible || !selected || selected !== presenterParticipantId || hostControlActionInFlight;
+    const peopleStatus = notification === null ? "" : hostControlsStatusEl.textContent;
+    if (context.hostPeopleStatusEl && context.hostPeopleStatusEl.textContent !== peopleStatus) context.hostPeopleStatusEl.textContent = peopleStatus;
+    lockRoomButton.disabled = !canRunCommand("lock", null);
+    unlockRoomButton.disabled = !canRunCommand("unlock", null);
+    endSessionButton.disabled = !canRunCommand("end", null);
     context.onAuthorityChanged?.();
   }
 
-  function applySessionControlResponse(payload: RuntimeSessionControlResponse, statusMessage?: string): boolean {
+  function applySessionControlResponse(payload: RuntimeSessionControlResponse, statusMessage?: string | LocalizedText): boolean {
     if (context.sessionControlBlocked) return false;
     const v2 = context.activeIdentityProtocolVersion === 2;
     const revision = payload.authorityRevision ?? payload.revision;
@@ -274,7 +304,7 @@ export function createHostControlsRuntime(context: HostControlsContext) {
     }
   }
 
-  async function runHostControlAction(action: () => Promise<RuntimeSessionControlResponse>, statusMessage: string): Promise<void> {
+  async function runHostControlAction(action: () => Promise<RuntimeSessionControlResponse>, statusMessage: string | LocalizedText): Promise<void> {
     if (hostControlActionInFlight || context.sessionControlBlocked) {
       return;
     }
@@ -282,18 +312,18 @@ export function createHostControlsRuntime(context: HostControlsContext) {
     controlEpoch++;
     const participantId = context.participantId, protocol = context.activeIdentityProtocolVersion;
     let refreshNeeded = false;
-    renderHostControls("Applying host action...");
+    renderHostControls({ key: "people.applying" });
     try {
       const payload = await action();
       if (sameBinding(participantId, protocol)) {
         const accepted = applySessionControlResponse(payload, statusMessage);
-        if (!accepted && !context.sessionControlBlocked) renderHostControls("Host action response could not be verified. Refreshing room access...");
+        if (!accepted && !context.sessionControlBlocked) renderHostControls({ key: "people.verifying" });
         refreshNeeded = protocol === 2;
       }
     } catch (error) {
       if (!sameBinding(participantId, protocol)) return;
       console.error(error);
-      renderHostControls("Host action could not be confirmed. Check the current room state before retrying.");
+      renderHostControls({ key: "people.unconfirmed" });
       refreshNeeded = protocol === 2 && sameBinding(participantId, protocol);
     } finally {
       controlEpoch++;
@@ -336,6 +366,7 @@ export function createHostControlsRuntime(context: HostControlsContext) {
       lastStartedAtMs: lastRefreshStartedAtMs, lastFinishedAtMs: lastRefreshFinishedAtMs, outcome: lastRefreshOutcome,
       enabled: context.runtimeFlags.hostControlsEnabled, blocked: context.sessionControlBlocked, hasCredential: Boolean(context.roomStateAccessToken) }),
     authorityRevision: () => latestIdentityAuthorityRevision, authoritySlots: () => latestAuthoritySlots, peopleAuthority,
-    participantLabel: (participantId: string) => `“${participantName(participantId, currentVisibleParticipants()).replace(/[“”"]/g, "'")}”`,
+    commandSnapshot, participantCommands, offlinePresenter, beginFallbackPresence, observeRealtimePresence, resetCommandPresence,
+    participantLabel: (participantId: string) => participantName(participantId, currentVisibleParticipants()),
     observeAdmissionRevision, acceptRenewedAuthority };
 }

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { initializePostgresStorage } from "./storage-postgres-init.js";
 import { ensureIntegrationStorageSchema } from "./storage-postgres-integration-schema.js";
+import { installDocumentSurfaceGuards } from "./document-surface-guard-storage.js";
 import { createStorageInitHarness, deferred, type InitPhase } from "./testing/storage-postgres-init-harness.js";
 
 function transactionTrace(h: ReturnType<typeof createStorageInitHarness>): string[] {
@@ -17,13 +18,15 @@ test("Postgres initialization preserves the full original query/phase/client lif
   await initializePostgresStorage(h.pool, h.hooks);
   const integration = createStorageInitHarness();
   await ensureIntegrationStorageSchema(integration.client);
+  const surfaces = createStorageInitHarness();
+  await installDocumentSurfaceGuards(surfaces.client);
   const integrationSql = integration.queries.map(query => query.sql);
   const start = h.trace.findIndex(entry => entry.kind === "query" && entry.sql === integrationSql[0]);
   const commit = h.trace.findIndex(entry => entry.kind === "query" && entry.sql === "commit");
-  // The integration tables are an additive tail of the same transaction, right before commit.
+  // Both additive modules run on the same client, inside schema initialization.
   assert(start > 0);
-  assert.deepEqual(h.trace.slice(start, commit), integration.trace);
-  assert.equal(commit, start + integrationSql.length);
+  assert.deepEqual(h.trace.slice(start, commit), [...integration.trace, ...surfaces.trace]);
+  assert.equal(commit, start + integrationSql.length + surfaces.queries.length);
   const original = [...h.trace.slice(0, start), ...h.trace.slice(commit)];
   // Preserve the entire current base trace, including the new migrations. The schema test separately
   // verifies that the pre-existing SQL remains in place.
@@ -70,6 +73,7 @@ const failedQueries = [
   ["backfill verification", (sql: string) => sql.startsWith("select 1 from rooms where template_version")],
   ["not null constraints", (sql: string) => sql.startsWith("alter table rooms alter column template_version set not null")],
   ["immutable trigger", (sql: string) => sql.includes("create trigger template_versions_immutable")],
+  ["surface guard", (sql: string) => sql.includes("create table if not exists room_surface_guards")],
   ["commit", (sql: string) => sql === "commit"]
 ] as const;
 for (const [label, matches] of failedQueries) {

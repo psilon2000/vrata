@@ -13,9 +13,7 @@ function context(): MeetingToolContext {
     selectedSurfaceId: "main", selectedDocumentId: "slides", selectedDocumentChecksum: "own-checksum",
     documents: [{ documentId: "slides", checksum: "own-checksum" }],
     physicalSurfaceIds: new Set(["main", "wall"]), surfaces: { main: surface("main", ["pdf-presentation", "screen-share", "image-viewer", "video-player"]),
-      wall: surface("wall", ["whiteboard", "markdown-board"]) }, objects: {}, templateSurfaces: [
-      { surfaceId: "main", label: "Meeting display", purpose: "collaboration", allowedObjectTypes: ["pdf-presentation", "screen-share"] },
-      { surfaceId: "wall", label: "Collaboration wall", purpose: "collaboration", allowedObjectTypes: ["whiteboard", "markdown-board"] }] };
+      wall: surface("wall", ["whiteboard", "markdown-board"]) }, objects: {} };
 }
 function occupy(state: MeetingToolContext, surfaceId: string, type: string, revision = 0) {
   const object: MediaObjectInstance = { objectId: `${type}-own`, surfaceId, type, revision, roomId: "room", ownerParticipantId: "host",
@@ -40,14 +38,16 @@ function fixture() {
   return { state, events, changes, video, stream, hooks, runtime };
 }
 
-test("Board targets the real collaboration wall without altering main content", () => {
+test("Board requires an explicit compatible selection without altering main content", () => {
   const state = context(); occupy(state, "main", "pdf-presentation");
+  assert.deepEqual(planMeetingTool(state, { kind: "board" }), { kind: "blocked", reason: "surface-unavailable" });
+  state.selectedSurfaceId = "wall";
   const decision = planMeetingTool(state, { kind: "board" }); assert.notEqual(decision.kind, "blocked");
   if (decision.kind !== "blocked") { assert.equal(decision.plan.surfaceId, "wall"); assert.equal(decision.kind, "ready"); }
-  assert.equal(state.selectedSurfaceId, "main"); assert.equal(state.surfaces!.main.activeObjectId, "pdf-presentation-own");
+  assert.equal(state.surfaces!.main.activeObjectId, "pdf-presentation-own");
 });
 test("sticky replacement requires explicit revision-bound consent and advertised CAS support", () => {
-  const state = context(); occupy(state, "wall", "markdown-board", 4);
+  const state = context(); state.selectedSurfaceId = "wall"; occupy(state, "wall", "markdown-board", 4);
   const decision = planMeetingTool(state, { kind: "board" }); assert.equal(decision.kind, "confirm");
   assert.equal(decision.plan.previous?.revision, 4);
   state.stopRevisionSupported = false; assert.deepEqual(planMeetingTool(state, { kind: "board" }), { kind: "blocked", reason: "replacement-unsupported" });
@@ -55,16 +55,22 @@ test("sticky replacement requires explicit revision-bound consent and advertised
   assert.deepEqual(planMeetingTool(state, { kind: "board" }), { kind: "blocked", reason: "replacement-unavailable-xr" });
 });
 test("existing whiteboard is focused, never cleared as an implicit start", () => {
-  const state = context(); occupy(state, "wall", "whiteboard", 7);
+  const state = context(); state.selectedSurfaceId = "wall"; occupy(state, "wall", "whiteboard", 7);
   const decision = planMeetingTool(state, { kind: "board" }); assert.equal(decision.kind, "ready");
   assert.equal(decision.plan.replace, false);
+});
+test("policy-disabled drawing does not offer to replace an active sticky board", () => {
+  const state = context(); state.selectedSurfaceId = "wall"; occupy(state, "wall", "markdown-board");
+  state.objectAllowed = type => type !== "whiteboard";
+  assert.deepEqual(planMeetingTool(state, { kind: "board" }), { kind: "blocked", reason: "tool-disabled" });
 });
 test("Guest/Member cannot start, and missing/locked/unknown surfaces remain unavailable", () => {
   const state = context(); state.permissions = getRoomPermissions("member");
   assert.equal(planMeetingTool(state, { kind: "board" }).kind, "blocked");
   state.permissions = getRoomPermissions("host"); state.physicalSurfaceIds = new Set();
   assert.equal(planMeetingTool(state, { kind: "screen" }).kind, "blocked");
-  state.physicalSurfaceIds = new Set(["main", "wall"]); (state.surfaces as Record<string, MediaSurface>).wall.lockedByParticipantId = "other";
+  state.physicalSurfaceIds = new Set(["main", "wall"]); state.selectedSurfaceId = "wall";
+  (state.surfaces as Record<string, MediaSurface>).wall.lockedByParticipantId = "other";
   assert.deepEqual(planMeetingTool(state, { kind: "board" }), { kind: "blocked", reason: "surface-locked" });
   (state.surfaces as Record<string, MediaSurface>).wall.lockedByParticipantId = null; occupy(state, "wall", "external-custom-tool");
   assert.deepEqual(planMeetingTool(state, { kind: "board" }), { kind: "blocked", reason: "unsupported-content" });
@@ -195,7 +201,7 @@ test("a committed owner keeps capture ownership despite a late lease change and 
 });
 
 test("CAS revision conflict tells the user to review changed content", async () => {
-  const state = context(); occupy(state, "wall", "markdown-board", 3);
+  const state = context(); state.selectedSurfaceId = "wall"; occupy(state, "wall", "markdown-board", 3);
   const runtime = createMeetingToolTransition({ current: () => state, capture: async () => { throw new Error("unused"); },
     stop: async () => ({ accepted: false, blockedReason: "revision-mismatch" }), start: async () => { throw new Error("must-not-start"); }, changed() {} });
   await runtime.request({ kind: "board" }); await runtime.confirm(); assert.equal(runtime.snapshot().message, "surface-changed");

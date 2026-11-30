@@ -23,6 +23,7 @@ import {
   type StoredTemplateVersionRow
 } from "./storage-room-records.js";
 import {
+  documentAssignmentKey,
   isoString,
   mapRoomDocumentRow,
   mapRoomInviteRow,
@@ -30,6 +31,8 @@ import {
   mapRoomNoteVersionRow,
   mapWaitingRoomRequestRow
 } from "./storage-row-mappers.js";
+import { activateSurfaceHandler, advanceDocumentBinding, applyDocumentSurfaceGuard, lockRoomDocumentAssignments, markSurfaceChanges,
+  readSurfaceHandlerGeneration, rejectLegacyBindAfterCleanup, type SurfaceGuardInput, type SurfaceGuardResult } from "./document-surface-guard-storage.js";
 
 import type {
   AssetRecord,
@@ -950,6 +953,10 @@ export class MemoryStorage implements Storage {
     this.roomDocuments.set(documentId, updated);
     return structuredClone(updated);
   }
+  async applyDocumentSurfaceGuard(_input: SurfaceGuardInput): Promise<SurfaceGuardResult> {
+    return { kind: "unavailable" };
+  }
+  async markSurfaceChanges(): Promise<"virtual"> { return "virtual"; }
   async createAsset(input: Partial<AssetRecord>): Promise<AssetRecord> {
     const asset = {
       assetId: input.assetId ?? crypto.randomUUID(),
@@ -2038,7 +2045,10 @@ export class PostgresStorage implements Storage {
       if (!parent || parent.tenant_id !== tenantId) throw new RoomPluginStorageError("room_not_found");
       const intent = (await client.query("select deletion_id from room_plugin_state where room_id=$1 and tenant_id=$2", [roomId, tenantId])).rows[0];
       if (intent?.deletion_id !== deletionId) throw new RoomPluginStorageError("room_plugin_cleanup_pending");
+      await lockRoomDocumentAssignments(client, roomId);
+      const links = await client.query<{ linked_surface_id: string }>("select distinct linked_surface_id from room_documents where room_id=$1 and linked_surface_id is not null", [roomId]);
       await client.query("update room_documents set deleted_at=coalesce(deleted_at,now()),linked_surface_id=null where room_id=$1", [roomId]);
+      await advanceDocumentBinding(client, roomId, ...links.rows.map(row => row.linked_surface_id));
       return (await client.query("select * from room_documents where room_id=$1 order by uploaded_at,document_id", [roomId])).rows.map(mapRoomDocumentRow);
     });
   }
@@ -2316,12 +2326,21 @@ export class PostgresStorage implements Storage {
   }
   async createRoomDocument(input: Omit<RoomDocumentRecord, "uploadedAt" | "deletedAt" | "deletedBy" | "linkedSurfaceId"> & { uploadedAt?: string; linkedSurfaceId?: string | null }): Promise<RoomDocumentRecord> {
     let result;
-    try { result = await this.effectDatabase.query(
+    const insert = (database: Pool | PoolClient) => database.query(
       `insert into room_documents (document_id, room_id, tenant_id, filename, content_type, size_bytes, storage_key, checksum, uploaded_by, uploaded_at, linked_surface_id, metadata)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce($10::timestamptz, now()),$11,$12)
        returning document_id, room_id, tenant_id, filename, content_type, size_bytes, storage_key, checksum, uploaded_by, uploaded_at, deleted_at, deleted_by, linked_surface_id, metadata`,
       [input.documentId, input.roomId, input.tenantId, input.filename, input.contentType, input.sizeBytes, input.storageKey, input.checksum, input.uploadedBy ?? null, input.uploadedAt ?? null, input.linkedSurfaceId ?? null, input.metadata ?? {}]
-    ); } catch (error) {
+    );
+    try {
+      result = input.linkedSurfaceId ? await this.inEffectTransaction(async database => {
+        await database.query("select 1 from rooms where room_id = $1 for key share", [input.roomId]);
+        await lockRoomDocumentAssignments(database, input.roomId);
+        const written = await insert(database);
+        await advanceDocumentBinding(database, input.roomId, input.linkedSurfaceId!);
+        return written;
+      }) : await insert(this.effectDatabase);
+    } catch (error) {
       // Root/admin calls use implicit autocommit. An unknown write result may
       // already have published the row, just like a lost explicit COMMIT ack.
       if (!this.effectClient && !confirmedRoomWriteRejection(error)) throw new RoomFenceCommitUncertain(error);
@@ -2330,30 +2349,53 @@ export class PostgresStorage implements Storage {
     return mapRoomDocumentRow(result.rows[0]);
   }
   async markRoomDocumentDeleted(roomId: string, documentId: string, deletedAt: string, deletedBy?: string | null): Promise<RoomDocumentRecord | null> {
-    const result = await this.effectDatabase.query(
-      `update room_documents set deleted_at = $3, deleted_by = $4, linked_surface_id = null where room_id = $1 and document_id = $2 and deleted_at is null returning document_id, room_id, tenant_id, filename, content_type, size_bytes, storage_key, checksum, uploaded_by, uploaded_at, deleted_at, deleted_by, linked_surface_id, metadata`,
-      [roomId, documentId, deletedAt, deletedBy ?? null]
-    );
-    return result.rows[0] ? mapRoomDocumentRow(result.rows[0]) : null;
+    return this.inEffectTransaction(async database => {
+      await database.query("select 1 from rooms where room_id = $1 for key share", [roomId]);
+      await lockRoomDocumentAssignments(database, roomId);
+      const target = (await database.query(`select linked_surface_id from room_documents
+        where room_id = $1 and document_id = $2 and deleted_at is null for update`, [roomId, documentId])).rows[0];
+      if (!target) return null;
+      const result = await database.query(
+        `update room_documents set deleted_at = $3, deleted_by = $4, linked_surface_id = null where room_id = $1 and document_id = $2 and deleted_at is null returning *`,
+        [roomId, documentId, deletedAt, deletedBy ?? null]
+      );
+      await advanceDocumentBinding(database, roomId, target.linked_surface_id);
+      return result.rows[0] ? mapRoomDocumentRow(result.rows[0]) : null;
+    });
   }
   async updateRoomDocumentSurface(roomId: string, documentId: string, linkedSurfaceId: string | null): Promise<RoomDocumentRecord | null> {
     return this.inEffectTransaction(async database => {
       // Assignments in one room serialize, so two documents never share a surface. As in Memory, a missing or deleted
       // target changes nothing; locking it orders a concurrent tombstone, which must not unlink the document being shown.
-      await database.query("select pg_advisory_xact_lock(hashtextextended('vrata:room-document-surface:' || $1, 0))", [roomId]);
-      const target = await database.query("select 1 from room_documents where room_id = $1 and document_id = $2 and deleted_at is null for update",
+      await database.query("select 1 from rooms where room_id = $1 for key share", [roomId]);
+      await lockRoomDocumentAssignments(database, roomId);
+      const target = await database.query("select linked_surface_id from room_documents where room_id = $1 and document_id = $2 and deleted_at is null for update",
         [roomId, documentId]);
       if (!target.rowCount) return null;
+      if (linkedSurfaceId) await rejectLegacyBindAfterCleanup(database, roomId, linkedSurfaceId);
       const result = await database.query(
         `with cleared as (
-           update room_documents set linked_surface_id = null where room_id = $1 and document_id <> $2 and linked_surface_id = $3 and $3 is not null
+           update room_documents set linked_surface_id = null, metadata = metadata || jsonb_build_object($4::text, $5::text)
+           where room_id = $1 and document_id <> $2 and linked_surface_id = $3 and $3 is not null
          )
-         update room_documents set linked_surface_id = $3 where room_id = $1 and document_id = $2 and deleted_at is null returning document_id, room_id, tenant_id, filename, content_type, size_bytes, storage_key, checksum, uploaded_by, uploaded_at, deleted_at, deleted_by, linked_surface_id, metadata`,
-        [roomId, documentId, linkedSurfaceId]
+         update room_documents set linked_surface_id = $3, metadata = metadata || jsonb_build_object($4::text, $6::text)
+         where room_id = $1 and document_id = $2 and deleted_at is null returning *`,
+        [roomId, documentId, linkedSurfaceId, documentAssignmentKey, crypto.randomUUID(), crypto.randomUUID()]
       );
+      await advanceDocumentBinding(database, roomId, target.rows[0].linked_surface_id, linkedSurfaceId);
       return result.rows[0] ? mapRoomDocumentRow(result.rows[0]) : null;
     });
   }
+  applyDocumentSurfaceGuard(input: SurfaceGuardInput): Promise<SurfaceGuardResult> {
+    return this.effectClient
+      ? applyDocumentSurfaceGuard(this.effectClient, input)
+      : roomFenceTransaction(this.pool, {}, client => applyDocumentSurfaceGuard(client, input));
+  }
+  readSurfaceHandlerGeneration() { return readSurfaceHandlerGeneration(this.pool); }
+  activateSurfaceHandler(observedGeneration: string, instanceId: string) {
+    return activateSurfaceHandler(this.pool, observedGeneration, instanceId);
+  }
+  markSurfaceChanges(input: Parameters<typeof markSurfaceChanges>[1]) { return markSurfaceChanges(this.pool, input, this.effectClient); }
   /** The fence's transaction, or a short own one for an administrator's unfenced effect. */
   private async inEffectTransaction<T>(work: (database: PoolClient) => Promise<T>): Promise<T> {
     if (this.effectClient) return work(this.effectClient);

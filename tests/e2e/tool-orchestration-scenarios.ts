@@ -1,7 +1,7 @@
 import { expect, type APIRequestContext, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { PDFDocument, rgb } from "pdf-lib";
 import { installFunctionalFrameBudget } from "./functional-frame-budget";
-import { chooseMeetingPanel, meetingRequest } from "./meeting-tools-acceptance";
+import { chooseMeetingPanel, confirmPersonAction, meetingRequest } from "./meeting-tools-acceptance";
 import { createDocumentMeeting } from "./document-meeting-scenarios";
 import { finalizeFunctionalDiagnostics, observeFunctionalClient, writeFunctionalDiagnostics, type FunctionalObservation } from "./functional-diagnostics";
 
@@ -88,6 +88,8 @@ export async function toolOrchestrationScenario(input: Input, options: { consent
     await expect.poll(async () => (await active(guest.page, "whiteboard-wall"))?.state?.notes?.length).toBe(1);
     const stickyId = (await active(host.page, "whiteboard-wall")).objectId;
     await host.page.locator("#media-surface-select").selectOption("debug-main");
+    await expect(host.page.locator("#start-whiteboard")).toBeDisabled();
+    await host.page.locator("#media-surface-select").selectOption("whiteboard-wall");
     await host.page.locator("#start-whiteboard").click();
     await expect(host.page.locator("#meeting-replace-dialog")).toBeVisible();
     await expect(host.page.locator("#meeting-replace-cancel")).toBeFocused();
@@ -103,7 +105,7 @@ export async function toolOrchestrationScenario(input: Input, options: { consent
     await member.page.locator("#markdown-board-note-text").fill("Concurrent colleague decision"); await member.page.locator("#add-sticky-note").click();
     await expect.poll(async () => (await active(host.page, "whiteboard-wall"))?.state?.notes?.length).toBe(2);
     for (const observation of diagnostics) observation.mark("concurrent-note-observed");
-    await host.page.locator("#meeting-replace-confirm").click();
+    await expect(host.page.locator("#meeting-replace-dialog")).toBeHidden();
     await expect(host.page.locator("#meeting-transition-status")).toContainText("surface content changed");
     expect((await active(guest.page, "whiteboard-wall")).objectId).toBe(stickyId);
     await host.page.locator("#start-whiteboard").click(); await host.page.locator("#meeting-replace-confirm").click();
@@ -119,11 +121,12 @@ export async function toolOrchestrationScenario(input: Input, options: { consent
       // physical mouse/touch accuracy remains a separate device acceptance gate.
       expect(await page.evaluate(() => (window as any).__VRATA_TEST__.sendDebugSurfaceInput({ surfaceId: "whiteboard-wall", kind: "click", u: .3, v: .4 }))).toBe(true);
     }
-    await expect.poll(async () => (await active(guest.page, "whiteboard-wall"))?.state?.strokes?.length).toBe(2);
+    await expect.poll(async () => (await active(guest.page, "whiteboard-wall"))?.state?.strokes?.length, { timeout: 30_000 }).toBe(2);
     expect(await guest.page.evaluate(() => (window as any).__VRATA_TEST__.sendDebugSurfaceInput({ surfaceId: "whiteboard-wall", kind: "click", u: .5, v: .6 }))).toBe(false);
     expect((await active(guest.page)).objectId).toBe(originalPdf);
     phase = "capture-cancel";
     await chooseMeetingPanel(host.page, "present", false);
+    await host.page.locator("#media-surface-select").selectOption("debug-main");
     await host.page.locator("#start-share").click(); await host.page.locator("#meeting-replace-cancel").click();
     expect(await host.page.evaluate(() => (window as any).__toolCapture.calls.length)).toBe(0);
     await host.page.evaluate(() => { (window as any).__toolCapture.mode = "cancel"; });
@@ -137,8 +140,13 @@ export async function toolOrchestrationScenario(input: Input, options: { consent
     await expect(host.page.locator("#meeting-transition-status")).toContainText("Choose a screen");
     await host.page.locator("#media-surface-select").selectOption("whiteboard-wall");
     await host.page.evaluate(() => { const capture = (window as any).__toolCapture; capture.mode = "allow"; capture.release(); });
+    await expect(host.page.locator("#meeting-transition-status")).toContainText("pending action was cancelled.");
+    expect((await active(guest.page)).objectId).toBe(originalPdf);
+    expect(await host.page.evaluate(() => (window as any).__toolCapture.streams.at(-1).getTracks().every((track: MediaStreamTrack) => track.readyState === "ended"))).toBe(true);
+    await host.page.locator("#media-surface-select").selectOption("debug-main");
+    await host.page.locator("#start-share").click(); await host.page.locator("#meeting-replace-confirm").click();
     await expect.poll(() => guest.page.evaluate(() => (window as any).__VRATA_DEBUG__?.screenShare?.remoteSubscribedTrackCount), { timeout: 90_000 }).toBe(1);
-    await expect(host.page.locator("#media-surface-select")).toHaveValue("whiteboard-wall");
+    await expect(host.page.locator("#media-surface-select")).toHaveValue("debug-main");
     expect((await meetingRequest(() => input.request.get(`${input.origin}${path}/documents/${documentId}/presentation`, {
       headers: { authorization: `Bearer ${guest.issued.token}` }
     }))).status()).toBe(404);
@@ -159,24 +167,32 @@ export async function toolOrchestrationScenario(input: Input, options: { consent
     await host.page.evaluate(() => { const track = (window as any).__toolCapture.streams.at(-1).getVideoTracks()[0]; track.stop(); track.dispatchEvent(new Event("ended")); });
     await expect.poll(async () => (await active(guest.page))?.type ?? null, { timeout: 30_000 }).toBeNull();
     phase = "presenter-revoke";
-    await chooseMeetingPanel(host.page, "people", false); await host.page.locator("#host-participant-select").selectOption(member.participantId); await host.page.locator("#grant-presenter").click();
+    await chooseMeetingPanel(host.page, "people", false); await confirmPersonAction(host.page, member.participantId, "grant-presenter");
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role), { timeout: 20_000 }).toBe("presenter");
-    await chooseMeetingPanel(member.page, "present", false); await member.page.locator("#start-share").click();
+    await chooseMeetingPanel(member.page, "present", false);
+    await expect(member.page.locator("#media-surface-select")).toHaveValue("whiteboard-wall");
+    await expect(member.page.locator("#start-share")).toBeDisabled();
+    await member.page.locator("#media-surface-select").selectOption("debug-main");
+    await expect(member.page.locator("#start-share")).toBeEnabled();
+    await member.page.locator("#start-share").click();
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.screenShare?.localPublishing), { timeout: 60_000 }).toBe(true);
-    await host.page.locator("#revoke-presenter").click();
+    await expect.poll(() => active(guest.page), { timeout: 30_000 })
+      .toMatchObject({ type: "screen-share", ownerParticipantId: member.participantId });
+    await expect.poll(() => guest.page.evaluate(() => (window as any).__VRATA_DEBUG__?.screenShare?.remoteSubscribedTrackCount), { timeout: 30_000 }).toBe(1);
+    await confirmPersonAction(host.page, member.participantId, "revoke-presenter");
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role), { timeout: 20_000 }).toBe("member");
     await expect.poll(async () => (await active(guest.page))?.type ?? null, { timeout: 30_000 }).toBeNull();
     await expect.poll(() => member.page.evaluate(() => (window as any).__toolCapture.streams.every((stream: MediaStream) => stream.getTracks().every(track => track.readyState === "ended"))), { timeout: 20_000 }).toBe(true);
     phase = "late-picker-after-regrant";
-    await host.page.locator("#grant-presenter").click();
+    await confirmPersonAction(host.page, member.participantId, "grant-presenter");
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role), { timeout: 20_000 }).toBe("presenter");
     await member.page.evaluate(() => { (window as any).__toolCapture.mode = "hold"; });
     const beforeCapture = await member.page.evaluate(() => (window as any).__toolCapture.calls.length);
     await member.page.locator("#start-share").click();
     await expect.poll(() => member.page.evaluate(() => (window as any).__toolCapture.calls.length)).toBe(beforeCapture + 1);
-    await host.page.locator("#revoke-presenter").click();
+    await confirmPersonAction(host.page, member.participantId, "revoke-presenter");
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role), { timeout: 20_000 }).toBe("member");
-    await host.page.locator("#grant-presenter").click();
+    await confirmPersonAction(host.page, member.participantId, "grant-presenter");
     await expect.poll(() => member.page.evaluate(() => (window as any).__VRATA_DEBUG__?.access?.role), { timeout: 20_000 }).toBe("presenter");
     await member.page.evaluate(() => (window as any).__toolCapture.release());
     await expect(member.page.locator("#meeting-transition-status")).toContainText("pending action was cancelled");
@@ -284,15 +300,19 @@ export async function unsupportedCaptureAttemptScenario(input: Input) {
     });
     await chooseMeetingPanel(page, "present", false); await page.locator("#start-share").click();
     await expect(page.locator("#meeting-transition-status")).toContainText("Screen capture was cancelled");
-    await expect(page.locator("#start-share")).toBeEnabled(); await expect(page.locator("#start-share")).toHaveText("Start Share");
+    await expect(page.locator("#start-share")).toBeEnabled();
+    await expect(page.locator("#start-share")).toHaveText("Share my screen on Meeting display");
     expect(await page.evaluate(() => (window as any).__VRATA_DEBUG__.mediaCapabilities.screenShare.supported)).toBe(true);
     await page.evaluate(() => { (window as any).__unsupportedCapture.mode = "unsupported"; });
     await page.locator("#start-share").click();
     await expect(page.locator("#start-share")).toHaveText("Share Unsupported"); await expect(page.locator("#start-share")).toBeDisabled();
     await expect(page.locator("#meeting-present-status")).toContainText("Screen sharing is unsupported on this device");
-    await chooseMeetingPanel(page, "board", false); await page.locator("#start-whiteboard").click();
+    await chooseMeetingPanel(page, "board", false);
+    await page.locator("#meeting-use-board-surface").click();
+    await page.locator("#start-whiteboard").click();
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.mediaObjects?.surfaces?.find((surface: any) => surface.surfaceId === "whiteboard-wall")?.activeObjectType)).toBe("whiteboard");
     await chooseMeetingPanel(page, "present", false);
+    await page.locator("#media-surface-select").selectOption("debug-main");
     await expect(page.locator("#start-share")).toBeDisabled();
     await expect(page.locator("#start-share")).toHaveAttribute("title", /capture unavailable in this browser environment/);
     expect(await page.evaluate(() => {

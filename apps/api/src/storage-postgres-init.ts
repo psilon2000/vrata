@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { ensureNamedForeignKey, installTemplateVersionImmutabilityTrigger } from "./storage-postgres-guards.js";
 import { ensureIntegrationStorageSchema } from "./storage-postgres-integration-schema.js";
 import { ensurePostgresStorageSchema } from "./storage-postgres-schema.js";
+import { installDocumentSurfaceGuards } from "./document-surface-guard-storage.js";
 
 const POSTGRES_INIT_ADVISORY_LOCK_SQL = "select pg_advisory_lock(hashtextextended('vrata:postgres-storage-init:v1', 0))";
 const POSTGRES_INIT_ADVISORY_UNLOCK_SQL = "select pg_advisory_unlock(hashtextextended('vrata:postgres-storage-init:v1', 0)) as unlocked";
@@ -59,6 +60,7 @@ async function initWithClient(client: PoolClient, hooks: PostgresStorageInitHook
   await client.query("alter table rooms alter column template_version set not null, alter column template_snapshot set not null");
   await installTemplateVersionImmutabilityTrigger(client);
   await ensureIntegrationStorageSchema(client);
+  await installDocumentSurfaceGuards(client);
 }
 
 async function repairRoomTemplateMetadata(client: PoolClient): Promise<void> {

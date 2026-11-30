@@ -4,7 +4,7 @@ import type { RuntimeUiState } from "./runtime-state.js";
 
 export interface RuntimeStartupElements {
   joinAudioButton: HTMLButtonElement;
-  muteButton: HTMLButtonElement;
+  leaveAudioButton: HTMLButtonElement;
   startShareButton: HTMLButtonElement;
 }
 
@@ -24,7 +24,7 @@ export function applyPostBootControls(input: {
   input.elements.startShareButton.disabled = !input.canStartScreenShare || (!input.runtimeFlags.screenShare && !input.shareMockEnabled);
   input.elements.joinAudioButton.disabled = !input.runtimeFlags.audioJoin;
   if (!input.runtimeFlags.audioJoin) {
-    input.elements.muteButton.disabled = true;
+    input.elements.leaveAudioButton.disabled = true;
     input.setAudioStateDisabled();
   }
 }

@@ -12,7 +12,9 @@ export class NotesElement {
   hidden = false;
   selected = false;
   children: NotesElement[] = [];
+  attributes = new Map<string, string>();
   constructor(readonly tagName: string) {}
+  setAttribute(name: string, value: string): void { this.attributes.set(name, value); }
   append(...children: NotesElement[]): void { this.children.push(...children); }
   replaceChildren(...children: NotesElement[]): void {
     this.children = children;
@@ -90,7 +92,7 @@ export function notesHarness(t: TestContext) {
     },
     async saveRoomNote(this: unknown, ...args) {
       calls.push({ name: "saveRoomNote", args, receiver: this });
-      return handlers.saveRoomNote ? handlers.saveRoomNote(...args) : note(args[4]);
+      return handlers.saveRoomNote ? handlers.saveRoomNote(...args) : { ...note(args[4]), scope: args[2] };
     },
     async restoreRoomNoteVersion(this: unknown, ...args) {
       calls.push({ name: "restoreRoomNoteVersion", args, receiver: this });

@@ -36,7 +36,7 @@ test("a switch renders texts in the new language and tells the listeners once", 
     setLocale("ru");
     setLocale("ru");
     assert.equal(t("status.joinedAs", { name: "Аня" }), "Вы вошли как Аня");
-    assert.equal(renderText({ key: "leave.button" }), "Покинуть пространство");
+    assert.equal(renderText({ key: "leave.button" }), "Выйти");
     assert.equal(renderText("plain"), "plain");
     assert.equal(t("access.request", { message: "x" }), "x. Запрос: {requestId}", "a missing parameter stays visible");
     assert.deepEqual(seen, ["ru"]);

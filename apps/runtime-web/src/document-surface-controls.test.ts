@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createDocumentSurfaceActions } from "./document-surface-actions.js";
-import { accepted, commandsFor, createHarness, deferred, kinds, makeDocument, makeObject } from "./testing/document-surface-actions-harness.js";
+import { accepted, commandsFor, createHarness, deferred, kinds, makeObject } from "./testing/document-surface-actions-harness.js";
 import type { SurfaceCommandResult } from "./room-state-client.js";
 
 test("presentation patches preserve identity, revision, and busy render ordering", async () => {
@@ -41,7 +41,7 @@ for (const failure of ["rejected", "thrown"] as const) {
     };
     await h.actions.patchCurrentPresentation({ type: "go-to-page", page: 2, inputEventId: "event" });
     const code = failure === "thrown" ? "specific" : "presentation_patch_rejected";
-    assert.equal(h.context.presentationStatusEl.textContent, `Presentation control failed: ${code}`);
+    assert.equal(h.context.presentationStatusEl.textContent, "The media control could not be confirmed.");
     assert.equal(h.context.debugState.pdfPresentation.errorCode, code);
     assert.deepEqual(h.calls("renderPresentation"), [[true], [false]]);
   });
@@ -65,15 +65,14 @@ for (const kind of ["image", "video"] as const) {
     const h = createHarness(kind); h.setObject(kind);
     const patch = { type: "set-fit-mode" as const, fitMode: "cover" as const, inputEventId: "fit" };
     await h.actions.patchCurrentDocumentMedia(patch);
-    assert.deepEqual(h.calls(commandsFor[kind][1]), [[`${kind}-object`, "object-surface", 12, patch]]);
-    assert.equal(h.calls(commandsFor[kind][1])[0]![3], patch);
+    assert.deepEqual(h.calls(commandsFor[kind][0]), [[`${kind}-object`, "object-surface", 12, patch]]);
     assert.deepEqual(h.calls("renderMedia"), [[true], [false]]);
   });
   test(`${kind}: patch rejection sets the media status and resets busy state`, async () => {
     const h = createHarness(kind); h.setObject(kind);
-    h.hooks.commands[commandsFor[kind][1]] = async () => accepted({ accepted: false });
+    h.hooks.commands[commandsFor[kind][0]] = async () => accepted({ accepted: false });
     await h.actions.patchCurrentDocumentMedia({ type: "set-fit-mode", fitMode: "cover", inputEventId: "fit" });
-    assert.equal(h.context.documentMediaStatusEl.textContent, "Media control failed: document_media_patch_rejected");
+    assert.equal(h.context.documentMediaStatusEl.textContent, "The media control could not be confirmed.");
     assert.equal(h.context.presentationActionInFlight, false);
     assert.equal(h.context.debugState.pdfPresentation.errorCode, null);
   });
@@ -109,33 +108,11 @@ test("toggle controls with no object do not render or create identifiers", async
 });
 
 for (const kind of kinds) {
-  test(`${kind}: stopping awaits command, unlinks document, and updates the current list`, async () => {
+  test(`${kind}: the separate stop control delegates the exact current object`, async () => {
     const h = createHarness(kind); h.setObject(kind);
-    const result = deferred<SurfaceCommandResult>(); h.hooks.commands[commandsFor[kind][2]] = () => result.promise;
-    const pending = kind === "pdf" ? h.actions.stopCurrentPresentation() : h.actions.stopCurrentDocumentMedia();
-    assert.equal(h.context.presentationActionInFlight, true); assert.deepEqual(h.calls("link"), []);
-    h.context.roomStateAccessToken = "token-2"; const untouched = makeDocument(kind, "untouched");
-    h.context.roomDocuments = [{ ...makeDocument(kind, "previous"), linkedSurfaceId: "surface" }, untouched];
-    result.resolve(accepted()); await pending;
-    assert.deepEqual(h.calls(commandsFor[kind][2]), [[`${kind}-object`, "object-surface"]]);
-    assert.deepEqual(h.calls("link"), [["https://example.invalid", "room", "previous", null, "token-2"]]);
-    assert.equal(h.context.roomDocuments[0]!.linkedSurfaceId, null); assert.equal(h.context.roomDocuments[1], untouched);
-    assert.equal(h.context.presentationActionInFlight, false);
-    assert.deepEqual(h.calls("renderDocuments"), [[kind === "pdf" ? "Presentation stopped" : "Media stopped", false]]);
-  });
-  test(`${kind}: stopping an object without a document does not update metadata`, async () => {
-    const h = createHarness(kind); h.setObject(kind, null);
     await (kind === "pdf" ? h.actions.stopCurrentPresentation() : h.actions.stopCurrentDocumentMedia());
-    assert.deepEqual(h.calls("link"), []); assert.equal(h.calls(commandsFor[kind][2]).length, 1);
-  });
-  test(`${kind}: rejected stop leaves metadata untouched and reports the original fallback`, async () => {
-    const h = createHarness(kind); h.setObject(kind);
-    h.hooks.commands[commandsFor[kind][2]] = async () => accepted({ accepted: false });
-    await (kind === "pdf" ? h.actions.stopCurrentPresentation() : h.actions.stopCurrentDocumentMedia());
-    assert.deepEqual(h.calls("link"), []);
-    assert.equal(h.context.documentStatusEl.textContent, kind === "pdf"
-      ? "Presentation stop failed: presentation_stop_rejected" : "Media stop failed: document_media_stop_rejected");
-    assert.equal(h.context.presentationActionInFlight, false);
+    assert.deepEqual(h.calls("stopDocument"), [[h.state[kind]]]);
+    assert.deepEqual(h.calls("patch" + kind), []);
   });
 }
 
@@ -150,18 +127,6 @@ test("a synchronous pre-try rendering exception retains the original busy flag",
 test("captured callbacks retain their references while referenced objects remain live", async () => {
   const h = createHarness(); h.state.pdf = makeObject("pdf");
   h.context.canPresentDocuments = () => false;
-  h.context.selectedDocument = () => null;
   await h.actions.goToPresentationPage(3);
   assert.equal(h.calls("patchPdfPresentationObject").length, 1);
 });
-
-for (const kind of kinds) {
-  test(`${kind}: failed unlink after stopping reports failure and preserves the list`, async () => {
-    const h = createHarness(kind); h.setObject(kind); const before = h.context.roomDocuments;
-    h.hooks.link = async () => { throw new Error("unlink_denied"); };
-    await (kind === "pdf" ? h.actions.stopCurrentPresentation() : h.actions.stopCurrentDocumentMedia());
-    assert.equal(h.context.roomDocuments, before);
-    assert.equal(h.context.documentStatusEl.textContent, `${kind === "pdf" ? "Presentation" : "Media"} stop failed: unlink_denied`);
-    assert.equal(h.context.presentationActionInFlight, false);
-  });
-}
