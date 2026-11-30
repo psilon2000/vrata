@@ -223,7 +223,7 @@ for (const [extension, type] of [
   [".HTML", "text/html; charset=utf-8"], [".js", "application/javascript; charset=utf-8"],
   [".MJS", "application/javascript; charset=utf-8"], [".css", "text/css; charset=utf-8"],
   [".JSON", "application/json; charset=utf-8"], [".svg", "image/svg+xml"],
-  [".png", "application/octet-stream"], [".glb", "application/octet-stream"], ["", "application/octet-stream"]
+  [".webp", "image/webp"], [".png", "application/octet-stream"], [".glb", "application/octet-stream"], ["", "application/octet-stream"]
 ]) {
   test(`static files retain the original MIME mapping for ${extension || "no extension"}`, async () => {
     await fixture(async (root) => {

@@ -212,21 +212,21 @@ function templateVersionKey(templateId: string, version: string): string {
   return `${templateId}::${version}`;
 }
 
-function createDefaultDemoRoom(): RoomRecord {
+function createBuiltInRoom(roomId: string, name: string, options?: Pick<RoomRecord, "sceneBundleUrl" | "visibility">): RoomRecord {
   const versionSnapshot = defaultTemplateVersions.find((snapshot) => snapshot.templateId === "meeting-room-basic");
   if (!versionSnapshot) throw new Error("missing_seed_template_version:meeting-room-basic@0.1.0");
   return bindRoomTemplateMetadata({
-    roomId: "demo-room",
+    roomId,
     tenantId: "demo-tenant",
     templateId: "meeting-room-basic",
-    name: "Demo Room",
+    name,
     roomType: "standard",
     ownerParticipantId: null,
     status: "active",
     disabledAt: null,
     disabledBy: null,
-    visibility: "public",
-    sceneBundleUrl: undefined,
+    visibility: options?.visibility ?? "public",
+    sceneBundleUrl: options?.sceneBundleUrl,
     features: { voice: true, spatialAudio: true, screenShare: true },
     assetIds: [],
     theme: {
@@ -240,15 +240,23 @@ function createDefaultDemoRoom(): RoomRecord {
   }, versionSnapshot);
 }
 
+function builtInRooms(): RoomRecord[] {
+  return [
+    createBuiltInRoom("demo-room", "Demo Room"),
+    createBuiltInRoom("avatar-fitting-room", "Avatar Fitting Room", {
+      visibility: "unlisted",
+      sceneBundleUrl: "/assets/scenes/avatar-fitting-room-v1/scene.json"
+    })
+  ];
+}
+
 export class MemoryStorage implements Storage {
   private tenants = new Map<string, TenantRecord>([["demo-tenant", { tenantId: "demo-tenant", name: "Demo Tenant" }]]);
   private templates = new Map<string, TemplateRecord>([...defaultTemplates, ...referenceParents].map((item) => [item.templateId, structuredClone(item)]));
   private templateVersions = new Map<string, RoomTemplateVersionSnapshotV1>([...defaultTemplateVersions, ...referenceTemplateVersions].map((item) => [templateVersionKey(item.templateId, item.version), structuredClone(item)]));
   private assets = new Map<string, AssetRecord>();
   private roomDocuments = new Map<string, RoomDocumentRecord>();
-  private rooms = new Map<string, RoomRecord>([
-    ["demo-room", createDefaultDemoRoom()]
-  ]);
+  private rooms = new Map(builtInRooms().map(room => [room.roomId, room]));
   private diagnostics = new Map<string, RuntimeDiagnosticRecord[]>();
   private xrTelemetry = new Map<string, XrTelemetryEventRecord[]>();
   private sceneBundles = new Map<string, SceneBundleRecord>();
@@ -1563,13 +1571,18 @@ export class PostgresStorage implements Storage {
         [row.template_id, versionSnapshot.version, "active"]
       );
     }
-    const demoRoom = createDefaultDemoRoom();
-    await client.query(
-      `insert into rooms (room_id, tenant_id, template_id, name, room_type, owner_participant_id, status, disabled_at, disabled_by, visibility, scene_bundle_url, features, asset_ids, theme, guest_allowed, avatar_config, session_control, personal_state, template_version, template_snapshot)
-       values ('demo-room','demo-tenant','meeting-room-basic','Demo Room','standard',null,'active',null,null,'public',null,$1::jsonb,'[]'::jsonb,'{"primaryColor":"#5fc8ff","accentColor":"#163354"}'::jsonb,true,$2::jsonb,$3::jsonb,$4::jsonb,$5,$6::jsonb)
-       on conflict do nothing`,
-      [JSON.stringify(demoRoom.features), JSON.stringify(demoRoom.avatarConfig), DEFAULT_SESSION_CONTROL_JSON, DEFAULT_PERSONAL_STATE_JSON, demoRoom.templateVersion, JSON.stringify(demoRoom.templateSnapshot)]
-    );
+    for (const room of builtInRooms()) {
+      // Built-in links are available independently of the active template
+      // catalog. Never replace a room that already occupies the slug.
+      await client.query(
+        `insert into rooms (room_id, tenant_id, template_id, name, room_type, owner_participant_id, status, disabled_at, disabled_by, visibility, scene_bundle_url, features, asset_ids, theme, guest_allowed, avatar_config, session_control, personal_state, template_version, template_snapshot)
+         values ($1,$2,$3,$4,$5,null,$6,null,null,$7,$8,$9::jsonb,'[]'::jsonb,$10::jsonb,$11,$12::jsonb,$13::jsonb,$14::jsonb,$15,$16::jsonb)
+         on conflict (room_id) do nothing`,
+        [room.roomId, room.tenantId, room.templateId, room.name, room.roomType, room.status, room.visibility, room.sceneBundleUrl ?? null,
+          JSON.stringify(room.features), JSON.stringify(room.theme), room.guestAllowed, JSON.stringify(room.avatarConfig),
+          DEFAULT_SESSION_CONTROL_JSON, DEFAULT_PERSONAL_STATE_JSON, room.templateVersion, JSON.stringify(room.templateSnapshot)]
+      );
+    }
   }
 
   private async readStoredTemplateVersion(client: PoolClient, templateId: string, version: string): Promise<RoomTemplateVersionSnapshotV1 | null> {

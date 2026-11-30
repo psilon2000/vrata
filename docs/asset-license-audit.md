@@ -11,7 +11,7 @@ This document tracks publishability of runtime assets before Vrata can be releas
 
 ## Current Summary
 
-- Cleared for public release: `livadia-nicholas-office-v1`, `the-hall-v1`, `the-office-v1`, and avatar recipe/catalog metadata JSON.
+- Original runtime bundles: `avatar-fitting-room-v1`, `livadia-nicholas-office-v1`, `the-hall-v1` and `the-office-v1`. See the inventory for redistribution conditions.
 - Removed from the public tree/import: all `sense-*` scene bundles and `research/exports*` Unity/SenseTower-derived export artifacts.
 - Private scene asset repository: `psilon2000/noah-scene-assets-private`, initial snapshot commit `ea04324`.
 - Public `v0.1.0` release must use a clean public import/mirror rather than publishing the existing repository history, because removed assets still exist in older private history.
@@ -20,6 +20,7 @@ This document tracks publishability of runtime assets before Vrata can be releas
 
 | Path | Source / Provenance | Status | Required Action |
 | --- | --- | --- | --- |
+| `apps/runtime-web/public/assets/scenes/avatar-fitting-room-v1` | Original Vrata scene geometry, procedural maps and browser preview; [editable source and evidence](design/avatar-fitting-room/studio/README.md) | documented; exact bundle allowed in Vrata runtime | Confirm separate open-source redistribution before public import |
 | `apps/runtime-web/public/assets/scenes/livadia-nicholas-office-v1` | Original procedural Vrata scene; has `LICENSES.md` | cleared | Keep in public release |
 | `apps/runtime-web/public/assets/avatars/catalog.v1.json` | Vrata avatar catalog metadata; binds North to its standalone GLB | cleared | Keep in public release |
 | `apps/runtime-web/public/assets/avatars/avatar-recipes.v1.json` | Vrata avatar recipe metadata authored for procedural/debug avatar flow | cleared | Keep in public release |
