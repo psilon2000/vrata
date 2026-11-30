@@ -72,6 +72,20 @@ test("North instances share GLB resources but own bones, facial expressions and 
   assert.ok(rotatedWrist.angleTo(expectedWristWorld) < 1e-6);
   assert.ok(wristB.getWorldQuaternion(new THREE.Quaternion()).normalize().angleTo(restWorld) < 1e-6);
 
+  const outOfReach = { x: -1, y: 1.4, z: -0.75 };
+  a.update({ ...fullPose, leftGrip: grip, leftHand: outOfReach, visibility: "hands-only" });
+  const primaryWrist = wristA.getWorldPosition(new THREE.Vector3());
+  const primaryRightWrist = a.getWristRotations().right;
+  a.setRenderVisibility("upper-body");
+  assert.equal(faceA.visible, true);
+  assert.deepEqual(faceA.morphTargetInfluences, [1, 0.75]);
+  assert.ok(wristA.getWorldPosition(new THREE.Vector3()).distanceTo(primaryWrist) > 0.01);
+  assert.ok(wristA.getWorldQuaternion(new THREE.Quaternion()).normalize().angleTo(expectedWristWorld) < 1e-6);
+  a.setRenderVisibility("hands-only");
+  assert.equal(faceA.visible, false);
+  assert.ok(wristA.getWorldPosition(new THREE.Vector3()).distanceTo(primaryWrist) < 1e-6);
+  assert.deepEqual(a.getWristRotations().right, primaryRightWrist);
+
   a.update({ ...fullPose, deltaSeconds: 1 / 60 });
   const fadingWrist = wristA.getWorldQuaternion(new THREE.Quaternion());
   const neutralWrist = a.group.quaternion.clone().multiply(restWorld);

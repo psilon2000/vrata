@@ -1,4 +1,7 @@
-c9ea3867b72e0e6bb35163acf8d115021a7ffda58632f8637b103828736c1f28  apps/runtime-web/public/assets/scenes/avatar-fitting-room-v1/scene.glb
-798efc20c78e1392f9ba13e6c373b184d9e4c15bf032a411b1cb5aca78baf795  apps/runtime-web/public/assets/scenes/avatar-fitting-room-v1/scene.json
-918f80bf0c0382b3736a9ab512b421515db9afbd565c672b6b2774f46a12cab2  apps/runtime-web/public/assets/scenes/avatar-fitting-room-v1/preview.webp
-9f5dbbcdcce683b15faed33408c0351e370ef026bd051ec8087befd3fea311d2  docs/design/avatar-fitting-room/studio/source/studio.blend
+963e56948151010a4554b4d0b7b0e06f530c6f65ae5dda1df3dbc77f715b5e66  apps/runtime-web/public/assets/scenes/avatar-fitting-room-v1/scene.glb
+eb0557e447b83538dd8ebff549168ca74f94d669256f5dadcdbcd306d52d9284  apps/runtime-web/public/assets/scenes/avatar-fitting-room-v1/scene.json
+52a52d8247bc7857e1d17ca277bf5852163fc91365b699b7259881842b52fa07  apps/runtime-web/public/assets/scenes/avatar-fitting-room-v1/preview.webp
+c7eebac2d3b83c4173ac1191b17a4a718c95651611d01941f275a2baced43ac9  docs/design/avatar-fitting-room/studio/source/studio.blend
+29f3cfac82223a2e36c0360b9d44d1a256d0becfc695dd88d3ac63fcde80bc30  docs/design/avatar-fitting-room/studio/review/source-and-browser.webp
+8a4066c6c6335968bed9816b4490c0752796536b72ff58067c8db762c64e28b2  docs/design/avatar-fitting-room/studio/review/live-mirror.webp
+00f5108a39003f0eea425836c3e0d2d5f5e2ddfe4fb7fa6b254299cd6af4158d  docs/design/avatar-fitting-room/studio/review/display.webp

@@ -61,6 +61,7 @@ export interface RuntimeTestApi {
   teleportToFloor: (x: number, z: number) => boolean;
   forceXrInteractionAtSeat: (seatId: string) => boolean;
   getSceneReviewCamera: () => { eye: number[]; direction: number[] };
+  getMirrorRenderState: () => { passes: number; views: number; targets: number; width: number; height: number } | null;
   setSceneReviewPose: (pose: {
     position: { x: number; y: number; z: number };
     yaw: number;

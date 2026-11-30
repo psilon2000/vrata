@@ -183,6 +183,7 @@ import {
   type SceneBundleRenderProfile,
   type SceneBundleSeatAnchor
 } from "./scene-bundle.js";
+import { createRoomMirror } from "./room-mirror.js";
 import { createLocalPoseController, type Vector3Like } from "./local/local-pose.js";
 import { applySceneSpawnPoint } from "./local/scene-spawn.js";
 import { resolveSceneRenderSettings } from "./scene-render-profile.js";
@@ -799,6 +800,10 @@ const sceneSwitches = createSceneSwitchRuntime({
 let sceneSoundsRequested = false;
 let avatarSandboxRegistry: ReturnType<typeof createAvatarRegistry> | null = null;
 let localAvatarController: LocalAvatarController | null = null;
+let roomMirror: ReturnType<typeof createRoomMirror> | null = null;
+scene.onBeforeRender = (activeRenderer, _scene, viewer) => {
+  roomMirror?.render(activeRenderer, viewer, localAvatarController?.setReflectionView);
+};
 let avatarRoomAssets: AvatarRoomAssets | null = null;
 let localAvatarBoot: AbortController | null = null;
 let localBodyMesh: THREE.Mesh | null = null;
@@ -1878,6 +1883,7 @@ function stopRoomSession(mediaReason: string, commandReason: string): void {
   try { roomPluginRuntime.stop(); if (roomPluginAuthorReady) roomPluginAuthor.stop(); } catch { /* Plugin cleanup must not prevent the core session block. */ }
   sessionControlPoller.stop();
   sessionControlBlocked = true;
+  disposeRoomMirror();
   disposeLocalAvatarSession();
   roomStateRenewal.clear();
   meetingTools?.invalidate();
@@ -1932,6 +1938,7 @@ async function leaveSpace(): Promise<void> {
   // be left: the way back works, there is just no session to stop.
   if (spaceLeaving || !roomEntered) return;
   spaceLeaving = true;
+  disposeRoomMirror();
   disposeLocalAvatarSession();
   // No presence is published from here on, so nothing re-creates it after the DELETE.
   runtimeBootReady = false;
@@ -5286,6 +5293,7 @@ const mediaSurfaceTestControls = createMediaSurfaceTestControls({
     eye: camera.getWorldPosition(new THREE.Vector3()).toArray(),
     direction: camera.getWorldDirection(new THREE.Vector3()).toArray()
   }),
+  getMirrorRenderState: () => roomMirror?.getRenderState() ?? null,
   setSceneReviewPose: (pose) => {
     const values = [
       pose.position.x,
@@ -6414,8 +6422,8 @@ function updateLocalAvatar(delta: number, frameContext: RuntimeFrameContext): vo
     return;
   }
 
-  const headWorldPosition = new THREE.Vector3();
-  camera.getWorldPosition(headWorldPosition);
+  const trackedHead = renderer.xr.isPresenting ? resolveXrViewerPose(pitch, frameContext.xr?.viewerTransform) : null;
+  const headWorldPosition = trackedHead?.position ?? camera.getWorldPosition(new THREE.Vector3());
   const handTargets = getLocalAvatarHandTargets(frameContext);
   const grip = getFrameLocalAvatarHandFrame(frameContext)?.worldGripOrientations;
   const lipsyncState = {
@@ -6445,8 +6453,9 @@ function updateLocalAvatar(delta: number, frameContext: RuntimeFrameContext): vo
   const avatarHeadWorldPosition = useTrackedHead
     ? headWorldPosition
     : resolveNonXrHeadWorldPosition(pose, viewProfile.poseProfile.headHeight);
-  const headYaw = useTrackedHead ? getCameraWorldYaw() : pose.yaw;
-  const headPitch = useTrackedHead ? getCameraWorldPitch() : pose.pitch;
+  const headRotation = trackedHead && new THREE.Euler().setFromQuaternion(trackedHead.orientation, "YXZ");
+  const headYaw = useTrackedHead ? headRotation?.y ?? getCameraWorldYaw() : pose.yaw;
+  const headPitch = useTrackedHead ? headRotation?.x ?? getCameraWorldPitch() : pose.pitch;
 
   localAvatarController.update({
     deltaSeconds: delta,
@@ -8093,6 +8102,7 @@ window.addEventListener("resize", () => {
 });
 
 window.addEventListener("beforeunload", () => {
+  disposeRoomMirror();
   activeSceneEffects?.dispose();
   sceneSwitches.bind(undefined);
   if (!sessionControlBlocked) void removePresence(apiBaseUrl, roomId, participantId, roomStateAccessToken).catch(() => undefined);
@@ -8126,6 +8136,11 @@ window.addEventListener("beforeunload", () => {
   pbrRoomEnvironment = null;
   void livekitRoom?.disconnect();
 });
+
+function disposeRoomMirror(): void {
+  roomMirror?.dispose();
+  roomMirror = null;
+}
 
 const clock = new THREE.Clock();
 let syncAccumulator = 0;
@@ -8553,6 +8568,9 @@ async function main(): Promise<void> {
     syncSceneSounds();
     if (activeSceneBundleRoot) sceneFrameReadiness.sceneAttached();
     const anchors = sceneResult.sceneManifest?.anchors;
+    if (activeSceneBundleRoot && anchors?.mirror && !sessionControlBlocked && !spaceLeaving) {
+      roomMirror = createRoomMirror(scene, anchors.mirror);
+    }
     setSceneSeatAnchors(anchors?.seatAnchors ?? [], anchors?.teleportFloorY ?? 0, anchors?.floorAreas, anchors?.floorLinks);
     configureRuntimeMediaSurfaces(sceneResult.sceneManifest?.mediaSurfaces);
     syncSeatStateFromOccupancy();

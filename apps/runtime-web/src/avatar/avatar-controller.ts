@@ -12,7 +12,7 @@ import type { AvatarLipsyncSourceState } from "./avatar-lipsync.js";
 import { resolveAvatarLocomotion } from "./avatar-locomotion.js";
 import { solveUpperBodyPose, type AvatarPosePoint } from "./avatar-ik.js";
 import type { AvatarInputMode, LoadedAvatarPreset, LocalAvatarSnapshotV1 } from "./avatar-types.js";
-import { resolveAvatarViewProfile } from "./avatar-visibility.js";
+import { resolveAvatarViewProfile, type AvatarSelfVisibility } from "./avatar-visibility.js";
 import type { AvatarModelLoader } from "./avatar-loader.js";
 import { createAvatarModelSlot } from "./avatar-model-slot.js";
 import { rootRelativeGrip } from "./avatar-grip.js";
@@ -29,6 +29,7 @@ export interface LocalAvatarController {
   diagnostics: AvatarDiagnostics;
   snapshot: LocalAvatarSnapshotV1;
   selectAvatar(avatarId: string): boolean;
+  setReflectionView(active: boolean): void;
   update(input: {
     deltaSeconds: number;
     inputMode: AvatarInputMode;
@@ -200,6 +201,7 @@ export function createLocalAvatarController(input: {
   let animationElapsedSeconds = 0;
   const modelSlot = createAvatarModelSlot(visual.root);
   let disposed = false;
+  let reflectProceduralHands = false;
   const diagnostics = createAvatarLoadedDiagnostics({
     ...input.diagnosticsInput,
     selectedAvatarId: selectedPreset.preset.avatarId,
@@ -244,6 +246,18 @@ export function createLocalAvatarController(input: {
     });
   }
 
+  function setFallbackVisibility(visibility: AvatarSelfVisibility, reflection = false): void {
+    const model = modelSlot.instance;
+    const bodyVisible = visibility === "full-body" || visibility === "upper-body";
+    const handsVisible = visibility !== "hidden";
+    visual.torso.visible = bodyVisible && !model;
+    visual.lowerBody.visible = visibility === "full-body" && !model;
+    visual.head.visible = visual.mouth.visible = bodyVisible && !model;
+    visual.leftHand.visible = handsVisible && (!model || (visibility === "hands-only" && !model.hasLeftPalm));
+    visual.rightHand.visible = handsVisible && (!model || (visibility === "hands-only" && !model.hasRightPalm));
+    visual.aura.visible = bodyVisible && !reflection;
+  }
+
   applySelection(initialPreset);
 
   return {
@@ -257,6 +271,13 @@ export function createLocalAvatarController(input: {
       if (!preset) return false;
       applySelection(preset);
       return true;
+    },
+    setReflectionView(active): void {
+      const visibility = active ? "upper-body" : snapshot.visibilityState;
+      modelSlot.instance?.setRenderVisibility(visibility, active && reflectProceduralHands);
+      setFallbackVisibility(visibility, active);
+      // The primary renderer has already updated the scene matrices when it asks for the reflection.
+      visual.root.updateMatrixWorld(true);
     },
     update(frame): void {
       animationElapsedSeconds += Math.max(0, frame.deltaSeconds);
@@ -297,6 +318,7 @@ export function createLocalAvatarController(input: {
         turnRate: frame.turnRate
       });
       const vrDirectTracking = frame.xrPresenting && (frame.inputMode === "vr-controller" || frame.inputMode === "vr-hand");
+      reflectProceduralHands = !vrDirectTracking;
       const mouthAmount = THREE.MathUtils.clamp(frame.mouthAmount ?? 0, 0, 1);
       const speakingActive = Boolean(frame.speakingActive);
       const headPitch = frame.headPitch ?? 0;
@@ -350,14 +372,8 @@ export function createLocalAvatarController(input: {
           visibility
         });
       }
-      const bodyVisible = visibility === "full-body" || visibility === "upper-body";
       const handsVisible = visibility !== "hidden";
-      visual.torso.visible = bodyVisible && !model;
-      visual.lowerBody.visible = visibility === "full-body" && !model;
-      visual.head.visible = visual.mouth.visible = bodyVisible && !model;
-      visual.leftHand.visible = handsVisible && (!model || (visibility === "hands-only" && !model.hasLeftPalm));
-      visual.rightHand.visible = handsVisible && (!model || (visibility === "hands-only" && !model.hasRightPalm));
-      visual.aura.visible = bodyVisible;
+      setFallbackVisibility(visibility);
 
       diagnostics.inputMode = frame.inputMode;
       diagnostics.locomotionState = locomotion.state;

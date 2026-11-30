@@ -2,11 +2,14 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { SceneBundleManifest } from "../../apps/runtime-web/src/scene-bundle";
 import type { RuntimeTestApi } from "../../apps/runtime-web/src/testing/runtime-test-api";
 import { completeGuestEntry } from "./guest-entry";
+import { hardwareRenderingDecision, readWebglRenderer } from "./hardware-rendering";
 
 const roomPath = "/rooms/avatar-fitting-room";
 const scenePath = "/assets/scenes/avatar-fitting-room-v1/scene.json";
 const poll = { timeout: 20_000 };
 const captureGpuEvidence = process.env.VRATA_E2E_REQUIRE_HARDWARE_RENDERING === "1";
+// Keep the camera aspect ratio and the mirror's fixed render target on software WebGL.
+const studioViewport = captureGpuEvidence ? { width: 960, height: 600 } : { width: 640, height: 400 };
 
 type StudioWindow = Window & {
   __VRATA_TEST__: RuntimeTestApi;
@@ -16,12 +19,18 @@ type StudioWindow = Window & {
     currentSeatId: string | null;
     seatOccupancy: Record<string, string>;
     interactionRay?: { seatId?: string };
+    avatarDebug?: { selectedAvatarId: string; visibilityState: string; modelState: string };
+    avatarSnapshot?: { leftHand: { y: number }; rightHand: { y: number } };
     mediaObjects?: { surfaces?: Array<{ surfaceId: string; activeObjectType?: string }> };
   };
 };
 
 function getCamera(page: Page) {
   return page.evaluate(() => (window as StudioWindow).__VRATA_TEST__.getSceneReviewCamera());
+}
+
+function getMirror(page: Page) {
+  return page.evaluate(() => (window as StudioWindow).__VRATA_TEST__.getMirrorRenderState());
 }
 
 async function capture(page: Page, testInfo: TestInfo, name: string) {
@@ -72,7 +81,7 @@ test("the direct link opens the studio at its standing spawn and its bench has a
     access: { visibility: "unlisted", guestAllowed: true }
   });
 
-  await page.setViewportSize({ width: 960, height: 600 });
+  await page.setViewportSize(studioViewport);
   const sceneResponse = page.waitForResponse(response => new URL(response.url()).pathname === scenePath);
   await page.goto(roomPath);
   await completeGuestEntry(page, "Fitting guest");
@@ -82,9 +91,9 @@ test("the direct link opens the studio at its standing spawn and its bench has a
   expect(preview.ok()).toBe(true);
   expect(preview.headers()["content-type"]).toBe("image/webp");
   expect(scene.anchors?.mirror).toMatchObject({
-    position: { x: -0.24, y: 1.36, z: -2.733 },
+    position: { x: -0.09, y: 1.36, z: -2.733 },
     normal: { x: 0, y: 0, z: 1 },
-    widthM: 2.38,
+    widthM: 2.78,
     heightM: 1.96
   });
   await expect.poll(() => page.evaluate(() => {
@@ -102,9 +111,20 @@ test("the direct link opens the studio at its standing spawn and its bench has a
   expect(standing.eye[1]).toBeCloseTo(1.6);
   expect(standing.eye[2]).toBeCloseTo(scene.spawnPoints[0]!.position.z);
   expect(standing.direction[2]).toBeCloseTo(-1);
+  await expect.poll(() => getMirror(page), poll).toMatchObject({ views: 1, targets: 1, width: 768, height: 541 });
+  await expect.poll(() => page.evaluate(() => (window as StudioWindow).__VRATA_DEBUG__?.avatarDebug), poll)
+    .toMatchObject({ selectedAvatarId: "preset-01", visibilityState: "hands-only", modelState: "loaded" });
   await capture(page, testInfo, "studio-entry");
 
   const rear = await setCamera(page, [-0.39, 1.58, -1.16], Math.PI, -0.10);
+  await expect.poll(() => getMirror(page), poll).toMatchObject({ views: 0, targets: 1 });
+  const hidden = await page.evaluate(async () => {
+    const runtime = (window as StudioWindow).__VRATA_TEST__;
+    const before = runtime.getMirrorRenderState();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return [before, runtime.getMirrorRenderState()];
+  });
+  expect(hidden[0]).toEqual(hidden[1]);
   await capture(page, testInfo, "studio-rear");
   const bench = await setCamera(page, [-0.55, 1.42, -1.35], -2.43, -0.46);
   await capture(page, testInfo, "studio-bench");
@@ -147,6 +167,10 @@ async function checkBench(page: Page, observer: Page, scene: SceneBundleManifest
   expect(depth).toBeGreaterThan(0);
   expect(Math.abs(seated.eye[0]! + depth * seated.direction[0]! - mirror.position.x)).toBeLessThan(mirror.widthM / 2);
   expect(Math.abs(seated.eye[1]! + depth * seated.direction[1]! - mirror.position.y)).toBeLessThan(mirror.heightM / 2);
+  // The gaze can hit the mirror even when the viewer's own reflection is cut off.
+  // Check the straight-back sightline with room for half of the reflected arm span.
+  expect(mirror.widthM / 2 - Math.abs(seated.eye[0]! - mirror.position.x)).toBeGreaterThan(0.29);
+  await expect.poll(() => getMirror(page), poll).toMatchObject({ views: 1, targets: 1 });
   await capture(page, testInfo, "studio-seated");
   await page.locator("#stand-up").click();
   await expect.poll(observedOccupant, poll).toBeUndefined();
@@ -184,6 +208,78 @@ async function checkReviewScreen(viewer: Page, host: Page, testInfo: TestInfo) {
   expect(lightestChannel, "the whiteboard is visible in front of the display housing").toBeGreaterThan(160);
 }
 
+test("the live mirror follows a near side step and an asymmetric mock XR grip without changing the primary view", async ({ page }, testInfo) => {
+  await page.setViewportSize(studioViewport);
+  const shaderErrors: string[] = [];
+  page.on("console", message => {
+    if (message.type() === "error" && /THREE\.WebGL/.test(message.text())) shaderErrors.push(message.text());
+  });
+  if (captureGpuEvidence) {
+    const info = await page.evaluate(readWebglRenderer);
+    const decision = hardwareRenderingDecision(info, true);
+    expect(decision.action, decision.reason ?? undefined).toBe("run");
+  }
+  await page.goto(`${roomPath}?debug=1&scenefit=0&avatarvrmock=1`);
+  await completeGuestEntry(page, "Mirror guest");
+  await expect.poll(() => getMirror(page), poll).toMatchObject({ views: 1, targets: 1 });
+  await expect.poll(() => page.evaluate(() => (window as StudioWindow).__VRATA_DEBUG__?.avatarDebug?.modelState), poll).toBe("loaded");
+  await setCamera(page, [-0.24, 1.60, -1.26], 0, 0);
+  const identity = { x: 0, y: 0, z: 0, w: 1 };
+  const right = { x: 0.09, y: 1.09, z: -1.43 };
+  const grip = {
+    rightController: right, rightGrip: right,
+    leftGrip: { x: -0.57, y: 1.09, z: -1.43 },
+    leftGripOrientation: identity, rightGripOrientation: identity,
+    rayDirection: { x: 0, y: 0, z: -1 }
+  };
+  type SyntheticState = Parameters<RuntimeTestApi["setSyntheticXrState"]>[0];
+  const setGrip = (state: SyntheticState) => page.evaluate(value => (window as StudioWindow).__VRATA_TEST__.setSyntheticXrState(value), state);
+  const getHands = () => page.evaluate(() => {
+    const snapshot = (window as StudioWindow).__VRATA_DEBUG__?.avatarSnapshot;
+    return [snapshot?.leftHand.y, snapshot?.rightHand.y];
+  });
+  await setGrip(grip);
+  await expect.poll(getHands, poll).toEqual([1.09, 1.09]);
+  const neutral = await capture(page, testInfo, "studio-mirror-neutral");
+  await setGrip({ ...grip, leftGrip: { x: -0.6, y: 1.42, z: -1.54 },
+    leftGripOrientation: { x: 0, y: 0, z: Math.SQRT1_2, w: Math.SQRT1_2 } });
+  await expect.poll(getHands, poll).toEqual([1.42, 1.09]);
+  const gesture = await capture(page, testInfo, "studio-mirror-left-palm");
+  expect(shaderErrors).toEqual([]);
+  if (neutral && gesture) {
+    const changed = await page.evaluate(async ([before, after]) => {
+      async function pixels(png: string) {
+        const bytes = Uint8Array.from(atob(png), character => character.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+        // The reflected left wrist moves in this portion of the glass. The direct
+        // hand is at the edge of the near field, outside this crop.
+        const w = 75, h = 85;
+        const ctx = new OffscreenCanvas(w, h).getContext("2d")!;
+        ctx.drawImage(bitmap, 360, 304, w, h, 0, 0, w, h);
+        bitmap.close();
+        return ctx.getImageData(0, 0, w, h).data;
+      }
+      const a = await pixels(before!);
+      const b = await pixels(after!);
+      let count = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        if (Math.abs(a[i]! - b[i]!) + Math.abs(a[i + 1]! - b[i + 1]!) + Math.abs(a[i + 2]! - b[i + 2]!) > 45) count++;
+      }
+      return count;
+    }, [neutral.toString("base64"), gesture.toString("base64")]);
+    expect(changed, "the gesture changes pixels inside the glass, away from the first-person hand").toBeGreaterThan(120);
+  }
+
+  await setGrip(null);
+  await setCamera(page, [0.48, 1.60, -0.92], 0.29, 0);
+  await expect.poll(() => getMirror(page), poll).toMatchObject({ views: 1, targets: 1 });
+  await capture(page, testInfo, "studio-mirror-side-step");
+  expect(await page.evaluate(() => (window as StudioWindow).__VRATA_DEBUG__?.avatarDebug?.visibilityState)).toBe("hands-only");
+  await page.locator("#leave-space").click();
+  await expect(page.locator("#space-left")).toBeVisible();
+  expect(await getMirror(page)).toBeNull();
+});
+
 test("the ordinary demo room keeps its scene and entry", async ({ page, request }) => {
   const response = await request.get("/api/rooms/demo-room/manifest");
   expect(response.ok()).toBe(true);
@@ -195,4 +291,5 @@ test("the ordinary demo room keeps its scene and entry", async ({ page, request 
   await completeGuestEntry(page, "Demo guest");
   await expect(page.locator("#room-name")).toContainText("demo-room");
   expect(await page.evaluate(() => (window as StudioWindow).__VRATA_DEBUG__?.sceneBundleState)).toBe("fallback");
+  expect(await getMirror(page)).toBeNull();
 });

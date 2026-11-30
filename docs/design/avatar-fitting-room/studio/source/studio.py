@@ -10,8 +10,10 @@ import numpy as np
 from mathutils import Vector
 
 
-MIRROR = (-0.24, 1.36, 2.733)
-MIRROR_WIDTH, MIRROR_HEIGHT = 2.38, 1.96
+MIRROR = (-0.09, 1.36, 2.733)
+MIRROR_WIDTH, MIRROR_HEIGHT = 2.78, 1.96
+MIRROR_FRAME_WIDTH = 0.052
+PORTRAIT_LIGHT_OFFSET = MIRROR_WIDTH / 2 + 0.36
 SPAWN = (-0.27, 0, -0.24)
 SEAT = (0.99, 0, -0.43)
 SEAT_YAW, SEAT_HEIGHT, SEAT_EYE = 0.33, 0.46, 0.77
@@ -300,15 +302,18 @@ def author(output):
     box("Skirting.BackRight", (0.9075,0.052,-2.786), (3.529,0.104,0.028), trim, 0.004)
 
     mx, my, mz = MIRROR
-    box("Mirror.WallBacking", (mx,my,2.783), (2.47,2.05,0.034), trim, 0.004)
-    box("Mirror.GlassBed", (mx,my,2.754), (2.38,1.96,0.024), rubber, 0.002)
+    box("Mirror.WallBacking", (mx,my,2.783), (MIRROR_WIDTH+0.09,2.05,0.034), trim, 0.004)
+    box("Mirror.GlassBed", (mx,my,2.754), (MIRROR_WIDTH,MIRROR_HEIGHT,0.024), rubber, 0.002)
     box("Mirror.Glass", (mx,my,mz + 0.005), (MIRROR_WIDTH,MIRROR_HEIGHT,0.010), glass, 0.002)
+    jamb_offset = (MIRROR_WIDTH + MIRROR_FRAME_WIDTH) / 2
+    rail_offset = (MIRROR_HEIGHT + MIRROR_FRAME_WIDTH) / 2
     for suffix, sign in [("Left",-1), ("Right",1)]:
-        box(f"Mirror.Jamb{suffix}", (mx + sign * 1.216,my,2.757), (0.052,2.064,0.086), bronze, 0.004)
+        box(f"Mirror.Jamb{suffix}", (mx + sign * jamb_offset,my,2.757),
+            (MIRROR_FRAME_WIDTH,MIRROR_HEIGHT+2*MIRROR_FRAME_WIDTH,0.086), bronze, 0.004)
     for suffix, sign in [("Bottom",-1), ("Top",1)]:
-        box(f"Mirror.Rail{suffix}", (mx,my + sign * 1.006,2.757), (2.38,0.052,0.086), bronze, 0.004)
+        box(f"Mirror.Rail{suffix}", (mx,my + sign * rail_offset,2.757), (MIRROR_WIDTH,MIRROR_FRAME_WIDTH,0.086), bronze, 0.004)
 
-    for suffix, x in [("Left", mx - 1.55), ("Right", mx + 1.55)]:
+    for suffix, x in [("Left", mx - PORTRAIT_LIGHT_OFFSET), ("Right", mx + PORTRAIT_LIGHT_OFFSET)]:
         box(f"Portrait.{suffix}.WallPlate", (x,1.53,2.781), (0.115,1.61,0.038), trim, 0.008)
         box(f"Portrait.{suffix}.Diffuser", (x,1.53,2.751), (0.076,1.52,0.032), diffuser, 0.013)
         light(f"Portrait.{suffix}.Area", (x,1.48,2.70), 58, (1,0.94,0.86), (0.075, 1.48))
@@ -369,7 +374,7 @@ def author(output):
 def scene_manifest():
     return {
         "schemaVersion": 1, "sceneId": "avatar-fitting-room-v1", "label": "Avatar Fitting Room",
-        "source": "Original Vrata fitting studio 1.0.0", "glbPath": "scene.glb",
+        "source": "Original Vrata fitting studio 1.1.0", "glbPath": "scene.glb",
         "renderMode": "clean", "renderProfile": "baked-pbr-v1", "preview": "preview.webp",
         "bounds": {"width": 5.4, "height": 2.85, "depth": 5.6},
         "spawnPoints": [{"id": "main", "position": to_runtime(SPAWN), "yaw": 0}],
@@ -427,9 +432,10 @@ def export(output):
         tree.links.new(image.outputs["Color"], tree.nodes["Principled BSDF"].inputs["Emission"])
     # Runtime portrait fill for moving avatars. The static shell already has
     # the soft-area contribution; narrow beams aim across the standing zone.
-    for suffix, x in [("Left", -1.79), ("Right", 1.31)]:
+    mx = MIRROR[0]
+    for suffix, x in [("Left", mx - PORTRAIT_LIGHT_OFFSET), ("Right", mx + PORTRAIT_LIGHT_OFFSET)]:
         spot = light(f"Portrait.{suffix}.Runtime", (x,1.57,2.62), 6, (1,0.95,0.88), math.radians(102), "SPOT")
-        target = Vector(to_blender((-0.24,1.42,0.25)))
+        target = Vector(to_blender((mx,1.42,0.25)))
         spot.rotation_euler = (target - spot.location).to_track_quat("-Z", "Y").to_euler()
     light("Ceiling.RuntimeFill", (0,2.73,-0.12), 1.2, (1,0.97,0.92), math.radians(122), "SPOT")
     glb = output / "scene.glb"

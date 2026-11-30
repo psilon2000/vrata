@@ -22,6 +22,7 @@ export interface RiggedAvatarInstance {
     seated?: boolean;
     visibility: AvatarSelfVisibility;
   }): void;
+  setRenderVisibility(visibility: AvatarSelfVisibility, followProceduralHands?: boolean): void;
   bodyExtent: { minY: number; maxY: number };
   getMouthAmount(): number;
   getWristRotations(): { left: THREE.QuaternionTuple | null; right: THREE.QuaternionTuple | null };
@@ -49,6 +50,7 @@ function createWristDriver(group: THREE.Group, wrist: THREE.Bone) {
   const shoulderRestRotation = shoulder.quaternion.clone();
   const wristRestInGroup = wrist.getWorldQuaternion(new THREE.Quaternion()).normalize();
   const target = new THREE.Vector3();
+  const handTarget = new THREE.Vector3();
   const origin = new THREE.Vector3();
   const elbowPosition = new THREE.Vector3();
   const wristPosition = new THREE.Vector3();
@@ -61,19 +63,18 @@ function createWristDriver(group: THREE.Group, wrist: THREE.Bone) {
   const gripRotation = new THREE.Quaternion();
   const jointWorldRotation = new THREE.Quaternion();
   let reachWeight = 0;
+  let hasGrip = false;
 
-  return (point: AvatarPosePoint, grip: THREE.Quaternion | null | undefined, handsOnly: boolean, blend: number) => {
+  function apply(handsOnly: boolean, followProceduralHands: boolean) {
     wrist.position.copy(wristRestPosition);
     shoulder.quaternion.copy(shoulderRestRotation);
     elbow.quaternion.copy(elbowRestRotation);
-    gripRotation.slerp(grip ?? rotation.identity(), blend);
-    reachWeight = THREE.MathUtils.lerp(reachWeight, Number(Boolean(grip)), blend);
 
-    target.set(point.x, point.y, point.z);
-    group.localToWorld(target);
+    const reach = followProceduralHands ? 1 : reachWeight;
+    group.localToWorld(target.copy(handTarget));
     if (handsOnly) {
       wrist.position.copy(elbow.worldToLocal(target));
-    } else if (reachWeight > 0.001 && shoulder instanceof THREE.Bone && elbow instanceof THREE.Bone) {
+    } else if (reach > 0.001 && shoulder instanceof THREE.Bone && elbow instanceof THREE.Bone) {
       // Solve shoulder/elbow before the wrist so the sleeve follows the palm. Keep the authored
       // elbow bend plane and clamp an unreachable grip to the arm's physical reach.
       shoulder.getWorldPosition(origin);
@@ -83,7 +84,7 @@ function createWristDriver(group: THREE.Group, wrist: THREE.Bone) {
       lowerDirection.subVectors(wristPosition, elbowPosition);
       const upperLength = upperDirection.length();
       const lowerLength = lowerDirection.length();
-      axis.copy(wristPosition).lerp(target, reachWeight).sub(origin);
+      axis.copy(wristPosition).lerp(target, reach).sub(origin);
       if (axis.lengthSq() > 1e-8 && upperLength > 0.001 && lowerLength > 0.001) {
         const distance = THREE.MathUtils.clamp(axis.length(), Math.abs(upperLength - lowerLength) + 0.001,
           upperLength + lowerLength - 0.001);
@@ -110,7 +111,17 @@ function createWristDriver(group: THREE.Group, wrist: THREE.Bone) {
     // express the resulting orientation in the posed forearm's local coordinates.
     group.getWorldQuaternion(groupRotation).multiply(gripRotation).multiply(wristRestInGroup);
     wrist.quaternion.copy(elbow.getWorldQuaternion(rotation).invert().multiply(groupRotation).normalize());
-    if (!handsOnly && reachWeight <= 0.001 && !grip) wrist.quaternion.copy(wristRestRotation);
+    if (!handsOnly && reachWeight <= 0.001 && !hasGrip) wrist.quaternion.copy(wristRestRotation);
+  }
+
+  return {
+    apply,
+    sample(point: AvatarPosePoint, grip: THREE.Quaternion | null | undefined, blend: number) {
+      handTarget.copy(point);
+      hasGrip = Boolean(grip);
+      gripRotation.slerp(grip ?? rotation.identity(), blend);
+      reachWeight = THREE.MathUtils.lerp(reachWeight, Number(hasGrip), blend);
+    }
   };
 }
 
@@ -184,6 +195,15 @@ export function createRiggedAvatarInstance(source: THREE.Object3D): RiggedAvatar
   const moveLeftWrist = leftWrist?.parent?.parent && createWristDriver(group, leftWrist);
   const moveRightWrist = rightWrist?.parent?.parent && createWristDriver(group, rightWrist);
   const bodyExtent = { minY: new THREE.Box3().setFromObject(group).min.y, maxY: headBase.y };
+  function setRenderVisibility(visibility: AvatarSelfVisibility, followProceduralHands = false) {
+    const handsOnly = visibility === "hands-only";
+    group.visible = visibility !== "hidden";
+    for (const mesh of meshes) {
+      mesh.visible = !handsOnly || palms.has(mesh);
+    }
+    moveLeftWrist?.apply(handsOnly && Boolean(leftPalm), followProceduralHands);
+    moveRightWrist?.apply(handsOnly && Boolean(rightPalm), followProceduralHands);
+  }
 
   return {
     group,
@@ -197,12 +217,8 @@ export function createRiggedAvatarInstance(source: THREE.Object3D): RiggedAvatar
     },
     hasLeftPalm: Boolean(leftPalm),
     hasRightPalm: Boolean(rightPalm),
+    setRenderVisibility,
     update(input) {
-      const handsOnly = input.visibility === "hands-only";
-      group.visible = input.visibility !== "hidden";
-      for (const mesh of meshes) {
-        mesh.visible = !handsOnly || palms.has(mesh);
-      }
       if (chest && chestParent && chestBase) {
         // The waist stays on the seat while the chest follows the tracked head height.
         // The mesh blends from the fixed spine to the chest; no scaling of the face or hands.
@@ -220,8 +236,9 @@ export function createRiggedAvatarInstance(source: THREE.Object3D): RiggedAvatar
       for (const { weights, index } of blink) weights[index] = input.blinkAmount;
       for (const { weights, index } of mouth) weights[index] = input.mouthAmount;
       const blend = input.deltaSeconds === undefined ? 1 : 1 - Math.exp(-18 * Math.max(0, input.deltaSeconds));
-      moveLeftWrist?.(input.leftHand, input.leftGrip, handsOnly && Boolean(leftPalm), blend);
-      moveRightWrist?.(input.rightHand, input.rightGrip, handsOnly && Boolean(rightPalm), blend);
+      moveLeftWrist?.sample(input.leftHand, input.leftGrip, blend);
+      moveRightWrist?.sample(input.rightHand, input.rightGrip, blend);
+      setRenderVisibility(input.visibility);
     },
     dispose() {
       group.removeFromParent();
