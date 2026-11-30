@@ -3,9 +3,10 @@ import test, { type TestContext } from "node:test";
 import { bindHostControls, type HostControlBindingsContext } from "./host-control-bindings.js";
 import type { RuntimeSessionControlResponse } from "./index.js";
 import { renderText } from "./i18n/i18n.js";
+import { createRoomStateRenewalCutover } from "./room-state-renewal.js";
 import { createHostControlsHarness, makeHostParticipant } from "./testing/host-controls-harness.js";
 
-async function createBindingsHarness(t: TestContext) {
+async function createBindingsHarness(t: TestContext, syncRoomStateRenewal = () => {}) {
   const h = createHostControlsHarness(t);
   const calls: Array<{ name: string; args: unknown[] }> = [];
   const notifications: string[] = [];
@@ -30,6 +31,7 @@ async function createBindingsHarness(t: TestContext) {
     dialog, cancelButton, confirmButton, question,
     restoreFocus: target => focus.push(target), findAction: () => initiator,
     announceInvalidation: () => notifications.push("invalidated"),
+    syncRoomStateRenewal,
     transferRoomOwner: service("owner"),
     async runHostControlAction(this: unknown, action, status) {
       assert.equal(this, undefined);
@@ -56,6 +58,52 @@ test("same-name targets and a rotated token preserve the confirmed ID, with focu
   h.click(h.confirmButton);
   assert.deepEqual(h.calls, [{ name: "grant", args: ["https://example.invalid", "room", "refreshed-token", "b"] }]);
 });
+
+for (const outcome of ["confirm", "cancel", "departure", "expired"] as const) {
+  test(`a planned socket replacement ends on ${outcome} of the exact participant confirmation`, async t => {
+    let sync = () => {};
+    const h = await createBindingsHarness(t, () => sync());
+    const socket = {};
+    let now = 100;
+    let replacements = 0;
+    const renewal = createRoomStateRenewalCutover({
+      current: () => ({ connection: socket, transition: h.bindings.participantConfirmation(), authority: "host:7" }),
+      replace: () => {
+        replacements++;
+        h.runtime.resetCommandPresence();
+      },
+      now: () => now,
+      // Deliberately don't run the timer: confirm must check a deadline that has already passed.
+      schedule: () => () => {}
+    });
+    sync = renewal.sync;
+    h.context.onAuthorityChanged = () => {
+      h.bindings.sync();
+      renewal.sync();
+    };
+    h.realtime([makeHostParticipant("recipient")]);
+    h.bindings.request("grant-presenter", "recipient", h.initiator);
+    h.state.roomStateAccessToken = "fresh-token";
+    renewal.request(socket, true, 150);
+    assert.equal(replacements, 0);
+    assert.equal(h.dialog.open, true);
+
+    if (outcome === "departure") {
+      h.realtime([]);
+      h.runtime.renderHostControls();
+    }
+    if (outcome === "cancel") h.click(h.cancelButton);
+    if (outcome === "expired") now = 150;
+    h.click(h.confirmButton);
+    h.click(h.confirmButton);
+
+    assert.equal(replacements, 1);
+    assert.equal(h.dialog.open, false);
+    assert.deepEqual(h.calls, outcome === "confirm"
+      ? [{ name: "grant", args: ["https://example.invalid", "room", "fresh-token", "recipient"] }]
+      : []);
+  });
+}
 
 for (const invalidation of ["departure", "authority"] as const) {
   test(`observed ${invalidation} cancels confirmation permanently and restores a safe focus`, async t => {

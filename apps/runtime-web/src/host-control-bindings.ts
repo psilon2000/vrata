@@ -21,6 +21,7 @@ export interface HostControlBindingsContext extends Pick<HostControlElements, "l
   restoreFocus: (initiator: HTMLElement | null) => void;
   findAction: (action: HostAction, target: string) => HTMLElement | null;
   announceInvalidation: () => void;
+  syncRoomStateRenewal: () => void;
   runRoomSessionControlAction: typeof runRoomSessionControlAction;
   removeRoomParticipant: typeof removeRoomParticipant;
   transferRoomHost: typeof transferRoomHost;
@@ -69,6 +70,11 @@ export function bindHostControls(context: HostControlBindingsContext) {
     }
   }
 
+  function cancel() {
+    close(true);
+    context.syncRoomStateRenewal();
+  }
+
   function send(request: PendingAction) {
     const { action, target, snapshot } = request;
     const name = target === null ? "" : participantLabel(target);
@@ -109,14 +115,24 @@ export function bindHostControls(context: HostControlBindingsContext) {
   context.lockRoomButton.addEventListener("click", event => request("lock", null, event.currentTarget as HTMLElement));
   context.unlockRoomButton.addEventListener("click", event => request("unlock", null, event.currentTarget as HTMLElement));
   context.endSessionButton.addEventListener("click", event => request("end", null, event.currentTarget as HTMLElement));
-  cancelButton.addEventListener("click", () => close(true));
-  dialog.addEventListener("cancel", event => { event.preventDefault(); close(true); });
+  cancelButton.addEventListener("click", cancel);
+  dialog.addEventListener("cancel", event => { event.preventDefault(); cancel(); });
   confirmButton.addEventListener("click", () => {
+    // A delayed timer must not let a confirmation outlive the socket it depends on.
+    context.syncRoomStateRenewal();
     const command = pending;
     if (!command) return;
-    if (!isCurrent(command)) { sync(); return; }
+    if (!isCurrent(command)) {
+      sync();
+      context.syncRoomStateRenewal();
+      return;
+    }
     close(true);
     send(command);
+    context.syncRoomStateRenewal();
   });
-  return { request, sync, invalidate: () => close(false) };
+  return {
+    request, sync, invalidate: () => close(false),
+    participantConfirmation: () => pending && pending.target !== null ? pending : null
+  };
 }
