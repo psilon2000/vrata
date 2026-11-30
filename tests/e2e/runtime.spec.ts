@@ -2,6 +2,7 @@ import { expect, test, type APIRequestContext, type Page, type Route } from "@pl
 import { writeFile } from "node:fs/promises";
 import { PDFDocument, rgb } from "pdf-lib";
 import { inlineSceneBundleUrl } from "./scene-bundle-fixtures.js";
+import { avatarCard, avatarPickerTrigger, chooseAvatar } from "./avatar-picker";
 
 test.describe.configure({ mode: "serial" });
 
@@ -1967,9 +1968,9 @@ test("avatar-enabled room lets user switch self-avatar preset in normal room flo
 
   try {
     await page.goto(`${room.roomLink}?debug=1`);
-    await expect(page.locator("#avatar-sandbox-panel")).toBeVisible();
+    await expect(avatarPickerTrigger(page)).toBeVisible();
     await expect.poll(() => northRequests).toBe(1);
-    await page.selectOption("#avatar-preset-select", "preset-02");
+    await chooseAvatar(page, "preset-02");
     const northResponse = page.waitForResponse("**/assets/avatars/models/north.v1.glb");
     releaseNorth();
     expect((await northResponse).ok()).toBeTruthy();
@@ -1983,9 +1984,7 @@ test("avatar-enabled room lets user switch self-avatar preset in normal room flo
     modelState: "procedural",
     snapshotAvatarId: "preset-02"
   });
-  await expect(page.locator("#avatar-sandbox-status")).toContainText("preset-02");
-
-  await page.selectOption("#avatar-preset-select", "preset-01");
+  await chooseAvatar(page, "preset-01");
   await expect.poll(readAvatar).toEqual({
     state: "loaded",
     selectedAvatarId: "preset-01",
@@ -1995,9 +1994,10 @@ test("avatar-enabled room lets user switch self-avatar preset in normal room flo
   expect(northRequests).toBe(1);
 
   // Re-enter with a saved unpublished preset. The room doesn't request a model for it.
-  await page.selectOption("#avatar-preset-select", "preset-02");
+  await chooseAvatar(page, "preset-02");
   await page.reload();
-  await expect(page.locator("#avatar-preset-select")).toHaveValue("preset-02", { timeout: 15_000 });
+  await avatarPickerTrigger(page).click({ timeout: 15_000 });
+  await expect(avatarCard(page, "preset-02")).toHaveAttribute("aria-pressed", "true");
   await expect.poll(readAvatar).toMatchObject({ selectedAvatarId: "preset-02", modelState: "procedural" });
   expect(northRequests).toBe(1);
 });

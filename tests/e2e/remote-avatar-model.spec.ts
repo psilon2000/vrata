@@ -2,12 +2,13 @@ import { expect, test, type Page } from "playwright/test";
 
 import type { RemoteAvatarDebugState } from "../../apps/runtime-web/src/avatar/remote-avatar-runtime";
 import type { RuntimeTestApi } from "../../apps/runtime-web/src/testing/runtime-test-api";
+import { avatarPickerTrigger, chooseAvatar } from "./avatar-picker";
 import { startLocalLiveKitFixture } from "./local-livekit-fixture";
 
 type RenderedModel = NonNullable<RemoteAvatarDebugState["remoteAvatarParticipants"][number]["renderedModel"]>;
 type Grip = NonNullable<Parameters<RuntimeTestApi["setSyntheticXrState"]>[0]>;
 type Debug = RemoteAvatarDebugState & {
-  avatarDebug: { visibilityState: string };
+  avatarDebug: { visibilityState: string; selectedAvatarId: string };
   avatarPoseTransport: { reconnectRepublishCount: number };
   roomStateConnected: boolean;
 };
@@ -18,6 +19,7 @@ const debug = (page: Page) => page.evaluate(() => {
     remoteAvatarParticipants: state.remoteAvatarParticipants,
     remoteParticipants: state.remoteParticipants,
     visibility: state.avatarDebug.visibilityState,
+    selectedAvatarId: state.avatarDebug.selectedAvatarId,
     republished: state.avatarPoseTransport.reconnectRepublishCount,
     connected: state.roomStateConnected
   };
@@ -65,7 +67,7 @@ test("the observer draws the selected GLB, with independent grip turns and live 
     }
 
     await actor.goto(`${roomLink}?debug=1&avatarvrmock=1&audiomock=1&onboard=0&avatar=preset-01`);
-    await expect(actor.locator("#avatar-preset-select")).toHaveValue("preset-01");
+    await expect(avatarPickerTrigger(actor)).toBeVisible();
     const setPose = (pitch: number) => actor.evaluate((value) => {
       return (window as Window & { __VRATA_TEST__: RuntimeTestApi }).__VRATA_TEST__.setSceneReviewPose({
         position: { x: 0, y: 0, z: -1 }, yaw: 0, pitch: value, fovDegrees: 65
@@ -116,12 +118,13 @@ test("the observer draws the selected GLB, with independent grip turns and live 
         && wristAgreement(model?.right ?? null, neutral.right) < 0.9;
     }, poll).toBe(true);
 
-    await actor.selectOption("#avatar-preset-select", "preset-02");
+    await chooseAvatar(actor, "preset-02");
     await expect.poll(async () => {
       const participant = await received();
       return [participant?.avatarId, participant?.renderedModel];
     }, poll).toEqual(["preset-02", null]);
-    await actor.selectOption("#avatar-preset-select", "preset-01");
+    expect((await debug(observer))?.selectedAvatarId).toBe("preset-01");
+    await chooseAvatar(actor, "preset-01");
     await expect.poll(async () => (await rendered())?.avatarId, poll).toBe("preset-01");
     expect(observerModelRequests).toBe(1);
 

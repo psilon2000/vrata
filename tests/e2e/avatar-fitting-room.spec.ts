@@ -1,6 +1,7 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { SceneBundleManifest } from "../../apps/runtime-web/src/scene-bundle";
 import type { RuntimeTestApi } from "../../apps/runtime-web/src/testing/runtime-test-api";
+import { avatarCard, avatarPickerTrigger } from "./avatar-picker";
 import { completeGuestEntry } from "./guest-entry";
 import { hardwareRenderingDecision, readWebglRenderer } from "./hardware-rendering";
 
@@ -292,4 +293,62 @@ test("the ordinary demo room keeps its scene and entry", async ({ page, request 
   await expect(page.locator("#room-name")).toContainText("demo-room");
   expect(await page.evaluate(() => (window as StudioWindow).__VRATA_DEBUG__?.sceneBundleState)).toBe("fallback");
   expect(await getMirror(page)).toBeNull();
+});
+
+test.describe("avatar picker on screen", () => {
+  test.use({ hasTouch: true, viewport: { width: 375, height: 620 } });
+
+  test("tap and keyboard switch the avatar, close the picker and restore focus even if a model fails", async ({ page }, testInfo) => {
+    test.setTimeout(90_000);
+    let northRequests = 0;
+    await page.route("**/assets/avatars/models/north.v1.glb", async route => {
+      northRequests++;
+      await route.fulfill({ status: 503 });
+    });
+    const readAvatar = () => page.evaluate(() => (window as StudioWindow).__VRATA_DEBUG__?.avatarDebug);
+    await page.goto(roomPath);
+    await completeGuestEntry(page, "Picker guest");
+    await expect.poll(() => getMirror(page), poll).toMatchObject({ views: 1 });
+
+    const trigger = avatarPickerTrigger(page);
+    const dialog = page.getByRole("dialog", { name: /Choose avatar|Выбрать аватар/ });
+    const north = avatarCard(page, "preset-01");
+    const orbit = avatarCard(page, "preset-02");
+    const model = { selectedAvatarId: "preset-01", modelState: "failed" };
+    await expect.poll(readAvatar, poll).toMatchObject(model);
+    const before = await getCamera(page);
+
+    await trigger.tap();
+    await expect(dialog).toBeVisible();
+    await expect(north).toHaveAccessibleName("North");
+    await expect(north).toHaveAttribute("aria-pressed", "true");
+    await expect(north).toBeFocused();
+    await expect.poll(() => north.locator("img").evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(192);
+    if (captureGpuEvidence) {
+      await testInfo.attach("studio-avatar-picker", { body: await page.screenshot(), contentType: "image/png" });
+    }
+    await north.press("Tab");
+    await expect(orbit).toBeFocused();
+    await orbit.press("Enter");
+    await expect(dialog).not.toBeVisible();
+    await expect(trigger).toBeFocused();
+    await expect.poll(readAvatar, poll).toMatchObject({ selectedAvatarId: "preset-02", modelState: "procedural" });
+
+    await trigger.tap();
+    await expect(orbit).toHaveAttribute("aria-pressed", "true");
+    await orbit.tap();
+    await expect(dialog).not.toBeVisible();
+    expect(northRequests).toBe(1);
+    expect(await getCamera(page)).toEqual(before);
+    expect(await page.evaluate(() => (window as StudioWindow).__VRATA_DEBUG__?.currentSeatId)).toBeNull();
+
+    await page.reload();
+    await expect(trigger).toBeVisible();
+    await trigger.press("Enter");
+    await expect(orbit).toHaveAttribute("aria-pressed", "true");
+    await orbit.press("Escape");
+    await expect(dialog).not.toBeVisible();
+    await expect(trigger).toBeFocused();
+    expect(northRequests).toBe(1);
+  });
 });

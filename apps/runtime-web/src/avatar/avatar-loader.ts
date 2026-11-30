@@ -11,6 +11,7 @@ export interface LoadedAvatarCatalog {
   catalog: AvatarCatalogV1;
   recipes: AvatarRecipeCatalogV1;
   presets: LoadedAvatarPreset[];
+  baseUrl: string;
   diagnostics: AvatarDiagnostics;
 }
 
@@ -57,6 +58,7 @@ export async function loadAvatarCatalog(input: {
     catalog,
     recipes,
     presets,
+    baseUrl,
     diagnostics
   };
 }

@@ -23,7 +23,7 @@ async function press(page: Page, button: string) {
   await xr(page, { at: head!, to: buttons![button] });
   await expect.poll(async () => (await menu(page)).hovered).toBe(button);
   await xr(page, { at: head!, to: buttons![button], trigger: true });
-  await page.waitForTimeout(150);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await xr(page, { at: head!, to: buttons![button] });
 }
 
@@ -34,14 +34,29 @@ async function openMenu(page: Page) {
 }
 
 test("the XR menu opens with B or Y, rests locomotion, goes back to the screen and leaves only after confirmation", async ({ page }) => {
-  await page.goto("/rooms/demo-room?debug=1&avatarvrmock=1&onboard=0&name=XR%20Guest&lang=ru");
-  await expect.poll(() => page.evaluate(() => Boolean((window as any).__VRATA_DEBUG__?.roomStateConnected)), { timeout: 30_000 }).toBe(true);
-
-  await openMenu(page);
-  const before = await position(page);
-  await xr(page, { moveY: -1 });
-  await page.waitForTimeout(500);
-  expect(await position(page)).toEqual(before);
+  let releaseCatalog!: () => void;
+  const pendingCatalog = new Promise<void>(resolve => { releaseCatalog = resolve; });
+  await page.route("**/assets/avatars/catalog.v1.json", async route => {
+    await pendingCatalog;
+    await route.continue();
+  });
+  let initialToScreen: Vector | undefined;
+  try {
+    await page.goto("/rooms/demo-room?debug=1&avatarvrmock=1&onboard=0&name=XR%20Guest&lang=ru");
+    await expect.poll(() => page.evaluate(() => Boolean((window as any).__VRATA_DEBUG__?.roomStateConnected)), { timeout: 30_000 }).toBe(true);
+    await openMenu(page);
+    const before = await position(page);
+    await xr(page, { moveY: -1 });
+    await page.waitForTimeout(500);
+    expect(await position(page)).toEqual(before);
+    const roomButtons = (await menu(page)).buttons!;
+    expect(roomButtons.avatars).toBeUndefined();
+    initialToScreen = roomButtons.to_screen;
+  } finally {
+    releaseCatalog();
+  }
+  await expect.poll(async () => (await menu(page)).buttons?.avatars).toBeDefined();
+  expect((await menu(page)).buttons?.to_screen).toEqual(initialToScreen);
 
   await press(page, "to_screen");
   await expect.poll(async () => (await menu(page)).lastCommand).toBe("end_xr_session");
@@ -62,4 +77,44 @@ test("the XR menu opens with B or Y, rests locomotion, goes back to the screen a
   await expect(page.locator("#space-left")).toBeVisible();
   await expect(page.locator("#space-left-title")).toHaveText("Вы покинули пространство");
   await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.roomStateConnected)).toBe(false);
+});
+
+test("the studio XR picker uses the controller ray and consumes the selecting trigger", async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const capture = process.env.VRATA_E2E_REQUIRE_HARDWARE_RENDERING === "1";
+  await page.setViewportSize(capture ? { width: 960, height: 600 } : { width: 640, height: 400 });
+  await page.goto("/rooms/avatar-fitting-room?debug=1&scenefit=0&avatarvrmock=1&onboard=0&name=XR%20Guest");
+  await expect(page.locator("#open-avatar-picker")).toBeVisible({ timeout: 20_000 });
+  await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.sceneBundleState), { timeout: 20_000 }).toBe("loaded");
+  await openMenu(page);
+  const [portrait] = await Promise.all([page.waitForResponse("**/assets/avatars/thumbs/preset-01.webp"), press(page, "avatars")]);
+  expect(portrait.ok()).toBe(true);
+  const { head, buttons } = await menu(page);
+  expect(Object.keys(buttons!).filter(action => action.startsWith("avatar:"))).toHaveLength(10);
+  expect(buttons?.stand).toBeUndefined();
+  const target = buttons!["avatar:preset-02"]!;
+  const before = await position(page);
+  await xr(page, { at: head!, to: target });
+  await expect.poll(async () => (await menu(page)).hovered).toBe("avatar:preset-02");
+  if (capture) {
+    await page.locator("details.hud").evaluate((details: HTMLDetailsElement) => { details.open = false; });
+    await testInfo.attach("studio-avatar-picker-xr", { body: await page.locator("#scene > canvas").screenshot(), contentType: "image/png" });
+  }
+  await xr(page, { at: head!, to: target, trigger: true });
+  await expect.poll(async () => (await menu(page)).open).toBe(false);
+  await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.avatarSnapshot?.avatarId)).toBe("preset-02");
+  expect((await menu(page)).lastCommand).toBe("select_avatar");
+
+  // The trigger is still held, now pointed at the room floor. Neither the edge
+  // that selected the card nor the subsequent held frames can teleport or sit.
+  const floor = { x: before.x, y: 0, z: before.z - 0.8 };
+  await xr(page, { at: head!, to: floor, trigger: true });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  expect(await position(page)).toEqual(before);
+  expect(await page.evaluate(() => (window as any).__VRATA_DEBUG__?.currentSeatId)).toBeNull();
+  await xr(page, { at: head!, to: floor });
+  await openMenu(page);
+  await press(page, "avatars");
+  await press(page, "close");
+  expect((await menu(page)).open).toBe(false);
 });
