@@ -27,6 +27,10 @@ class FacePalette:
     brow_thickness: float = .014
     brow_height: float = 1.689
     eyeliner: float = 1
+    eye_span: float = 1
+    eye_opening: float = 1
+    eye_rise: float = .010
+    eye_spacing: float = .073
     lip_width: float = .057
     lip_thickness: float = 1
     smile_corner: float = .015
@@ -91,8 +95,11 @@ def skin_tone(x, z, palette):
     cheek = gaussian(abs(x) - .100, .038) * gaussian(z - 1.594, .035)
     nose = gaussian(x, .040) * gaussian(z - 1.588, .024)
     eye = gaussian(abs(x) - .074, .053) * gaussian(z - 1.656, .027)
-    base = tint(palette.skin, palette.light, .25 * gaussian(x, .105) * gaussian(z - 1.686, .095))
-    return tint(tint(base, palette.warm, .45*cheek + .2*nose), palette.shadow, .29*eye)
+    under_lip = gaussian(x, .040) * gaussian(z - 1.520, .011)
+    jawline = smoothstep(1.533, 1.462, z)
+    base = tint(palette.skin, palette.light, .32 * gaussian(x, .105) * gaussian(z - 1.686, .095))
+    return tint(tint(base, palette.warm, .58*cheek + .24*nose),
+                palette.shadow, .35*eye + .22*under_lip + .23*jawline)
 
 
 def jaw(point):
@@ -128,18 +135,17 @@ def face_surface(palette=NORTH, cranial_sections=(33, 48), complexion=None):
     return face
 
 
-def eye_edges(u):
-    width = max(.004, 1 - u*u)
-    mid = 1.6455 + .010*u
-    return mid - .019*width**.82, mid + .025*width**.78
-
-
 def add_eye(face, side, palette):
-    center, radius = .073, .051
-    white, outer_white = colour("F6E8D6"), colour("B59587")
-    iris, amber, dark = colour("744520"), colour("AD7136"), colour("1A1215")
+    center, radius = palette.eye_spacing, .051*palette.eye_span
+    white, outer_white = colour("F6E8D6"), colour("AA8B81")
+    iris, amber, dark = colour("5E341D"), colour("A86B36"), colour("1A1215")
     upper_lid, lower_lid = palette.lids
     brow_base, brow_light = palette.brows
+
+    def eye_edges(u):
+        width = max(.004, 1-u*u)
+        mid = 1.6455 + palette.eye_rise*u
+        return mid - .019*palette.eye_opening*width**.82, mid + .025*palette.eye_opening*width**.78
 
     def place(u, z, depth):
         x = side * (center + radius*u)
@@ -163,7 +169,7 @@ def add_eye(face, side, palette):
     def sclera(v, t):
         u = mix(-1, 1, t)
         gradient = smoothstep(0, .45, v) * (1-smoothstep(.61, 1, v))
-        color = tint(outer_white, white, .52 + .48*gradient*(1-u*u))
+        color = tint(outer_white, white, .38 + .62*gradient*(1-u*u))
         point = eye_point(u, v)
         return feature(point, color, closed=behind_lid(u, point[2]))
 
@@ -173,7 +179,7 @@ def add_eye(face, side, palette):
         def sample(t, u):
             angle = -u*2*pi
             x = cx + t*rx*cos(angle)
-            z = cz + t*rz*sin(angle)
+            z = cz + palette.eye_rise*x + t*rz*sin(angle)
             lower, upper = eye_edges(x)
             v = max(.035, min(.965, (z-lower) / (upper-lower)))
             return feature(eye_point(x, v, offset), color_at(t, angle), closed=behind_lid(x, z))
@@ -185,9 +191,11 @@ def add_eye(face, side, palette):
         margin = max(1-smoothstep(.45, .59, t), smoothstep(.92, 1, t)*.80)
         return tint(lit, dark, margin)
 
-    eye_disk(-.10, 1.649, .49, .0205, .0049, iris_color, 5, 22)
-    eye_disk(-.24, 1.656, .067, .0034, .0064, lambda t, a: white, 1, 10)
-    eye_disk(.057, 1.642, .031, .0016, .0064, lambda t, a: tint(white, iris, .45), 1, 8)
+    # Keep the iris and its highlights inside each sculpted eyelid opening.
+    opening = palette.eye_opening
+    eye_disk(-.10, 1.649, .52, .020*opening, .0049, iris_color, 5, 22)
+    eye_disk(-.24, 1.649 + .008*opening, .062, .0030, .0064, lambda t, a: white, 1, 10)
+    eye_disk(.057, 1.649 - .008*opening, .031, .0016, .0064, lambda t, a: tint(white, iris, .45), 1, 8)
 
     def lid(v, t, upper):
         u = mix(-1.017, 1.017, t)

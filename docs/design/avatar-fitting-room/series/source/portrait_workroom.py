@@ -14,6 +14,7 @@ CANVAS = FacePalette(
     brows=pigments("48312B", "74574B"),
     lips=pigments("AB604D", "CD8870", "81493D", "E3A28D"),
     brow_arch=.010, brow_thickness=.022, brow_height=1.703, eyeliner=.45,
+    eye_span=.94, eye_opening=.88, eye_rise=.003, eye_spacing=.073,
     lip_width=.064, lip_thickness=.66, smile_corner=.017,
 )
 SIGNAL = FacePalette(
@@ -22,6 +23,7 @@ SIGNAL = FacePalette(
     brows=pigments("242029", "544254"),
     lips=pigments("B46D57", "D58F74", "935244", "E4AC8F"),
     brow_arch=.016, brow_thickness=.018, brow_height=1.696, eyeliner=1.03,
+    eye_span=1.04, eye_opening=.88, eye_rise=.014, eye_spacing=.071,
     lip_width=.053, lip_thickness=.72, smile_corner=.021,
 )
 HARBOR = FacePalette(
@@ -30,6 +32,7 @@ HARBOR = FacePalette(
     brows=pigments("4B3934", "927767"),
     lips=pigments("A26953", "BF8269", "77473C", "D89B7A"),
     brow_arch=.007, brow_thickness=.024, brow_height=1.700, eyeliner=.37,
+    eye_span=.88, eye_opening=.86, eye_rise=.002, eye_spacing=.074,
     lip_width=.062, lip_thickness=.61, smile_corner=.016,
 )
 
@@ -78,12 +81,12 @@ def harbor_head(point):
 
 def stubble(point, angle, skin):
     x, _, z = point
-    upper = interpolate([(0, 1.516), (.52, 1.531), (.84, 1.568),
+    upper = interpolate([(0, 1.521), (.52, 1.541), (.84, 1.578),
                          (1.23, 1.603), (1.57, 1.638), (pi, 1.455)], abs(angle))[0]
     growth = smoothstep(upper+.017, upper-.019, z)*smoothstep(1.82, 1.32, abs(angle))
     speckle = cos(173*x-77*z)*sin(228*z+115*x)
-    shadow, ash = pigments("765548", "AC8169")
-    return tint(skin, tint(shadow, ash, .44+.24*speckle), growth*(.46+.10*speckle))
+    shadow, ash = pigments("51372F", "967867")
+    return tint(skin, tint(shadow, ash, .44+.24*speckle), growth*(.66+.12*speckle))
 
 
 def canvas_whiskers():
@@ -180,8 +183,8 @@ def harbor_hair():
 
 
 def harbor_beard():
-    return shaped_beard(HARBOR, harbor_head, pigments("4A3D3B", "897B76", "D6C6B5"),
-                        chin_length=.013, depth=.010, taper=0)
+    return shaped_beard(HARBOR, harbor_head, pigments("352C2C", "6F6663", "C3BAB2"),
+                        chin_length=.025, depth=.017, taper=0)
 
 
 def shaped_beard(palette, shape, hair, chin_length, depth, taper):
@@ -192,8 +195,8 @@ def shaped_beard(palette, shape, hair, chin_length, depth, taper):
         angle = mix(-1.73, 1.73, u)
         side = abs(angle)
         lower = 1.453+.151*smoothstep(.47, 1.83, side)+taper*smoothstep(.52, 1.81, side)
-        upper = interpolate([(0, 1.513), (.47, 1.522), (.68, 1.544),
-                             (.92, 1.583), (1.35, 1.626), (1.73, 1.656)], side)[0]
+        upper = interpolate([(0, 1.513), (.47, 1.523), (.68, 1.550),
+                             (.92, 1.588), (1.35, 1.629), (1.73, 1.656)], side)[0]
         z = mix(lower, upper, t)
         x, y, _ = skull_point(z, angle)
         strand = cos(33*angle + 11*t + 1.6*sin(8*angle))
@@ -205,7 +208,9 @@ def shaped_beard(palette, shape, hair, chin_length, depth, taper):
         speech = jaw(point)
         mouth = smoothstep(.073, .023, abs(x))
         speech = (*speech[:2], speech[2]-.015*mouth*smoothstep(.45, 1, t))
-        pigment = tint(tint(roots, grey, .53+.28*strand), silver, .75*gaussian(angle, 1.17)*smoothstep(.90, .22, t))
+        streak = gaussian(side-.58, .18) + .27*gaussian(angle, .45)
+        pigment = tint(tint(roots, grey, .53+.28*strand), silver,
+                       (.35+.27*streak+.11*strand)*smoothstep(.97, .22, t))
         pigment = tint(pigment, skin_tone(x, z, palette), max(.53*smoothstep(.76, 1, t), smoothstep(1.57, 1.73, side)))
         return feature(point, pigment, speaking=speech)
 

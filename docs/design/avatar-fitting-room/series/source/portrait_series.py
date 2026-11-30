@@ -19,6 +19,7 @@ ORBIT = FacePalette(
     brows=pigments("332724", "614133"),
     lips=pigments("AA6952", "C98265", "884C3A", "DA9B7C"),
     brow_arch=.009, brow_thickness=.023, brow_height=1.708, eyeliner=.28,
+    eye_span=.93, eye_opening=1.02, eye_rise=.003, eye_spacing=.075,
     lip_width=.057, lip_thickness=.67, smile_corner=.019,
 )
 
@@ -28,6 +29,7 @@ BEACON = FacePalette(
     brows=pigments("291E23", "563B40"),
     lips=pigments("803526", "AB5637", "612B24", "C47851"),
     brow_arch=.012, brow_thickness=.017, eyeliner=1.08,
+    eye_span=1.04, eye_opening=.91, eye_rise=.015, eye_spacing=.070,
     lip_width=.052, lip_thickness=1.05, smile_corner=.011,
 )
 

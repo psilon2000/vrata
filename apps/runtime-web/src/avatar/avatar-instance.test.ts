@@ -42,9 +42,11 @@ test("North instances share GLB resources but own bones, facial expressions and 
   const rightHand = { x: 0.52, y: 1.08, z: -0.25 };
   a.group.position.set(2, 0.4, 3);
   a.group.rotation.y = Math.PI / 3;
-  a.update({ head, headRotation, leftHand, rightHand, mouthAmount: 0.75, blinkAmount: 1, visibility: "hands-only" });
+  a.update({ head, headRotation, leftHand, rightHand, mouthAmount: 0.12, blinkAmount: 1, visibility: "hands-only" });
 
-  assert.deepEqual(faceA.morphTargetInfluences, [1, 0.75]);
+  const speech = a.getMouthAmount();
+  assert.ok(speech > 0.25 && speech < 0.4, "a conversational signal visibly opens the mouth");
+  assert.deepEqual(faceA.morphTargetInfluences, [1, speech]);
   assert.deepEqual(faceB.morphTargetInfluences, [0, 0]);
   assert.equal(faceA.visible, false);
   assert.equal(a.group.getObjectByName("Palmleft")?.visible, true);
@@ -63,7 +65,7 @@ test("North instances share GLB resources but own bones, facial expressions and 
   const restWorld = wristB.getWorldQuaternion(new THREE.Quaternion()).normalize();
   const grip = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
   const reachable = { x: -0.33, y: 1.13, z: -0.2 };
-  const fullPose = { head, headRotation, leftHand: reachable, rightHand, mouthAmount: 0.75, blinkAmount: 1, visibility: "full-body" } as const;
+  const fullPose = { head, headRotation, leftHand: reachable, rightHand, mouthAmount: 1, blinkAmount: 1, visibility: "full-body" } as const;
   a.update({ ...fullPose, leftGrip: grip });
   const targetWorld = a.group.localToWorld(new THREE.Vector3(reachable.x, reachable.y, reachable.z));
   assert.ok(wristA.getWorldPosition(new THREE.Vector3()).distanceTo(targetWorld) < 1e-5);
@@ -78,7 +80,7 @@ test("North instances share GLB resources but own bones, facial expressions and 
   const primaryRightWrist = a.getWristRotations().right;
   a.setRenderVisibility("upper-body");
   assert.equal(faceA.visible, true);
-  assert.deepEqual(faceA.morphTargetInfluences, [1, 0.75]);
+  assert.deepEqual(faceA.morphTargetInfluences, [1, 1]);
   assert.ok(wristA.getWorldPosition(new THREE.Vector3()).distanceTo(primaryWrist) > 0.01);
   assert.ok(wristA.getWorldQuaternion(new THREE.Quaternion()).normalize().angleTo(expectedWristWorld) < 1e-6);
   a.setRenderVisibility("hands-only");
@@ -92,6 +94,8 @@ test("North instances share GLB resources but own bones, facial expressions and 
   assert.ok(fadingWrist.angleTo(neutralWrist) > 0.5 && fadingWrist.angleTo(rotatedWrist) > 0.1);
   for (let tick = 0; tick < 60; tick++) a.update({ ...fullPose, deltaSeconds: 1 / 60 });
   assert.ok(wristA.getWorldQuaternion(new THREE.Quaternion()).normalize().angleTo(neutralWrist) < 1e-6);
+  a.update({ ...fullPose, mouthAmount: 0 });
+  assert.equal(a.getMouthAmount(), 0);
 
   let sharedDisposals = 0;
   faceA.geometry.addEventListener("dispose", () => { sharedDisposals++; });

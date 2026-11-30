@@ -17,6 +17,7 @@ PULSE = FacePalette(
     brows=pigments("332326", "65423B"),
     lips=pigments("924637", "BB6451", "662F27", "D2876E"),
     brow_arch=.020, brow_thickness=.019, brow_height=1.703, eyeliner=.93,
+    eye_span=1.07, eye_opening=1.09, eye_rise=.012, eye_spacing=.073,
     lip_width=.062, lip_thickness=.91, smile_corner=.020,
 )
 STUDIO = FacePalette(
@@ -25,6 +26,7 @@ STUDIO = FacePalette(
     brows=pigments("884226", "AC673F"),
     lips=pigments("AC6955", "D38C70", "854B3C", "E4A78D"),
     brow_arch=.012, brow_thickness=.021, brow_height=1.696, eyeliner=.38,
+    eye_span=.93, eye_opening=.89, eye_rise=.004, eye_spacing=.071,
     lip_width=.063, lip_thickness=.61, smile_corner=.023,
 )
 SUMMIT = FacePalette(
@@ -33,6 +35,7 @@ SUMMIT = FacePalette(
     brows=pigments("675859", "998587"),
     lips=pigments("BD695D", "E2887D", "944E50", "F2B2A0"),
     brow_arch=.014, brow_thickness=.015, brow_height=1.703, eyeliner=.74,
+    eye_span=.99, eye_opening=.90, eye_rise=.016, eye_spacing=.071,
     lip_width=.059, lip_thickness=.77, smile_corner=.021,
 )
 CURRENT = FacePalette(
@@ -41,6 +44,7 @@ CURRENT = FacePalette(
     brows=pigments("302329", "67443C"),
     lips=pigments("A7634F", "C78368", "764134", "DE9D7A"),
     brow_arch=.009, brow_thickness=.024, brow_height=1.707, eyeliner=.52,
+    eye_span=.92, eye_opening=.93, eye_rise=.008, eye_spacing=.077,
     lip_width=.066, lip_thickness=.67, smile_corner=.023,
 )
 
@@ -107,14 +111,14 @@ def pulse_hair():
     def hairline(angle):
         perimeter = interpolate([(0, .88), (.47, .91), (.88, 1.13), (1.43, 1.48),
                                  (1.66, 1.76), (2.1, 2.09), (pi, 2.27)], abs(angle))[0]
-        return perimeter + .046*cos(13*angle+.71)
+        return perimeter + .020*cos(13*angle+.71)
 
     def flow(angle, t):
         relief = .008*cos(16*angle-9*t)*sin(pi*t*.84)**.65
         return angle, relief
 
     center = (0, .026, 1.651)
-    widths = (.193, .185, .248)
+    widths = (.201, .191, .249)
     scalp(hair, hairline, widths[:2], widths[2], center[1:], flow,
           lambda a, t, r: tint(black, chestnut, .43+.08*cos(11*a-15*t)+16*r), (9, 34))
     rng = Random(710)

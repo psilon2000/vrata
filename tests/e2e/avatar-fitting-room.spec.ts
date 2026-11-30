@@ -61,6 +61,28 @@ async function capture(page: Page, testInfo: TestInfo, name: string) {
   }
 }
 
+async function expectVisibleSpeech(page: Page, talking: Buffer, quiet: Buffer, crop: [number, number, number, number]) {
+  const changedPixels = await page.evaluate(async ({ pngs, crop: [x, y, width, height] }) => {
+    const context = new OffscreenCanvas(width, height).getContext("2d")!;
+    const frames = await Promise.all(pngs.map(async png => {
+      const bytes = Uint8Array.from(atob(png), character => character.charCodeAt(0));
+      return createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    }));
+    const [a, b] = frames.map(frame => {
+      context.drawImage(frame, x, y, width, height, 0, 0, width, height);
+      frame.close();
+      return context.getImageData(0, 0, width, height).data;
+    });
+    let changed = 0;
+    for (let i = 0; i < a!.length; i += 4) {
+      const difference = Math.abs(a![i]! - b![i]!) + Math.abs(a![i + 1]! - b![i + 1]!) + Math.abs(a![i + 2]! - b![i + 2]!);
+      if (difference > 36) changed++;
+    }
+    return changed;
+  }, { pngs: [talking.toString("base64"), quiet.toString("base64")], crop });
+  expect(changedPixels, "speech must change pixels around the mouth in the rendered view").toBeGreaterThan(8);
+}
+
 async function setCamera(page: Page, eye: [number, number, number], yaw: number, pitch: number) {
   const moved = await page.evaluate(({ eye, yaw, pitch }) => (window as StudioWindow).__VRATA_TEST__.setSceneReviewPose({
     position: {
@@ -371,21 +393,25 @@ async function reviewPresets(
       await chooseAvatar(actor, id);
       await expect.poll(own, poll).toMatchObject({ selectedAvatarId: id, modelState: "loaded", visibilityState: "hands-only" });
       await expect.poll(observed, poll).toMatchObject({ avatarId: id });
-      await expect.poll(async () => (await own())?.mouthAmount ?? 0, poll).toBeGreaterThan(.03);
-      await expect.poll(async () => (await observed())?.mouthAmount ?? 0, poll).toBeGreaterThan(.03);
-      await capture(actor, testInfo, `${name}-mirror-speaking`);
+      await expect.poll(async () => (await own())?.mouthAmount ?? 0, poll).toBeGreaterThan(.09);
+      await expect.poll(async () => (await observed())?.mouthAmount ?? 0, poll).toBeGreaterThan(.16);
+      const mirrorSpeaking = (await capture(actor, testInfo, `${name}-mirror-speaking`))!;
       await peer.bringToFront();
-      await capture(peer, testInfo, `${name}-peer-speaking`);
+      const peerSpeaking = (await capture(peer, testInfo, `${name}-peer-speaking`))!;
 
       await actor.bringToFront();
       await mic.click();
       await expect.poll(async () => (await own())?.mouthAmount, poll).toBe(0);
       await expect.poll(async () => (await observed())?.mouthAmount, poll).toBe(0);
-      await capture(actor, testInfo, `${name}-mirror-neutral`);
+      const mirrorQuiet = (await capture(actor, testInfo, `${name}-mirror-neutral`))!;
+      await expectVisibleSpeech(actor, mirrorSpeaking, mirrorQuiet, [448, 274, 61, 29]);
       await peer.bringToFront();
-      await capture(peer, testInfo, `${name}-peer-neutral`);
+      const peerQuiet = (await capture(peer, testInfo, `${name}-peer-neutral`))!;
+      await expectVisibleSpeech(peer, peerSpeaking, peerQuiet, [461, 229, 65, 38]);
       await setCamera(peer, [.56, 1.60, actorEye[2]], Math.PI / 2, 0);
       await capture(peer, testInfo, `${name}-peer-profile`);
+      await setCamera(peer, [-.53, 1.60, -2.37], Math.atan2(-.17, -.93), .02);
+      await capture(peer, testInfo, `${name}-peer-front`);
       await facePeer();
       await capturePalmTurn(actor, peer, observed, name, testInfo);
       await actor.bringToFront();

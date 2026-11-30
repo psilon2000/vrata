@@ -76,9 +76,15 @@ def hand_surface(side, palette=NORTH):
         color = tint(color, palette.light, .40*smoothstep(-.004, -.023, y))
         color = tint(color, palette.warm, .26*smoothstep(.10, .164, z))
         if y < -.009:
-            crease = exp(-((z-.055 + .29*x + 7*x*x)/.0038)**2)
-            crease *= smoothstep(-.038, -.025, x) * (1-smoothstep(.013, .036, x))
-            color = tint(color, palette.shadow, .25*crease)
+            palm_length = smoothstep(.008, .031, z)*(1-smoothstep(.069, .090, z))
+            thumb_pad = exp(-((x-.022)/.019)**2)*palm_length
+            color = tint(color, palette.warm, .29*thumb_pad)
+            crease = exp(-((z-.061 + .22*x + 6*x*x)/.0030)**2)
+            crease *= smoothstep(-.038, -.024, x)*(1-smoothstep(.014, .033, x))
+            color = tint(color, palette.shadow, .40*crease)
+        else:
+            knuckles = exp(-((z-.086-.20*x)/.009)**2)
+            color = tint(color, palette.light, .24*knuckles*smoothstep(.008, .018, y))
         xyz = Vector(wrist) + sign*x*across + y*depth + z*axis
         result.points.append((xyz, color))
     result.faces = [tuple(poly.vertices if sign > 0 else reversed(poly.vertices)) for poly in work.data.polygons]

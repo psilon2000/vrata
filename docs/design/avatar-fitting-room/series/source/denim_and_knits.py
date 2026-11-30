@@ -8,7 +8,7 @@ from portrait_series import pigments
 from wardrobe import chest_weights, neck_weights
 
 
-DENIM = pigments("263E56", "5D82A1")
+DENIM = pigments("192F46", "4C7597")
 COBALT = pigments("142C5D", "335FBC")
 KNIT = pigments("242632", "555967")
 
@@ -37,7 +37,7 @@ def twill_folds(x, z):
 def denim_jacket(palette):
     surface = body(JACKET, DENIM, palette, twill_folds)
     deep, wash = DENIM
-    linen, binding = pigments("EADFC9", "B6A99A")
+    linen, binding, thread = pigments("EADFC9", "B6A99A", "BD895A")
 
     def shirt(t, u):
         side = 2*u-1
@@ -83,8 +83,8 @@ def denim_jacket(palette):
         z = mix(.943, 1.244, t)
         x = side*(mix(.027, .075, t)+.002*u)
         y = front_depth(JACKET, x, z)-twill_folds(x, z)-.005
-        thread = tint(wash, binding, .56 if int(t*46) % 2 == 0 else .25)
-        return (x, y, z), thread, chest_weights(z)
+        dye = tint(wash, thread, .78 if int(t*46) % 2 == 0 else .30)
+        return (x, y, z), dye, chest_weights(z)
 
     surface.grid(15, 8, shirt)
     surface.grid(5, 8, neckline_skin)

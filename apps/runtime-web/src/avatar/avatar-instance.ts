@@ -234,7 +234,11 @@ export function createRiggedAvatarInstance(source: THREE.Object3D): RiggedAvatar
         .multiply(headBaseRotation);
       head.quaternion.multiplyQuaternions(parentRotation, rotation);
       for (const { weights, index } of blink) weights[index] = input.blinkAmount;
-      for (const { weights, index } of mouth) weights[index] = input.mouthAmount;
+      // The authored viseme is fully open at 1. At conversational levels a
+      // linear weight moves the lips by less than a pixel in the room mirror.
+      const level = THREE.MathUtils.clamp(input.mouthAmount, 0, 1);
+      const speechWeight = level / (0.30 + 0.70 * level);
+      for (const { weights, index } of mouth) weights[index] = speechWeight;
       const blend = input.deltaSeconds === undefined ? 1 : 1 - Math.exp(-18 * Math.max(0, input.deltaSeconds));
       moveLeftWrist?.sample(input.leftHand, input.leftGrip, blend);
       moveRightWrist?.sample(input.rightHand, input.rightGrip, blend);
