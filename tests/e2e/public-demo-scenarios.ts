@@ -1307,7 +1307,10 @@ export async function runPublicDemoScenario(options: PublicDemoScenarioOptions):
       await waitForExactPresence([host, firstMember]);
       setPhase("strict-livekit-audio");
       await runStrictStagingAudio(host, firstMember);
-      for (const client of [host, firstMember]) await activateButton(client.page, "#join-audio");
+      for (const client of [host, firstMember]) {
+        await openMeetingPanel(client.page, "audio");
+        await client.page.locator("#leave-audio").click();
+      }
       await expect.poll(async () => Promise.all([host, firstMember].map(client => client.page.evaluate(() => (window as any).__VRATA_DEBUG__?.media?.audioState))), {
         timeout: 45_000, intervals: corePollIntervals
       }).toEqual(["not_joined", "not_joined"]);
