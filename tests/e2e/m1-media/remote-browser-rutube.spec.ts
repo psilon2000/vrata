@@ -129,18 +129,21 @@ async function waitForBlueOfficeKernel(page: Page, timeoutMs = 60000): Promise<v
 }
 
 async function openRemoteBrowserUrl(page: Page, url: string): Promise<void> {
+  await openMeetingPanel(page, "present");
   await expect(page.locator("#open-remote-browser")).toBeEnabled();
   await expect(page.locator("#remote-browser-experimental-badge")).toHaveText("Experimental");
-  await openMeetingPanel(page, "present");
   await page.locator("#remote-browser-url").fill(url);
   await page.locator("#open-remote-browser").click();
 }
 
 async function openDefaultRemoteBrowserUrl(page: Page): Promise<string> {
+  await openMeetingPanel(page, "present");
   await expect(page.locator("#remote-browser-url")).toHaveValue("/remote-browser-demo.html");
-  await expect(page.locator("#open-remote-browser")).toBeEnabled();
+  const openBrowser = page.locator("#open-remote-browser");
+  await expect(openBrowser).toBeVisible();
+  await expect(openBrowser).toBeEnabled();
   const expectedUrl = await page.evaluate(() => new URL("/remote-browser-demo.html", window.location.origin).toString());
-  await page.locator("#open-remote-browser").click();
+  await openBrowser.click();
   return expectedUrl;
 }
 
