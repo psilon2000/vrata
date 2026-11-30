@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Page, type Route } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { PDFDocument, rgb } from "pdf-lib";
+import type { RuntimePersonalState } from "../../apps/runtime-web/src/index.js";
 import { inlineSceneBundleUrl } from "./scene-bundle-fixtures.js";
 import { confirmPersonAction, openMeetingPanel, openPersonCard, personAction } from "./meeting-tools-acceptance.js";
 
@@ -697,7 +698,6 @@ test("personal room mode opens owner room, restores pose, and allows invite gues
       yaw: root?.yaw ?? 0
     };
   });
-  const savedAtBeforeMove = await page.evaluate(() => (window as Window & { __VRATA_DEBUG__?: { personalRoom?: { lastPoseSavedAt?: string | null } } }).__VRATA_DEBUG__?.personalRoom?.lastPoseSavedAt ?? null);
   await page.keyboard.down("KeyW");
   await page.waitForTimeout(800);
   await page.keyboard.up("KeyW");
@@ -705,10 +705,6 @@ test("personal room mode opens owner room, restores pose, and allows invite gues
     const root = (window as Window & { __VRATA_DEBUG__?: { localPose?: { root?: { x?: number; z?: number } } } }).__VRATA_DEBUG__?.localPose?.root;
     return Math.hypot((root?.x ?? start.x) - start.x, (root?.z ?? start.z) - start.z) > 0.2;
   }, initialPose), { timeout: 10000 }).toBe(true);
-  await expect.poll(async () => page.evaluate((previousSavedAt) => {
-    const savedAt = (window as Window & { __VRATA_DEBUG__?: { personalRoom?: { lastPoseSavedAt?: string | null } } }).__VRATA_DEBUG__?.personalRoom?.lastPoseSavedAt ?? null;
-    return Boolean(savedAt && savedAt !== previousSavedAt);
-  }, savedAtBeforeMove), { timeout: 10000 }).toBe(true);
   const savedPose = await page.evaluate(() => {
     const root = (window as Window & { __VRATA_DEBUG__?: { localPose?: { root?: { x?: number; z?: number; yaw?: number } } } }).__VRATA_DEBUG__?.localPose?.root;
     return {
@@ -717,6 +713,21 @@ test("personal room mode opens owner room, restores pose, and allows invite gues
       yaw: Math.round((root?.yaw ?? 0) * 10) / 10
     };
   });
+
+  // The periodic save can acknowledge a position sampled while W was held.
+  await expect.poll(async () => {
+    const response = await request.get(`/api/rooms/${roomId}/personal-state`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    if (!response.ok()) return null;
+    const { state } = await response.json() as { state: RuntimePersonalState };
+    const pose = state.lastPose;
+    return pose ? {
+      x: Math.round(pose.position.x * 100) / 100,
+      z: Math.round(pose.position.z * 100) / 100,
+      yaw: Math.round(pose.yaw * 10) / 10,
+    } : null;
+  }, { timeout: 10000 }).toEqual(savedPose);
 
   await page.reload();
   await expect(page.locator("#status-line")).toContainText("Joined as", { timeout: 10000 });
