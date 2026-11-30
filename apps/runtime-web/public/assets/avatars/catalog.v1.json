@@ -58,25 +58,33 @@
       "avatarId": "preset-07",
       "label": "Pulse",
       "recipeId": "preset-07",
-      "validation": { "triangleCount": 11860, "materialCount": 1, "textureCount": 1, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
+      "modelUrl": "models/pulse.v1.glb",
+      "thumbnailUrl": "thumbs/preset-07.webp",
+      "validation": { "triangleCount": 14924, "materialCount": 2, "textureCount": 0, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
     },
     {
       "avatarId": "preset-08",
       "label": "Studio",
       "recipeId": "preset-08",
-      "validation": { "triangleCount": 12100, "materialCount": 1, "textureCount": 1, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
+      "modelUrl": "models/studio.v1.glb",
+      "thumbnailUrl": "thumbs/preset-08.webp",
+      "validation": { "triangleCount": 13746, "materialCount": 1, "textureCount": 0, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
     },
     {
       "avatarId": "preset-09",
       "label": "Summit",
       "recipeId": "preset-09",
-      "validation": { "triangleCount": 11590, "materialCount": 1, "textureCount": 1, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
+      "modelUrl": "models/summit.v1.glb",
+      "thumbnailUrl": "thumbs/preset-09.webp",
+      "validation": { "triangleCount": 13639, "materialCount": 2, "textureCount": 0, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
     },
     {
       "avatarId": "preset-10",
       "label": "Current",
       "recipeId": "preset-10",
-      "validation": { "triangleCount": 11910, "materialCount": 1, "textureCount": 1, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
+      "modelUrl": "models/current.v1.glb",
+      "thumbnailUrl": "thumbs/preset-10.webp",
+      "validation": { "triangleCount": 14745, "materialCount": 1, "textureCount": 0, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
     }
   ]
 }

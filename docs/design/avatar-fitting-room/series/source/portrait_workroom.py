@@ -180,28 +180,33 @@ def harbor_hair():
 
 
 def harbor_beard():
+    return shaped_beard(HARBOR, harbor_head, pigments("4A3D3B", "897B76", "D6C6B5"),
+                        chin_length=.013, depth=.010, taper=0)
+
+
+def shaped_beard(palette, shape, hair, chin_length, depth, taper):
     beard = Surface()
-    roots, grey, silver = pigments("4A3D3B", "897B76", "D6C6B5")
+    roots, grey, silver = hair
 
     def chin(t, u):
         angle = mix(-1.73, 1.73, u)
         side = abs(angle)
-        lower = 1.453+.151*smoothstep(.47, 1.83, side)
+        lower = 1.453+.151*smoothstep(.47, 1.83, side)+taper*smoothstep(.52, 1.81, side)
         upper = interpolate([(0, 1.513), (.47, 1.522), (.68, 1.544),
                              (.92, 1.583), (1.35, 1.626), (1.73, 1.656)], side)[0]
         z = mix(lower, upper, t)
         x, y, _ = skull_point(z, angle)
         strand = cos(33*angle + 11*t + 1.6*sin(8*angle))
-        volume = (.010+.004*strand)*sin(pi*t)**.65*(1-smoothstep(1.37, 1.73, side))
+        volume = (depth+.004*strand)*sin(pi*t)**.65*(1-smoothstep(1.37, 1.73, side))
         point = (x+(.002+volume*.65)*sin(angle), y-(.0025+volume)*cos(angle),
-                 z-.013*gaussian(t-.16, .29)*gaussian(angle, .9))
+                 z-chin_length*gaussian(t-.16, .29)*gaussian(angle, .9))
         # Open the beard line with the falling lip, including on the way from
         # the centre of the chin to the corners. The moustache stays above it.
         speech = jaw(point)
         mouth = smoothstep(.073, .023, abs(x))
         speech = (*speech[:2], speech[2]-.015*mouth*smoothstep(.45, 1, t))
         pigment = tint(tint(roots, grey, .53+.28*strand), silver, .75*gaussian(angle, 1.17)*smoothstep(.90, .22, t))
-        pigment = tint(pigment, skin_tone(x, z, HARBOR), max(.53*smoothstep(.76, 1, t), smoothstep(1.57, 1.73, side)))
+        pigment = tint(pigment, skin_tone(x, z, palette), max(.53*smoothstep(.76, 1, t), smoothstep(1.57, 1.73, side)))
         return feature(point, pigment, speaking=speech)
 
     beard.grid(8, 46, chin)
@@ -212,10 +217,10 @@ def harbor_beard():
             z = lip_edge + t*(.004+.011*sin(pi*u*.89))
             relief = .0028+.004*sin(pi*t)*sin(pi*u*.94)
             dye = tint(roots, grey, .38+.24*cos(56*u+4*t)+.19*t)
-            dye = tint(dye, skin_tone(x, z, HARBOR), max(.42*smoothstep(.74, 1, t), .54*smoothstep(.86, 1, u)))
+            dye = tint(dye, skin_tone(x, z, palette), max(.42*smoothstep(.74, 1, t), .54*smoothstep(.86, 1, u)))
             return feature((x, face_y(x, z)-relief, z), dye)
 
         beard.grid(3, 13, moustache, flip=side < 0)
-    beard.points = [(harbor_head(p), dye, harbor_head(blink), harbor_head(speech))
+    beard.points = [(shape(p), dye, shape(blink), shape(speech))
                     for p, dye, blink, speech in beard.points]
     return beard

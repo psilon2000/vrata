@@ -6,6 +6,7 @@ import { avatarCard, avatarPickerTrigger, chooseAvatar } from "./avatar-picker";
 import { completeGuestEntry } from "./guest-entry";
 import { hardwareRenderingDecision, readWebglRenderer } from "./hardware-rendering";
 import { startLocalLiveKitFixture } from "./local-livekit-fixture";
+import { startReferenceTemplateFixture } from "./reference-template-fixture.js";
 
 const roomPath = "/rooms/avatar-fitting-room";
 const scenePath = "/assets/scenes/avatar-fitting-room-v1/scene.json";
@@ -13,6 +14,12 @@ const poll = { timeout: 20_000 };
 const captureGpuEvidence = process.env.VRATA_E2E_REQUIRE_HARDWARE_RENDERING === "1";
 // Keep the camera aspect ratio and the mirror's fixed render target on software WebGL.
 const studioViewport = captureGpuEvidence ? { width: 960, height: 600 } : { width: 640, height: 400 };
+const presetGroups = [
+  [["preset-01", "North"], ["preset-02", "Orbit"], ["preset-03", "Beacon"]],
+  [["preset-04", "Canvas"], ["preset-05", "Signal"], ["preset-06", "Harbor"]],
+  [["preset-07", "Pulse"], ["preset-08", "Studio"], ["preset-09", "Summit"], ["preset-10", "Current"]]
+] as const;
+const allPresets = presetGroups.flat();
 
 type StudioWindow = Window & {
   __VRATA_TEST__: RuntimeTestApi;
@@ -289,18 +296,24 @@ test("the live mirror follows a near side step and an asymmetric mock XR grip wi
 test("North, Orbit and Beacon stay in sync between the mirror and a speaking participant seen by a peer", async ({ browser, baseURL }, testInfo) => {
   test.skip(!captureGpuEvidence, "Comparing two live studio views with voice and pixel readback requires the hardware WebGL suite");
   test.setTimeout(180_000);
-  await reviewPresets(browser, baseURL, testInfo, [["preset-01", "North"], ["preset-02", "Orbit"], ["preset-03", "Beacon"]]);
+  await reviewPresets(browser, baseURL, testInfo, presetGroups[0]);
 });
 
 test("Canvas, Signal and Harbor render their own faces and follow a palm turn in the studio", async ({ browser, baseURL }, testInfo) => {
   test.skip(!captureGpuEvidence, "Comparing two live studio views with voice and pixel readback requires the hardware WebGL suite");
   test.setTimeout(180_000);
-  await reviewPresets(browser, baseURL, testInfo, [["preset-04", "Canvas"], ["preset-05", "Signal"], ["preset-06", "Harbor"]], true);
+  await reviewPresets(browser, baseURL, testInfo, presetGroups[1]);
+});
+
+test("Pulse, Studio, Summit and Current render their own faces and follow a palm turn in the studio", async ({ browser, baseURL }, testInfo) => {
+  test.skip(!captureGpuEvidence, "Comparing two live studio views with voice and pixel readback requires the hardware WebGL suite");
+  test.setTimeout(240_000);
+  await reviewPresets(browser, baseURL, testInfo, presetGroups[2]);
 });
 
 async function reviewPresets(
   browser: Browser, baseURL: string | undefined, testInfo: TestInfo,
-  presets: ReadonlyArray<readonly [id: string, name: string]>, reviewGrip = false
+  presets: ReadonlyArray<readonly [id: string, name: string]>
 ) {
   const media = await startLocalLiveKitFixture();
   const actor = await browser.newPage({ baseURL, viewport: studioViewport });
@@ -317,7 +330,7 @@ async function reviewPresets(
         const grant = await response.json();
         return route.fulfill({ response, json: { ...grant, livekitUrl: media.url } });
       });
-      const mockGrip = reviewGrip && page === actor ? "&avatarvrmock=1" : "";
+      const mockGrip = page === actor ? "&avatarvrmock=1" : "";
       await page.goto(`${roomPath}?debug=1&scenefit=0&audiomock=1${mockGrip}`);
       await completeGuestEntry(page, name);
       await expect(avatarPickerTrigger(page)).toBeVisible(poll);
@@ -371,12 +384,10 @@ async function reviewPresets(
       await capture(actor, testInfo, `${name}-mirror-neutral`);
       await peer.bringToFront();
       await capture(peer, testInfo, `${name}-peer-neutral`);
-      if (reviewGrip) {
-        await setCamera(peer, [.56, 1.60, actorEye[2]], Math.PI / 2, 0);
-        await capture(peer, testInfo, `${name}-peer-profile`);
-        await facePeer();
-        await capturePalmTurn(actor, peer, observed, name, testInfo);
-      }
+      await setCamera(peer, [.56, 1.60, actorEye[2]], Math.PI / 2, 0);
+      await capture(peer, testInfo, `${name}-peer-profile`);
+      await facePeer();
+      await capturePalmTurn(actor, peer, observed, name, testInfo);
       await actor.bringToFront();
       await mic.click();
     }
@@ -430,6 +441,47 @@ test("the ordinary demo room keeps its scene and entry", async ({ page, request 
   expect(await getMirror(page)).toBeNull();
 });
 
+test("the full collection renders across the table in an ordinary meeting room", async ({ browser, request }, testInfo) => {
+  test.skip(!captureGpuEvidence, "Two live reference-room clients with canvas readback require hardware WebGL");
+  test.setTimeout(240_000);
+  const postgresUrl = process.env.VRATA_TEST_POSTGRES_URL;
+  expect(postgresUrl, "The pinned reference meeting room requires the isolated PostgreSQL fixture").toBeTruthy();
+  const fixture = await startReferenceTemplateFixture(postgresUrl!);
+  const actor = await browser.newPage({ viewport: studioViewport });
+  const peer = await browser.newPage({ viewport: studioViewport });
+  try {
+    const response = await request.post(`${fixture.origin}/api/rooms`, {
+      headers: { "x-vrata-admin-token": "test-admin-token" },
+      data: { tenantId: "demo-tenant", templateId: "meeting-room-basic", name: "Avatars across the table" }
+    });
+    expect(response.status()).toBe(201);
+    const room = await response.json();
+    for (const [page, name] of [[actor, "Meeting speaker"], [peer, "Meeting observer"]] as const) {
+      await page.bringToFront();
+      await page.goto(`${room.roomLink}?debug=1&scenefit=0`);
+      await completeGuestEntry(page, name);
+      await expect.poll(() => page.evaluate(() => (window as StudioWindow).__VRATA_DEBUG__?.sceneBundleState),
+        { timeout: 45_000 }).toBe("loaded");
+    }
+    // Pinned template 0.3.4: the stance above seat-03 faces the opposite
+    // stance at seat-07, with 2.25 m between them across the real table.
+    await setCamera(actor, [.05, 1.60, -1.15], Math.PI, 0);
+    await setCamera(peer, [.05, 1.60, 1.10], 0, -.14);
+    const observed = () => peer.evaluate(() =>
+      (window as StudioWindow).__VRATA_DEBUG__?.remoteAvatarParticipants[0]?.renderedModel);
+    for (const [id, label] of allPresets) {
+      await actor.bringToFront();
+      await chooseAvatar(actor, id);
+      await peer.bringToFront();
+      await expect.poll(observed, poll).toMatchObject({ avatarId: id });
+      await capture(peer, testInfo, `${label.toLowerCase()}-across-table`);
+    }
+  } finally {
+    await Promise.all([actor.close(), peer.close()]);
+    await fixture.close();
+  }
+});
+
 test.describe("avatar picker on screen", () => {
   test.use({ hasTouch: true, viewport: { width: 375, height: 620 } });
 
@@ -459,10 +511,10 @@ test.describe("avatar picker on screen", () => {
     await expect(north).toHaveAccessibleName("North");
     await expect(north).toHaveAttribute("aria-pressed", "true");
     await expect(north).toBeFocused();
-    const published = ["preset-01", "preset-02", "preset-03", "preset-04", "preset-05", "preset-06"];
-    await expect.poll(() => Promise.all(published.map(id =>
+    await expect(dialog.locator("button[data-avatar-id]")).toHaveCount(allPresets.length);
+    await expect.poll(() => Promise.all(allPresets.map(([id]) =>
       avatarCard(page, id).locator("img").evaluateAll(images => (images[0] as HTMLImageElement | undefined)?.naturalWidth)
-    )), poll).toEqual(published.map(() => 192));
+    )), poll).toEqual(allPresets.map(() => 192));
     if (captureGpuEvidence) {
       await testInfo.attach("studio-avatar-picker", { body: await page.screenshot(), contentType: "image/png" });
     }

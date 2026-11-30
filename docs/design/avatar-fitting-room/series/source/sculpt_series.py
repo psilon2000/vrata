@@ -16,14 +16,18 @@ from hands import hand_surface
 from wardrobe import ARMS, sleeve_surface
 
 from clothing import BEACON_CLOTH, ORBIT_CLOTH, beacon_top, orbit_shirt
+from collection_clothing import CARDIGAN, LINEN, POPLIN, TWILL, current_overshirt, pulse_shirt, studio_coat, summit_cardigan
 from denim_and_knits import COBALT, DENIM, KNIT, denim_jacket, harbor_knit, jacket_fasteners, signal_top
+from portrait_collection import (
+    CURRENT, PULSE, STUDIO, SUMMIT, current_hair, current_head, earrings,
+    pulse_hair, pulse_head, studio_hair, studio_head, summit_hair, summit_head,
+)
 from portrait_series import (
-    BEACON, ORBIT, beacon_hair, beacon_head, beacon_jewelry,
-    orbit_frames, orbit_hair, orbit_head, portrait,
+    BEACON, ORBIT, beacon_hair, beacon_head, beacon_jewelry, orbit_frames, orbit_hair, orbit_head, pigments, portrait,
 )
 from portrait_workroom import (
     CANVAS, HARBOR, SIGNAL, canvas_hair, canvas_head, canvas_whiskers, harbor_beard, harbor_hair, harbor_head,
-    signal_hair, signal_head, stubble,
+    shaped_beard, signal_hair, signal_head, stubble,
 )
 
 
@@ -62,6 +66,35 @@ def harbor(rig, satin):
     harbor_knit(HARBOR).build("Rolled-rib fisherman knit", satin, rig)
 
 
+def pulse(rig, satin):
+    portrait(PULSE, pulse_head).build("Face", satin, rig, "head", (("blink", 2), ("viseme-aa", 3)))
+    pulse_hair().build("Short layered ringlets", satin, rig, "head")
+    earrings(.139, -.023, 1.545, .010, .017).build("Gold hoops", material("Pulse · brass", .31, .65), rig, "head")
+    pulse_shirt(PULSE).build("Collared coral poplin", satin, rig)
+
+
+def studio(rig, satin):
+    portrait(STUDIO, studio_head).build("Face", satin, rig, "head", (("blink", 2), ("viseme-aa", 3)))
+    studio_hair().build("Copper waves", satin, rig, "head")
+    studio_coat(STUDIO).build("Patterned scarf, coat and wool shirt", satin, rig)
+
+
+def summit(rig, satin):
+    portrait(SUMMIT, summit_head).build("Face", satin, rig, "head", (("blink", 2), ("viseme-aa", 3)))
+    summit_hair().build("Short silver side sweep", satin, rig, "head")
+    earrings(.132, -.025, 1.548, .0065, .012).build("Gold earrings", material("Summit · brass", .31, .65), rig, "head")
+    summit_cardigan(SUMMIT).build("Ribbed cardigan and cream top", satin, rig)
+
+
+def current(rig, satin):
+    portrait(CURRENT, current_head).build("Face", satin, rig, "head", (("blink", 2), ("viseme-aa", 3)))
+    current_hair().build("Side locks and gathered nape", satin, rig, "head")
+    shaped_beard(CURRENT, current_head, pigments("261B22", "543529", "825745"),
+                 chin_length=.006, depth=.006, taper=.014).build(
+                     "Short shaped beard and moustache", satin, rig, "head", (("viseme-aa", 3),))
+    current_overshirt(CURRENT).build("Open linen overshirt and cotton crewneck", satin, rig)
+
+
 def main():
     name, output = sys.argv[sys.argv.index("--")+1:]
     preset, palette, fabric, sculpt = {
@@ -70,6 +103,10 @@ def main():
         "canvas": ("preset-04", CANVAS, DENIM, canvas),
         "signal": ("preset-05", SIGNAL, COBALT, signal),
         "harbor": ("preset-06", HARBOR, KNIT, harbor),
+        "pulse": ("preset-07", PULSE, POPLIN, pulse),
+        "studio": ("preset-08", STUDIO, TWILL, studio),
+        "summit": ("preset-09", SUMMIT, CARDIGAN, summit),
+        "current": ("preset-10", CURRENT, LINEN, current),
     }[name]
     bpy.ops.wm.read_factory_settings(use_empty=True)
     rig = make_rig(preset)

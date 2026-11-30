@@ -118,7 +118,7 @@
     });
     const rig = model.getObjectByName("humanoid-v1");
     const face = model.getObjectByName("Face");
-    const beard = model.getObjectByName("Beard_and_moustache");
+    const beard = model.getObjectByName("Beard_and_moustache") ?? model.getObjectByName("Short_shaped_beard_and_moustache");
     const right = model.getObjectByName("handright");
     const left = model.getObjectByName("handleft");
     model.updateMatrixWorld(true);
