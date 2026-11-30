@@ -106,7 +106,7 @@ def feature(point, color, closed=None, speaking=None):
     return point, color, closed or point, speaking or point
 
 
-def face_surface(palette=NORTH, cranial_sections=(33, 48)):
+def face_surface(palette=NORTH, cranial_sections=(33, 48), complexion=None):
     face = Surface()
 
     def cranial(t, u):
@@ -114,6 +114,8 @@ def face_surface(palette=NORTH, cranial_sections=(33, 48)):
         angle = 2*pi*u - .30*sin(2*pi*u)
         point = skull_point(z, angle)
         color = tint(palette.skin, skin_tone(point[0], z, palette), smoothstep(.1, .65, cos(angle)))
+        if complexion:
+            color = complexion(point, angle, color)
         talk = jaw(point) if cos(angle) > .45 else point
         return feature(point, color, speaking=talk)
 

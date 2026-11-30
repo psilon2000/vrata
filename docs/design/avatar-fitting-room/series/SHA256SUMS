@@ -7,3 +7,16 @@ cb694a887deba80d6d9e83478d513bd7ce43d370211e563d949850e06aef06c1  apps/runtime-w
 5644dc93a1fcd64141c59c63976af45970887ea5e37d608ba37cd10f99999bb1  docs/design/avatar-fitting-room/series/review/orbit.webp
 04d5c0b758a0386c5b568e58e2b84a09c20f18e030965038e1dd003298c5033f  docs/design/avatar-fitting-room/series/review/beacon.webp
 ec55a89795b13868b16bf6ee0aacb6f784b9130e68ec315513c2daf7d6f8a3f7  docs/design/avatar-fitting-room/series/review/in-studio.webp
+c541f16970e081c07120c0b5dc0fd98422b1857191f3549d15ba511147950f74  docs/design/avatar-fitting-room/series/source/canvas.blend
+0289574954f8bf5d937d9dad456e292e0d3167d5f1eac3bf2e5174f7fc322dc4  docs/design/avatar-fitting-room/series/source/signal.blend
+806c3482b2abc7723ea40edc75899f763ba67832e32efaf8134639a9c78bed5d  docs/design/avatar-fitting-room/series/source/harbor.blend
+9b6295145a8ed85ebf5f0b079826475d37981df7038cb21caa8401f2f75af225  apps/runtime-web/public/assets/avatars/models/canvas.v1.glb
+bd76968fad7078c42dcfdd14403e63e4abdf1d17b8fa354fe330f65f81855711  apps/runtime-web/public/assets/avatars/models/signal.v1.glb
+a61240f83d986800f908120882333a6d15a877b93e5dc6a3109156d59f309bc1  apps/runtime-web/public/assets/avatars/models/harbor.v1.glb
+112eddb9e6c2a804a5b5371ce46d7f7bf86a5464fc91f5eda34a7d3a8a08c232  apps/runtime-web/public/assets/avatars/thumbs/preset-04.webp
+e01aa17fe9dd4c0c01a6289f7e1ddf1e70d66e44150d016c402654b15f7c8ddc  apps/runtime-web/public/assets/avatars/thumbs/preset-05.webp
+7d40fc0a06dea9d743cb9b866e55e90f1bce57180d264a34a83a6a17e4f36409  apps/runtime-web/public/assets/avatars/thumbs/preset-06.webp
+d776d36f5f603d7fa10ce6ff357484962bb82d6a259c19fa0f2c9d003ba54a1f  docs/design/avatar-fitting-room/series/review/canvas.webp
+41e499bf22d24449f8659d49a83db82e03788a16c9a41b190cdabcc24eec7f2b  docs/design/avatar-fitting-room/series/review/signal.webp
+8bb515cf9e82be4a43cb37fe64fc3a662a487aceb4fff26f07a12a76d2efff41  docs/design/avatar-fitting-room/series/review/harbor.webp
+4e03cb90ae9dc77d8353cb136f76a6d0c656e94ab1997ccee8c76f8df77c6a17  docs/design/avatar-fitting-room/series/review/workroom-in-studio.webp

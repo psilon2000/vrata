@@ -1,4 +1,4 @@
-"""Save a complete, editable Orbit or Beacon sculpture on the shared rig."""
+"""Save an editable series sculpture on the shared rig."""
 
 import sys
 from pathlib import Path
@@ -16,9 +16,14 @@ from hands import hand_surface
 from wardrobe import ARMS, sleeve_surface
 
 from clothing import BEACON_CLOTH, ORBIT_CLOTH, beacon_top, orbit_shirt
+from denim_and_knits import COBALT, DENIM, KNIT, denim_jacket, harbor_knit, jacket_fasteners, signal_top
 from portrait_series import (
     BEACON, ORBIT, beacon_hair, beacon_head, beacon_jewelry,
     orbit_frames, orbit_hair, orbit_head, portrait,
+)
+from portrait_workroom import (
+    CANVAS, HARBOR, SIGNAL, canvas_hair, canvas_head, canvas_whiskers, harbor_beard, harbor_hair, harbor_head,
+    signal_hair, signal_head, stubble,
 )
 
 
@@ -36,11 +41,35 @@ def beacon(rig, satin):
     beacon_top(BEACON).build("Bias wrap and neck", satin, rig)
 
 
+def canvas(rig, satin):
+    portrait(CANVAS, canvas_head, stubble).build("Face", satin, rig, "head", (("blink", 2), ("viseme-aa", 3)))
+    canvas_whiskers().build("Short beard grain", satin, rig, "head", (("viseme-aa", 3),))
+    canvas_hair().build("Raised waves and short sides", satin, rig, "head")
+    denim_jacket(CANVAS).build("Denim jacket, pockets and tee", satin, rig)
+    jacket_fasteners().build("Stamped jacket studs", material("Canvas · brass", .42, .50), rig)
+
+
+def signal(rig, satin):
+    portrait(SIGNAL, signal_head).build("Face", satin, rig, "head", (("blink", 2), ("viseme-aa", 3)))
+    signal_hair().build("Diagonal fringe and cropped side", satin, rig, "head")
+    signal_top(SIGNAL).build("Funnel neck and shaped torso", satin, rig)
+
+
+def harbor(rig, satin):
+    portrait(HARBOR, harbor_head).build("Face", satin, rig, "head", (("blink", 2), ("viseme-aa", 3)))
+    harbor_hair().build("Slicked silver hair", satin, rig, "head")
+    harbor_beard().build("Beard and moustache", satin, rig, "head", (("viseme-aa", 3),))
+    harbor_knit(HARBOR).build("Rolled-rib fisherman knit", satin, rig)
+
+
 def main():
     name, output = sys.argv[sys.argv.index("--")+1:]
     preset, palette, fabric, sculpt = {
         "orbit": ("preset-02", ORBIT, ORBIT_CLOTH, orbit),
         "beacon": ("preset-03", BEACON, BEACON_CLOTH, beacon),
+        "canvas": ("preset-04", CANVAS, DENIM, canvas),
+        "signal": ("preset-05", SIGNAL, COBALT, signal),
+        "harbor": ("preset-06", HARBOR, KNIT, harbor),
     }[name]
     bpy.ops.wm.read_factory_settings(use_empty=True)
     rig = make_rig(preset)

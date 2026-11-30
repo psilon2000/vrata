@@ -24,6 +24,7 @@
   const views = [
     { id: "front", title: "Анфас", focus: [0, 1.43, .06], angle: 0, height: 1.23 },
     { id: "profile", title: "Профиль", focus: [0, 1.58, .04], angle: 90, height: .93 },
+    { id: "opposite-profile", title: "Противоположный профиль", focus: [0, 1.58, .04], angle: -90, height: .93 },
     { id: "three-quarter", title: "Три четверти", focus: [0, 1.43, .06], angle: -35, height: 1.23 },
     { id: "blink", title: "Закрытые веки", focus: [0, 1.64, .07], angle: -12, height: .46, morph: "blink" },
     { id: "speech", title: "Открытый рот", focus: [0, 1.64, .07], angle: 15, height: .46, morph: "viseme-aa" },
@@ -35,8 +36,10 @@
 
   function pose(model, { morph, turn }) {
     if (morph) {
-      const face = model.getObjectByName("Face");
-      face.morphTargetInfluences[face.morphTargetDictionary[morph]] = 1;
+      model.traverse(object => {
+        const index = object.morphTargetDictionary?.[morph];
+        if (index !== undefined) object.morphTargetInfluences[index] = 1;
+      });
     }
     if (turn) {
       model.getObjectByName("handright").rotateY(.58);
@@ -115,6 +118,7 @@
     });
     const rig = model.getObjectByName("humanoid-v1");
     const face = model.getObjectByName("Face");
+    const beard = model.getObjectByName("Beard_and_moustache");
     const right = model.getObjectByName("handright");
     const left = model.getObjectByName("handleft");
     model.updateMatrixWorld(true);
@@ -147,6 +151,7 @@
       idleDuration: animations[0].duration,
       blinkMovement: maxDisplacement(face, "blink"),
       speechMovement: maxDisplacement(face, "viseme-aa"),
+      beardSpeechMovement: beard ? maxDisplacement(beard, "viseme-aa") : null,
       turnMovement, idleMovement, headPivot: model.getObjectByName("head").getWorldPosition(new THREE.Vector3()).y,
     };
   };

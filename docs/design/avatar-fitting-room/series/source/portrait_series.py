@@ -61,8 +61,8 @@ def beacon_head(point):
     return x*width, y, z
 
 
-def portrait(palette, shape):
-    face = face_surface(palette, cranial_sections=(32, 42))
+def portrait(palette, shape, complexion=None):
+    face = face_surface(palette, cranial_sections=(32, 42), complexion=complexion)
     # Warp the entire sculpture and both expression poses in the same coordinate
     # field so cheeks, features, lids and teeth stay registered during animation.
     face.points = [(shape(p), dye, shape(blink), shape(speech)) for p, dye, blink, speech in face.points]

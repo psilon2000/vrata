@@ -34,19 +34,25 @@
       "avatarId": "preset-04",
       "label": "Canvas",
       "recipeId": "preset-04",
-      "validation": { "triangleCount": 11650, "materialCount": 1, "textureCount": 1, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
+      "modelUrl": "models/canvas.v1.glb",
+      "thumbnailUrl": "thumbs/preset-04.webp",
+      "validation": { "triangleCount": 13296, "materialCount": 2, "textureCount": 0, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
     },
     {
       "avatarId": "preset-05",
       "label": "Signal",
       "recipeId": "preset-05",
-      "validation": { "triangleCount": 11740, "materialCount": 1, "textureCount": 1, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
+      "modelUrl": "models/signal.v1.glb",
+      "thumbnailUrl": "thumbs/preset-05.webp",
+      "validation": { "triangleCount": 13396, "materialCount": 1, "textureCount": 0, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
     },
     {
       "avatarId": "preset-06",
       "label": "Harbor",
       "recipeId": "preset-06",
-      "validation": { "triangleCount": 11980, "materialCount": 1, "textureCount": 1, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
+      "modelUrl": "models/harbor.v1.glb",
+      "thumbnailUrl": "thumbs/preset-06.webp",
+      "validation": { "triangleCount": 14044, "materialCount": 1, "textureCount": 0, "morphTargets": ["blink", "viseme-aa"], "animationClips": ["idle"], "skeletonSignature": "humanoid-v1/base" }
     },
     {
       "avatarId": "preset-07",

@@ -47,6 +47,9 @@ try {
   assert.ok(report.materials > 0 && report.materials <= budgets.maxMaterials);
   assert.ok(report.textures <= budgets.maxTextures);
   assert.ok(report.blinkMovement > .025 && report.speechMovement > .014);
+  if (preset === "preset-06") {
+    assert.ok(report.beardSpeechMovement > .018, "Harbor's beard follows the opening mouth");
+  }
   assert.ok(report.turnMovement > .025 && report.idleMovement > .005);
   assert.ok(report.headPivot > 1.46 && report.headPivot < 1.48);
   console.log(JSON.stringify(report, null, 2));

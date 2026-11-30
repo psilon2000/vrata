@@ -4,8 +4,8 @@ set -euo pipefail
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 blender="${BLENDER_BIN:-blender}"
 
-if [[ $# -ne 3 || ! "$1" =~ ^(sculpt|export)$ || ! "$2" =~ ^(orbit|beacon)$ ]]; then
-    printf 'Usage: bash %s {sculpt|export} {orbit|beacon} OUTPUT\n' "$0" >&2
+if [[ $# -ne 3 || ! "$1" =~ ^(sculpt|export)$ || ! "$2" =~ ^(orbit|beacon|canvas|signal|harbor)$ ]]; then
+    printf 'Usage: bash %s {sculpt|export} {orbit|beacon|canvas|signal|harbor} OUTPUT\n' "$0" >&2
     exit 2
 fi
 
