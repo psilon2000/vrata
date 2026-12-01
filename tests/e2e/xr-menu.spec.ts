@@ -97,8 +97,10 @@ test("the studio XR picker uses the controller ray and consumes the selecting tr
   await xr(page, { at: head!, to: target });
   await expect.poll(async () => (await menu(page)).hovered).toBe("avatar:preset-02");
   if (capture) {
-    await page.locator("details.hud").evaluate((details: HTMLDetailsElement) => { details.open = false; });
-    await testInfo.attach("studio-avatar-picker-xr", { body: await page.locator("#scene > canvas").screenshot(), contentType: "image/png" });
+    const body = await page.locator("#scene > canvas").screenshot({
+      style: "#meeting-shell { visibility: hidden !important; }"
+    });
+    await testInfo.attach("studio-avatar-picker-xr", { body, contentType: "image/png" });
   }
   await xr(page, { at: head!, to: target, trigger: true });
   await expect.poll(async () => (await menu(page)).open).toBe(false);

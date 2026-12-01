@@ -647,7 +647,7 @@ canvas {
     overflow: visible;
   }
   #meeting-shell[data-low-viewport]:has(#meeting-notes:not([hidden])) .meeting-header { margin: 0; }
-  #meeting-shell[data-low-viewport]:has(#meeting-notes:not([hidden])) .meeting-identity { display: none; }
+  #meeting-shell[data-low-viewport]:has(#meeting-notes:not([hidden])) :is(.meeting-identity, #open-avatar-picker) { display: none; }
   #meeting-shell[data-low-viewport] #notes-editor { min-height: 72px; }
 }
 

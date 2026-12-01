@@ -49,18 +49,11 @@ async function capture(page: Page, testInfo: TestInfo, name: string) {
   // Visual evidence is captured by the GPU suite. Compositor readback across
   // two software-rendered pages can stall the normal functional suite.
   if (!captureGpuEvidence) return;
-  const hud = page.locator("details.hud");
-  await hud.evaluate(details => { (details as HTMLDetailsElement).open = false; });
-  try {
-    const body = await page.locator("#scene > canvas").screenshot();
-    await testInfo.attach(name, {
-      body,
-      contentType: "image/png"
-    });
-    return body;
-  } finally {
-    await hud.evaluate(details => { (details as HTMLDetailsElement).open = true; });
-  }
+  const body = await page.locator("#scene > canvas").screenshot({
+    style: "#meeting-shell { visibility: hidden !important; }"
+  });
+  await testInfo.attach(name, { body, contentType: "image/png" });
+  return body;
 }
 
 async function expectVisibleSpeech(page: Page, talking: Buffer, quiet: Buffer, crop: [number, number, number, number]) {
