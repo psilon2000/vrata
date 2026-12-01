@@ -149,6 +149,7 @@ import { applySpatialSettings, createSpatialAudioSettings, resolveSpatialAudioMo
 import { captureCanvasDiagnostics, inspectSceneObject } from "./scene-debug.js";
 import { loadSceneBundle } from "./scene-loader.js";
 import { privateSceneSource } from "./private-scene-source.js";
+import { createSceneLoadingStatus } from "./scene-loading-status.js";
 import { startSceneBundleSession } from "./scene-session.js";
 import { createSceneFrameReadiness } from "./scene-frame-readiness.js";
 import {
@@ -419,6 +420,11 @@ onLocaleChange(() => {
   if (!roomAccessEndedEl.hidden && roomAccessEndedEl.dataset.reason) showRoomEnded(roomAccessEndedEl.dataset.reason);
 });
 const sceneAttributionsPanelEl = mustElement<HTMLDivElement>("#scene-attributions");
+const sceneLoadingStatus = createSceneLoadingStatus(
+  mustElement<HTMLElement>("#scene-loading"),
+  mustElement<HTMLElement>("#scene-loading-message"),
+  mustElement<HTMLProgressElement>("#scene-loading-progress")
+);
 const sceneAttributionsListEl = mustElement<HTMLUListElement>("#scene-attributions-list");
 const spaceSelect = mustElement<HTMLSelectElement>("#space-select");
 const openPersonalRoomButton = mustElement<HTMLButtonElement>("#open-personal-room");
@@ -3234,6 +3240,8 @@ function commitDebugSurfaceInput(input: {
 }): boolean {
   recordSurfaceInputHit(debugState.surfaceInput, input.hit);
   surfaceInputSeq += 1;
+  const target = whiteboardDrawToolActive && input.hit && input.routeMediaObjectInput !== false
+    ? activeMediaObjectForSurface(input.hit.surfaceId) : null;
   const resolution = resolveSurfaceInputEvent({
     roomId,
     participantId,
@@ -3244,6 +3252,8 @@ function commitDebugSurfaceInput(input: {
     clientTimeMs: input.clientTimeMs,
     seq: surfaceInputSeq,
     focusedSurfaceId: debugState.surfaceInput.focusedSurfaceId,
+    drawingOnWhiteboard: target?.type === WHITEBOARD_OBJECT_TYPE && target.status === "active" &&
+      (!input.hit?.objectId || input.hit.objectId === target.objectId),
     button: input.button,
     pressure: input.pressure,
     key: input.key,
@@ -8471,6 +8481,7 @@ renderer.setAnimationLoop(() => {
     }
   }
   if (!sceneFrameReadiness.ready && sceneFrameReadiness.frameRendered(renderer.getContext().isContextLost())) {
+    if (activeSceneBundleRoot) sceneLoadingStatus.finish(true);
     notifyRoomPluginBootReady();
   }
 });
@@ -8643,13 +8654,15 @@ async function main(): Promise<void> {
     lastDeniedPermission: null,
     lastSurfaceCommandAccepted: null
   };
-  observeAdmissionRevision(boot.authorityRevision, { participantId: boot.participantId, access: boot.access, isOwner: boot.isOwner });
+  observeAdmissionRevision(boot.authorityRevision, { participantId: boot.participantId, access: boot.access,
+    isOwner: boot.isOwner, guestWhiteboardDraw: boot.guestWhiteboardDraw });
   initializeMeetingTools();
   meetingNavigation?.configureTemplate(boot.templateSurfaces ?? [], boot.templateSettings?.presentation.surfaceId);
   debugState.avatarPresenceMode = runtimeFlags.avatarLegIkEnabled ? "experimental-leg-ik" : "baseline";
   debugState.roomStateUrl = boot.roomStateUrl;
   debugState.sceneBundleUrl = boot.sceneBundleUrl ?? null;
   debugState.sceneDebug.bundleUrl = boot.sceneBundleUrl ?? null;
+  if (boot.sceneBundleUrl && runtimeFlags.sceneBundles && !avatarSandboxEnabled) sceneLoadingStatus.start();
   applyRoomShellBootState({
     boot,
     elements: {
@@ -8777,6 +8790,8 @@ async function main(): Promise<void> {
       requestedCleanSceneMode,
       sceneFitEnabled,
       previousSceneDebug: debugState.sceneDebug,
+      onLoadStage: sceneLoadingStatus.onLoadStage,
+      onAssetProgress: sceneLoadingStatus.onAssetProgress,
       applySceneMaterialDebugMode(root) {
         applySceneMaterialDebugMode(root, sceneMaterialDebugMode);
       },
@@ -8797,6 +8812,7 @@ async function main(): Promise<void> {
     sceneSoundsButton.hidden = !activeSceneEffects?.hasAudio();
     syncSceneSounds();
     if (activeSceneBundleRoot) sceneFrameReadiness.sceneAttached();
+    else sceneLoadingStatus.finish(false);
     const anchors = sceneResult.sceneManifest?.anchors;
     if (activeSceneBundleRoot && anchors?.mirror && !sessionControlBlocked && !spaceLeaving) {
       roomMirror = createRoomMirror(scene, anchors.mirror);

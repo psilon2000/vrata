@@ -866,7 +866,7 @@ test("whiteboard object appends strokes and enforces draw and clear permissions"
   assert.equal(duplicate.result.blockedReason, "duplicate-input-event");
 
   const guestRoom = joinRoom(appended.room, "guest");
-  const guestDraw = patchMediaObjectState(guestRoom, "guest", {
+  const guestStroke = {
     commandId: "cmd-guest-draw",
     surfaceId: "debug-main",
     objectId: "board-1",
@@ -884,10 +884,17 @@ test("whiteboard object appends strokes and enforces draw and clear permissions"
       }
     },
     nowMs: 4
-  });
+  };
+  const guestDraw = patchMediaObjectState(guestRoom, "guest", guestStroke);
   assert.equal(guestDraw.result.accepted, false);
   assert.equal(guestDraw.result.permission, "whiteboard.draw");
   assert.equal(guestDraw.result.blockedReason, "missing-permission");
+  const privateDraw = patchMediaObjectState(guestRoom, "guest", { ...guestStroke, guestWhiteboardDraw: true });
+  assert.equal(privateDraw.result.accepted, true);
+  const privateClear = patchMediaObjectState(privateDraw.room, "guest", {
+    ...guestStroke, expectedRevision: 2, guestWhiteboardDraw: true, patch: { type: "clear", inputEventId: "guest:clear:1" }
+  });
+  assert.equal(privateClear.result.blockedReason, "missing-permission");
 
   const memberClear = patchMediaObjectState(appended.room, "member", {
     commandId: "cmd-member-clear",

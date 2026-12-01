@@ -22,13 +22,14 @@ export function parseAuthorityRevision(value: unknown): number | null {
 }
 
 /** Explicit permissions from the authenticated API are the only source of UI
- * capabilities. Role labels and precomputed boolean flags grant nothing. */
+ * capabilities. A verified private-room guest may exceed its role ceiling only to draw. */
 export function parseParticipantAuthority(value: unknown, revision: unknown, expectedParticipantId: string): ParticipantAuthorityProjection | null {
   const version = parseAuthorityRevision(revision);
   if (version === null || !record(value) || value.participantId !== expectedParticipantId || !participantId(value.participantId)
     || value.status !== "active" || !isRoomRole(value.role) || typeof value.isOwner !== "boolean"
     || !Array.isArray(value.permissions) || value.permissions.length > 32) return null;
   const ceiling = new Set(getRoomPermissions(value.role));
+  if (value.role === "guest" && value.guestWhiteboardDraw === true) ceiling.add("whiteboard.draw");
   if (!value.permissions.includes("room.join") || new Set(value.permissions).size !== value.permissions.length
     || value.permissions.some(permission => !isRoomPermission(permission) || !ceiling.has(permission))) return null;
   return { revision: version, participantId: value.participantId, isOwner: value.isOwner,

@@ -37,6 +37,8 @@ export async function startSceneBundleSession(input: {
   requestedCleanSceneMode: boolean;
   sceneFitEnabled: boolean;
   previousSceneDebug: SceneDiagnosticsSnapshot;
+  onLoadStage?(stage: string): void;
+  onAssetProgress?(loaded: number, expected: number | null): void;
   applySceneMaterialDebugMode(root: THREE.Object3D): void;
   applySceneRenderProfile(profile: SceneBundleRenderProfile | undefined, root: THREE.Object3D | null): void;
   applyCleanSceneMode(enabled: boolean): void;
@@ -54,10 +56,12 @@ export async function startSceneBundleSession(input: {
       renderer: input.renderer,
       onLoadStage(stage) {
         input.previousSceneDebug.loadStage = stage;
+        input.onLoadStage?.(stage);
       },
       onAssetProgress(loaded, expected) {
         input.previousSceneDebug.assetBytesLoaded = loaded;
         input.previousSceneDebug.assetBytesExpected = expected;
+        input.onAssetProgress?.(loaded, expected);
       }
     });
     candidateSceneRoot = loadedScene.group;

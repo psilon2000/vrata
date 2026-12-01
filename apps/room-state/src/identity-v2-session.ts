@@ -14,6 +14,7 @@ export interface VerifiedRoomSessionV2 {
   authorityRevision: number;
   role: RoomRole;
   permissions: RoomPermission[];
+  guestWhiteboardDraw?: boolean;
   sceneMediaSurfaces?: ParticipantAccessState["sceneMediaSurfaces"];
   roomTemplate?: ParticipantAccessState["roomTemplate"];
   sceneEffectVersionId?: string | null;
@@ -63,6 +64,7 @@ function validSession(value: unknown, roomId: string, participantId: string): va
   const result = value as VerifiedRoomSessionV2;
   const permissions = isRoomRole(result.role) ? getRoomPermissions(result.role) : null;
   return result.roomId === roomId && result.participantId === participantId
+    && (result.guestWhiteboardDraw === undefined || result.guestWhiteboardDraw === true && result.role === "guest")
     && (result.mediaPolicy === undefined || isRoomMediaPolicy(result.mediaPolicy))
     && (result.sceneEffectSwitches === undefined || (isSceneEffectSwitchState(result.sceneEffectSwitches) &&
       result.sceneEffectSwitches.versionId === result.sceneEffectVersionId))

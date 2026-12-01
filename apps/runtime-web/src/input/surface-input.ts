@@ -187,13 +187,6 @@ export function resolveSurfaceHitFromPlanePoint(input: {
   return bestHit;
 }
 
-function requiredPermissionForKind(kind: SurfaceInputKind): RoomPermission {
-  if (kind === "key-down" || kind === "key-up") {
-    return "surface.input";
-  }
-  return "surface.input";
-}
-
 export function resolveSurfaceInputEvent(input: {
   roomId: string;
   participantId: string;
@@ -204,6 +197,7 @@ export function resolveSurfaceInputEvent(input: {
   clientTimeMs: number;
   seq: number;
   focusedSurfaceId?: string | null;
+  drawingOnWhiteboard?: boolean;
   button?: SurfaceInputButton;
   pressure?: number;
   key?: string;
@@ -219,9 +213,11 @@ export function resolveSurfaceInputEvent(input: {
   if (!isValidSurfaceUv(input.hit.uv)) {
     return { accepted: false, blockedReason: "uv-out-of-range" };
   }
-  const requiredPermission = requiredPermissionForKind(input.kind);
-  if (!hasRoomPermission(input.permissions, requiredPermission)) {
-    return { accepted: false, blockedReason: `missing-permission:${requiredPermission}` };
+  const isDrawingGesture = input.kind === "pointer-down" || input.kind === "pointer-move" ||
+    input.kind === "pointer-up" || input.kind === "click";
+  const mayDraw = input.drawingOnWhiteboard && isDrawingGesture && hasRoomPermission(input.permissions, "whiteboard.draw");
+  if (!mayDraw && !hasRoomPermission(input.permissions, "surface.input")) {
+    return { accepted: false, blockedReason: "missing-permission:surface.input" };
   }
   if ((input.kind === "key-down" || input.kind === "key-up") && input.focusedSurfaceId !== input.hit.surfaceId) {
     return { accepted: false, blockedReason: "missing-focus" };

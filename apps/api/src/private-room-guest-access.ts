@@ -1,3 +1,4 @@
+import { createRoomAccessFromPermissions, type RoomPermission, type RoomRole } from "@vrata/shared-types";
 import { privateSceneApproval } from "./private-scene-release.js";
 import type { IdentityProvenance } from "./identity/contracts.js";
 import type { ManagedRoomGrantPurpose, ManagedRoomGrantRecord, RoomRecord, Storage } from "./storage-contracts.js";
@@ -30,6 +31,19 @@ export function privateRoomGuestGrantActive(room: RoomRecord, grant: ManagedRoom
 
 // Apply withdrawal to session use and renewal without waiting for the enforcer to disconnect existing media.
 export async function identityMayUsePrivateRoom(storage: Storage, room: RoomRecord, provenance: IdentityProvenance) {
-  if (room.managed?.kind !== "custom" || provenance.kind !== "grant" || provenance.role !== "guest") return true;
+  if (!isPrivateGuestIdentity(room, provenance)) return true;
   return privateRoomGuestGrantActive(room, await storage.getManagedRoomGrant(provenance.grantId));
+}
+
+export function isPrivateGuestIdentity(room: RoomRecord, provenance: IdentityProvenance):
+  provenance is Extract<IdentityProvenance, { kind: "grant" }> & { role: "guest" } {
+  return room.managed?.kind === "custom" && provenance.kind === "grant" && provenance.role === "guest";
+}
+
+/** Project the drawing permission for the UI only after validating the room and grant. */
+export function participantAccessProjection(role: RoomRole, basePermissions: RoomPermission[], privateGuest: boolean) {
+  const guestWhiteboardDraw = privateGuest && role === "guest";
+  const permissions: RoomPermission[] = guestWhiteboardDraw ? [...basePermissions, "whiteboard.draw"] : basePermissions;
+  return { permissions, access: createRoomAccessFromPermissions(role, permissions),
+    ...(guestWhiteboardDraw ? { guestWhiteboardDraw: true } : {}) };
 }

@@ -30,6 +30,16 @@ test("personal ownership does not invent the Host capability set for a Member", 
   assert.equal(parsed.isOwner, true); assert.equal(parsed.access.role, "member"); assert.equal(parsed.access.canManageRoomSession, false);
 });
 
+test("the private guest drawing marker allows only explicitly granted drawing", () => {
+  const guest = { ...self(), role: "guest", permissions: getRoomPermissions("guest") };
+  const drawing = { ...guest, permissions: [...guest.permissions, "whiteboard.draw"] };
+  assert.equal(parseParticipantAuthority(drawing, 1, "self"), null);
+  assert.deepEqual(parseParticipantAuthority({ ...drawing, guestWhiteboardDraw: true }, 1, "self")?.access.permissions, drawing.permissions);
+  assert.equal(parseParticipantAuthority({ ...drawing, guestWhiteboardDraw: true,
+    permissions: [...drawing.permissions, "surface.input"] }, 1, "self"), null);
+  assert.deepEqual(parseParticipantAuthority({ ...guest, guestWhiteboardDraw: true }, 1, "self")?.access.permissions, guest.permissions);
+});
+
 test("authority labels preserve opaque IDs without interpreting them as credentials or object keys", () => {
   const slots = parseAuthoritySlots({ host: { participantId: "__proto__", displayName: "<img src=x>" }, presenter: null, owner: null })!;
   assert.equal(slots.host?.participantId, "__proto__"); assert.equal(slots.host?.displayName, "<img src=x>");

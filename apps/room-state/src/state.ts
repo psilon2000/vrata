@@ -118,6 +118,7 @@ export interface PatchMediaObjectInput {
   objectId: string;
   expectedRevision: number;
   patch: unknown;
+  guestWhiteboardDraw?: boolean;
   nowMs: number;
 }
 
@@ -1585,7 +1586,9 @@ export function patchMediaObjectState(state: RoomState, participantId: string, i
   }
   if (stateKind === "whiteboard") {
     permission = getWhiteboardPatchPermission(input.patch) ?? "whiteboard.draw";
-    if (!hasRoomPermission(access.permissions, permission)) {
+    const guestMayAppend = input.guestWhiteboardDraw === true && access.role === "guest" &&
+      object.status === "active" && (input.patch as { type?: unknown } | null)?.type === "append-stroke";
+    if (!guestMayAppend && !hasRoomPermission(access.permissions, permission)) {
       return rejectMediaObjectCommand(state, { commandId: input.commandId, role: access.role, permission, blockedReason: "missing-permission", surfaceId: input.surfaceId, objectId: input.objectId, objectType: object.type, revision: object.revision });
     }
     const currentState = object.state as WhiteboardState;

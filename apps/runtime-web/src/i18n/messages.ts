@@ -34,6 +34,9 @@ export const EN = {
   "onboarding.controlsDesktop": "Controls: WASD or arrows move, Shift sprints, drag the scene to look around.",
 
   "room.loading": "Loading room...",
+  "scene.loading": "Loading the room model…",
+  "scene.preparing": "Preparing the room model…",
+  "scene.failed": "The room model couldn't load. Reload the page to try again.",
   "room.diagnostics": "Connectivity diagnostics",
   "room.behaviors": "Room behaviors",
   "room.autoSeat": "Let room behaviors seat me automatically when I enter",
@@ -534,6 +537,9 @@ export const RU: Record<MessageKey, string> = {
   "onboarding.controlsDesktop": "Управление: WASD или стрелки — ходьба, Shift — быстрее, перетаскивание сцены — обзор.",
 
   "room.loading": "Загружаем комнату…",
+  "scene.loading": "Загружаем модель комнаты…",
+  "scene.preparing": "Подготавливаем модель комнаты…",
+  "scene.failed": "Не удалось загрузить модель комнаты. Обновите страницу, чтобы повторить попытку.",
   "room.diagnostics": "Диагностика подключения",
   "room.behaviors": "Расширения комнаты",
   "room.autoSeat": "Разрешить расширениям автоматически выбрать мне место при входе",

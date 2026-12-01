@@ -104,6 +104,23 @@ async function applyMaterialOverrides(input: {
   await Promise.allSettled(Array.from(textureCache.values()));
 }
 
+async function readSceneAsset(response: Response, onProgress?: (loaded: number, expected: number | null) => void): Promise<ArrayBuffer> {
+  if (!onProgress || !response.body) return response.arrayBuffer();
+  const length = Number(response.headers.get("content-length"));
+  const encoding = response.headers.get("content-encoding");
+  let expected = Number.isSafeInteger(length) && length > 0 && (!encoding || encoding === "identity") ? length : null;
+  let loaded = 0;
+  const measured = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      loaded += chunk.byteLength;
+      if (expected !== null && loaded > expected) expected = null;
+      onProgress(loaded, expected);
+      controller.enqueue(chunk);
+    }
+  }));
+  return new Response(measured).arrayBuffer();
+}
+
 export async function loadSceneBundle(input: {
   bundleUrl: string;
   privateFile?: PrivateSceneFileFetch;
@@ -164,10 +181,7 @@ export async function loadSceneBundle(input: {
         throw new Error(`failed_to_load_scene_asset:${assetResponse.status}`);
       }
       input.onLoadStage?.("asset_response_received");
-      const expectedBytes = Number.parseInt(assetResponse.headers.get("content-length") ?? "", 10);
-      const expected = Number.isFinite(expectedBytes) ? expectedBytes : null;
-      const assetBuffer = await assetResponse.arrayBuffer();
-      input.onAssetProgress?.(assetBuffer.byteLength, expected);
+      const assetBuffer = await readSceneAsset(assetResponse, input.onAssetProgress);
       input.onLoadStage?.("asset_buffer_loaded");
       if (input.integrity) {
         await verifySceneBytes(assetBuffer, input.integrity.assetSha256, "asset");

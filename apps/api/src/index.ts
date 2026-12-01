@@ -2576,6 +2576,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       authEpoch: session.identity.authEpoch, sessionId: session.sessionId,
       expiresAtSeconds: session.expiresAtSeconds, authorityRevision: session.authority.revision,
       role: session.role, permissions: session.permissions,
+      ...(session.role === "guest" && session.privateGuest ? { guestWhiteboardDraw: true } : {}),
       ...(mediaPolicy ? { mediaPolicy } : {}),
       ...(room.managed?.kind === "custom" ? { sceneEffectVersionId: room.managed.publishedVersionId } : {}),
       ...(payload.includeSceneContext === true ? {

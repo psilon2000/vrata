@@ -241,6 +241,7 @@ canvas {
 }
 
 .meeting-identity,
+#scene-loading,
 .meeting-nav,
 .meeting-work-panel,
 .meeting-personal,
@@ -252,6 +253,16 @@ canvas {
   box-shadow: var(--room-outline);
   border-radius: 12px;
 }
+
+#scene-loading {
+  align-self: flex-start;
+  margin-block-start: 4px;
+  padding: 8px 12px;
+  max-width: 100%;
+}
+
+#scene-loading-message { margin: 0; }
+#scene-loading-progress { width: 100%; margin-top: 4px; }
 
 .meeting-shows {
   align-self: flex-start;

@@ -180,6 +180,18 @@ test("resolveSurfaceInputEvent preserves signed scroll delta", () => {
   assert.deepEqual(resolution.accepted ? resolution.event.scrollDelta : null, { x: -12.3457, y: -240.5 });
 });
 
+test("drawing permission alone accepts only gestures targeted at the whiteboard", () => {
+  const input = {
+    roomId: "room-1", participantId: "guest", permissions: ["whiteboard.draw"] as const,
+    hit: createSyntheticSurfaceHit({ surfaceId: "screen", source: "mouse", uv: { u: 0.5, v: 0.5 }, widthPx: 100, heightPx: 100 }),
+    kind: "pointer-down" as const, source: "mouse" as const, clientTimeMs: 10, seq: 1
+  };
+  assert.equal(resolveSurfaceInputEvent(input).accepted, false);
+  assert.equal(resolveSurfaceInputEvent({ ...input, drawingOnWhiteboard: true }).accepted, true);
+  assert.equal(resolveSurfaceInputEvent({ ...input, drawingOnWhiteboard: true, kind: "scroll" }).accepted, false);
+  assert.equal(resolveSurfaceInputEvent({ ...input, drawingOnWhiteboard: true, kind: "key-down" }).accepted, false);
+});
+
 test("resolveSurfaceInputEvent rejects guest, disabled surfaces, and invalid uv", () => {
   const hit = createSyntheticSurfaceHit({ surfaceId: "debug-main", source: "mouse", uv: { u: 0.5, v: 0.5 }, widthPx: 100, heightPx: 100 });
   const guest = resolveSurfaceInputEvent({

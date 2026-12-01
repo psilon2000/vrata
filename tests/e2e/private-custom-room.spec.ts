@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { startReferenceTemplateFixture } from "./reference-template-fixture.js";
 import { assertPrivateClip, assertPrivateHeldProp, privateClipFixture } from "./private-clip-fixture.js";
 import { enterBrowserRoom, openBrowserAddress, readBrowserRoom, waitForBrowserObject } from "./m1-media/remote-browser-room";
+import { openMeetingPanel } from "./meeting-tools-acceptance";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 test("private custom room: same owner can reopen, update and roll back a protected scene", async ({
@@ -111,12 +112,16 @@ test("private custom room: same owner can reopen, update and roll back a protect
     expect([403, 404, 409]).toContain(anonManifest.status());
     expect((await anonManifest.text()).includes(v.contentHash)).toBe(false);
     expect((await request.get(s3Url + [...files.keys()][0])).status()).toBe(403);
-    const visit = async (label: string, effectVisit?: number, clockOffsetMs = 0, guestRevision?: number) => {
+    const visit = async (label: string, effectVisit?: number, clockOffsetMs = 0, options: {
+      guest?: { revision: number; purpose: "invite" | "visit" };
+      inRoom?(page: Page): Promise<void>;
+    } = {}) => {
       const client = await browser.newContext();
       try {
-        const owner = guestRevision === undefined;
-        const grant = owner ? await permit(subject) :
-          await op(path + "/grants", { role: "guest", purpose: "invite", expectedRoomRevision: guestRevision });
+        const owner = !options.guest;
+        const grant = options.guest ? await op(path + "/grants", {
+          role: "guest", purpose: options.guest.purpose, expectedRoomRevision: options.guest.revision
+        }) : await permit(subject);
         expect(grant.status()).toBe(201);
         const page = await client.newPage();
         if (clockOffsetMs) await page.addInitScript((offset) => {
@@ -142,6 +147,11 @@ test("private custom room: same owner can reopen, update and roll back a protect
           };
         });
         const issued = await grant.json();
+        if (options.guest?.purpose === "invite") await page.route("**/c/*/scene.glb", async route => {
+          await expect(page.locator("#scene-loading-message")).toBeVisible();
+          await expect(page.locator("#scene-loading-progress")).toBeVisible();
+          await route.continue();
+        }, { times: 1 });
         let asset = "", audio = "";
         page.on("response", (r) => {
           if (r.url().includes("/c/") && r.url().endsWith("/scene.glb") && r.status() === 200) asset = r.url();
@@ -160,6 +170,7 @@ test("private custom room: same owner can reopen, update and roll back a protect
             { timeout: 60_000 }
           )
           .toEqual(["loaded", label, owner]);
+        await expect(page.locator("#scene-loading")).toBeHidden();
         if (effectVisit !== undefined || !owner) {
           await assertPrivateClip({ page, request, roomId: id, origin, artifact, first: effectVisit === 0, adminToken, sound: !!sound });
         }
@@ -179,6 +190,7 @@ test("private custom room: same owner can reopen, update and roll back a protect
         expect(await page.evaluate(() => JSON.stringify((window as any).__VRATA_DEBUG__.sceneDebug).includes("/c/"))).toBe(false);
         expect(asset).not.toBe("");
         const person = await page.evaluate(() => (window as any).__VRATA_DEBUG__.participantId);
+        await options.inRoom?.(page);
         return { person, asset, audio, grantId: issued.grantId };
       } finally {
         await client.close();
@@ -238,26 +250,63 @@ test("private custom room: same owner can reopen, update and roll back a protect
       expect(header.headers()["cache-control"]).toBe("private, no-store");
       expect((await request.get(new URL(`/${sound.path}`, original.audio).href)).status()).toBe(404);
     }
-    if (!archive) await test.step("an invited guest loads the same protected model and audio, then loses access when closed", async () => {
+    if (!archive) await test.step("invited and public guests load the protected model and draw on the owner's existing board", async () => {
       await fixture.restartApi({ VRATA_PRIVATE_SCENE_APPROVAL: approval("v1", digest, id) });
       const currentRoom = await request.get(prefix + path, { headers: headers() });
       expect(currentRoom.status()).toBe(200);
       const current = await currentRoom.json();
       expect(current.guestAccess).toBe("owner");
-      const update = (guestAccess: "invite" | "owner", expectedRevision: number) => request.patch(prefix + path + "/access", {
+      const update = (guestAccess: "invite" | "public" | "owner", expectedRevision: number) => request.patch(prefix + path + "/access", {
         headers: headers(), data: { guestAccess, expectedRevision }
       });
       const opened = await update("invite", current.revision);
       expect(opened.status()).toBe(200);
-      const guest = await visit(authored.label, undefined, 0, (await opened.json()).revision);
-      expect(guest.person).not.toBe(original.person);
-      expect((await request.head(guest.asset)).status()).toBe(200);
-      expect(guest.audio).not.toBe("");
-      expect((await request.head(guest.audio)).status()).toBe(200);
-      const closed = await update("owner", current.revision + 1);
-      expect(closed.status()).toBe(200);
-      expect((await request.head(guest.asset)).status()).toBe(403);
-      expect((await request.head(guest.audio)).status()).toBe(403);
+      const inviteRevision = (await opened.json()).revision;
+      const boardStrokes = (page: Page) => page.evaluate(() => (window as any).__VRATA_DEBUG__.whiteboard.strokeCount);
+      await visit(authored.label, undefined, 0, { inRoom: async ownerPage => {
+        await openMeetingPanel(ownerPage, "board");
+        await ownerPage.locator("#start-whiteboard").click();
+        const draw = async (page: Page, count: number) => {
+          await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__.access.role)).toBe("guest");
+          await openMeetingPanel(page, "board");
+          const tool = page.locator("#draw-whiteboard");
+          await expect(tool).toBeEnabled();
+          for (const selector of ["#start-whiteboard", "#clear-whiteboard", "#stop-whiteboard"]) {
+            await expect(page.locator(selector)).toBeHidden();
+          }
+          await tool.click();
+          const box = await page.locator("#scene canvas").boundingBox();
+          expect(box).not.toBeNull();
+          const x = box!.x + box!.width / 2, y = box!.y + box!.height / 2;
+          await page.mouse.move(x, y);
+          await page.mouse.down();
+          await page.mouse.move(x + 24, y + 6, { steps: 4 });
+          await page.mouse.up();
+          await expect.poll(() => boardStrokes(ownerPage)).toBe(count);
+        };
+        const invited = await visit(authored.label, undefined, 0, {
+          guest: { revision: inviteRevision, purpose: "invite" }, inRoom: page => draw(page, 1)
+        });
+        expect(invited.person).not.toBe(original.person);
+        expect((await request.head(invited.asset)).status()).toBe(200);
+        expect(invited.audio).not.toBe("");
+        expect((await request.head(invited.audio)).status()).toBe(200);
+        const shared = await update("public", inviteRevision);
+        expect(shared.status()).toBe(200);
+        const publicRevision = (await shared.json()).revision;
+        const publicGuest = await visit(authored.label, undefined, 0, {
+          guest: { revision: publicRevision, purpose: "visit" }, inRoom: async page => {
+            await draw(page, 2);
+            expect((await update("owner", publicRevision)).status()).toBe(200);
+            await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__.roomStateConnected)).toBe(false);
+            await expect(page.locator("#draw-whiteboard")).toBeDisabled();
+          }
+        });
+        expect((await request.head(publicGuest.asset)).status()).toBe(403);
+        expect((await request.head(invited.asset)).status()).toBe(403);
+        expect((await request.head(invited.audio)).status()).toBe(403);
+        expect(await boardStrokes(ownerPage)).toBe(2);
+      } });
       expect((await request.head(original.asset)).status()).toBe(200);
     });
     let current = original;
