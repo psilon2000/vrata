@@ -8,6 +8,12 @@
 - Do not stop after local tests when a change affects runtime behavior, deployment behavior, room manifests, scene bundles, or staging infrastructure. If commit/push/deploy is blocked by a higher-priority instruction or missing credentials, state that blocker explicitly and ask one short question.
 - In final reports after code changes, include the commit SHA, CI/Docker/Staging run IDs or URLs, local verification results, staging verification results, and any rollback/retry notes.
 
+## Выкладка платформы в production через Portal
+
+- Production сайта `app.vrataspace.ru` использует встроенную платформу из релиза `vrata-labs/portal`. `Staging Deploy` в `vrata-labs/platform` проверяет standalone-стенд и не обновляет сайт.
+- Для поставки обновить `platformIntegration` в `infra/deploy/compat.json` портала на проверенный SHA платформы. CI портала собирает образы платформы по этому SHA. Взять отдельную аренду `vrata-stage acquire portal`, принять релиз на stage портала и проверить изменение в его комнатах.
+- По явному поручению на production выполнить штатный `Deliver` в `vrata-labs/portal` с `target=prod` и **SHA портала**, принятым на его stage. Конвейер переносит принятый комплект образов без пересборки. Порядок проверок и отката — в [runbook поставки портала](https://github.com/vrata-labs/portal/blob/main/docs/runbooks/portal-delivery.md). Правила управления стендами не разрешают прямые изменения ВМ или контейнеров production.
+
 ## Scene bundles and runtime
 
 - For every scene-authoring or scene-quality task, read `docs/scene-quality-contract.md` and use `docs/scene-authoring-task-template.md` before authoring or resuming publication. This is shared across all room types and scene repositories.
