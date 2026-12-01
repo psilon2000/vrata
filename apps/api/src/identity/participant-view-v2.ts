@@ -1,4 +1,4 @@
-import { createRoomAccessFromPermissions } from "@vrata/shared-types";
+import { participantAccessProjection } from "../private-room-guest-access.js";
 import type { Storage } from "../storage-contracts.js";
 import { IdentityBoundaryError } from "./legacy-boundary.js";
 import type { VerifiedRoomRequestV2 } from "./http-authority.js";
@@ -33,8 +33,8 @@ export async function readParticipantSessionViewV2(storage: Pick<Storage, "roomI
       presenterParticipantId: view.slots.presenter?.participantId ?? null },
     ownerParticipantId: view.slots.owner?.participantId ?? null,
     slots: view.slots,
-    participant: { participantId: view.identity.participantId, role: view.role, permissions: view.permissions,
+    participant: { participantId: view.identity.participantId, role: view.role,
       isOwner: view.isOwner, status: "active" as const, reason: null,
-      access: createRoomAccessFromPermissions(view.role, view.permissions) }
+      ...participantAccessProjection(view.role, view.permissions, verified.privateGuest === true) }
   };
 }

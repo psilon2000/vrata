@@ -435,9 +435,13 @@ if (!staging) test("modified mirrored scene bytes fail integrity before renderin
   const room = await create(request, "meeting-room-basic");
   const restore = fixture.corruptAsset(new URL("scene.glb", room.sceneBundleUrl).pathname);
   try {
-    await page.goto(`${room.roomLink}?debug=1&scenefit=0&onboard=0`);
+    await page.goto(`${room.roomLink}?debug=1&scenefit=0&onboard=0&lang=en`);
     await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.sceneDebug?.failureReason), { timeout: 30000 }).toBe("scene_asset_checksum_mismatch");
     expect(await page.evaluate(() => (window as any).__VRATA_DEBUG__?.sceneBundleState)).toBe("failed");
+    const loading = page.locator("#scene-loading-message");
+    await expect(loading).toBeVisible();
+    await expect(loading).toHaveText("The room model couldn't load. Reload the page to try again.");
+    await expect(page.locator("#scene-loading-progress")).toBeHidden();
     await expect(page.locator("#branding-line")).toContainText("Scene verification failed");
   } finally { restore(); }
 });

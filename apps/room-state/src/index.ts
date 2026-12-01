@@ -775,6 +775,7 @@ interface MediaPatchCommand {
   objectId?: string;
   expectedRevision?: number;
   patch?: unknown;
+  guestWhiteboardDraw?: boolean;
 }
 
 function projectMediaPatch(room: RoomState, participantId: string, input: MediaPatchCommand, featureEnv: NodeJS.ProcessEnv) {
@@ -800,6 +801,7 @@ function projectMediaPatch(room: RoomState, participantId: string, input: MediaP
     objectId: input.objectId?.trim() || "",
     expectedRevision: typeof input.expectedRevision === "number" ? input.expectedRevision : -1,
     patch: input.patch,
+    guestWhiteboardDraw: input.guestWhiteboardDraw,
     nowMs: Date.now()
   });
 }
@@ -1533,7 +1535,8 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
             surfaceId: typeof payload.surfaceId === "string" ? payload.surfaceId : undefined,
             objectId: typeof payload.objectId === "string" ? payload.objectId : undefined,
             expectedRevision: typeof payload.expectedRevision === "number" ? payload.expectedRevision : undefined,
-            patch: payload.patch
+            patch: payload.patch,
+            guestWhiteboardDraw: lastVerified?.guestWhiteboardDraw === true
           };
           const patchType = (input.patch as { type?: unknown } | null)?.type;
           const selectsDocument = patchType === "select-document" || patchType === "select-image" || patchType === "select-video";

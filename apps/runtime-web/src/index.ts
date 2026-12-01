@@ -67,6 +67,7 @@ interface StateTokenResponse {
   waitingCredential?: string;
   isOwner?: boolean;
   authorityRevision?: number;
+  guestWhiteboardDraw?: boolean;
 }
 
 interface MediaTokenResponse {
@@ -381,6 +382,7 @@ export interface RuntimeBootResult {
   identityCredential?: string;
   isOwner?: boolean;
   authorityRevision?: number;
+  guestWhiteboardDraw?: boolean;
   roomType: "standard" | "personal";
   ownerParticipantId?: string | null;
   template: string;
@@ -497,6 +499,7 @@ export interface RuntimeSessionControlResponse {
     participantId: string;
     role: RoomRole;
     permissions: RoomPermission[];
+    guestWhiteboardDraw?: boolean;
     isOwner?: boolean;
     access?: RoomAccessDebugState;
     status: "active" | "blocked";
@@ -567,7 +570,8 @@ export async function bootRuntime(
       participantId: accessResponse.participantId,
       identityCredential: accessResponse.identityCredential,
       isOwner: accessResponse.isOwner === true,
-      authorityRevision: accessResponse.authorityRevision
+      authorityRevision: accessResponse.authorityRevision,
+      guestWhiteboardDraw: accessResponse.guestWhiteboardDraw
     } : {}),
     roomType: manifest.roomType ?? "standard",
     ownerParticipantId: manifest.ownerParticipantId ?? null,

@@ -1,6 +1,5 @@
-import { createRoomAccessFromPermissions } from "@vrata/shared-types";
 import { capTokenTtlSeconds, managedRoomCutoffMs } from "../room-session-control.js";
-import { identityMayUsePrivateRoom } from "../private-room-guest-access.js";
+import { identityMayUsePrivateRoom, isPrivateGuestIdentity, participantAccessProjection } from "../private-room-guest-access.js";
 import type { RoomRecord, Storage } from "../storage-contracts.js";
 import { IdentityStorageError } from "./contracts.js";
 import { createRoomIdentityService } from "./service.js";
@@ -87,7 +86,7 @@ export async function admitV2RoomSession(input: {
       identityCredential: issued.credential, token: session.sessionToken, sessionId: session.sessionId,
       expiresInSeconds: session.expiresInSeconds, role: session.role, isOwner: session.isOwner,
       authorityRevision: session.authority.revision,
-      permissions: session.permissions, access: createRoomAccessFromPermissions(session.role, session.permissions)
+      ...participantAccessProjection(session.role, session.permissions, isPrivateGuestIdentity(input.room, issued.identity.provenance))
     } };
   } catch (error) {
     if (!(error instanceof IdentityStorageError)) throw error;

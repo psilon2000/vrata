@@ -2,7 +2,7 @@ import type { RoomPermission, RoomRole } from "@vrata/shared-types";
 import type { RoomIdentityAuthority, RoomIdentityRecord } from "./contracts.js";
 import type { ManagedRoomBlockReason, RoomRecord, RoomSessionControlState, Storage } from "../storage-contracts.js";
 import { getManagedAccessBlockReason } from "../room-session-control.js";
-import { identityMayUsePrivateRoom } from "../private-room-guest-access.js";
+import { identityMayUsePrivateRoom, isPrivateGuestIdentity } from "../private-room-guest-access.js";
 import { createRoomIdentityService } from "./service.js";
 import { verifyExpiredSession } from "./session-expiry.js";
 import { IdentityBoundaryError } from "./legacy-boundary.js";
@@ -14,6 +14,7 @@ export interface VerifiedRoomRequestV2 {
   role: RoomRole;
   permissions: RoomPermission[];
   isOwner: boolean;
+  privateGuest?: boolean;
   sessionId: string;
   expiresAtSeconds: number;
 }
@@ -67,6 +68,7 @@ export async function resolveRoomRequestV2(input: {
   if (!latest || !await identityMayUsePrivateRoom(input.storage, latest, current.identity.provenance)) return null;
   if (now() >= current.expiresAtSeconds * 1000) throw new IdentityBoundaryError(401, "identity_session_expired");
   return { room: latest, identity: current.identity, authority: current.authority, role: current.role,
+    privateGuest: isPrivateGuestIdentity(latest, current.identity.provenance),
     permissions: current.permissions, isOwner: current.isOwner, sessionId: current.sessionId, expiresAtSeconds: current.expiresAtSeconds };
 }
 

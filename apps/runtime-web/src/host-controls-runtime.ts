@@ -336,13 +336,16 @@ export function createHostControlsRuntime(context: HostControlsContext) {
     }
   }
 
-  function observeAdmissionRevision(revision: unknown, source?: { participantId?: string; access: RoomAccessDebugState; isOwner?: boolean }): void {
+  function observeAdmissionRevision(revision: unknown, source?: {
+    participantId?: string; access: RoomAccessDebugState; isOwner?: boolean; guestWhiteboardDraw?: boolean;
+  }): void {
     if (context.activeIdentityProtocolVersion !== 2 || context.sessionControlBlocked) return;
     const parsed = parseAuthorityRevision(revision);
     if (parsed === null || staleAuthorityResponse(latestIdentityAuthorityRevision, parsed)) return;
     if (source) {
       const projection = parseParticipantAuthority({ participantId: source.participantId, role: source.access.role,
-        permissions: source.access.permissions, isOwner: source.isOwner === true, status: "active" }, parsed, context.participantId);
+        permissions: source.access.permissions, guestWhiteboardDraw: source.guestWhiteboardDraw,
+        isOwner: source.isOwner === true, status: "active" }, parsed, context.participantId);
       if (!projection || latestAccessRevision === parsed && latestAccessKey !== null && participantAuthorityKey(projection) !== latestAccessKey) return;
       latestAccessRevision = parsed; latestAccessKey = participantAuthorityKey(projection);
       projectOwner({ state: latestSessionControl ?? {} }, projection);
@@ -350,7 +353,8 @@ export function createHostControlsRuntime(context: HostControlsContext) {
     latestIdentityAuthorityRevision = parsed;
   }
 
-  function acceptRenewedAuthority(value: { participantId?: string; role: RoomRole; permissions: RoomPermission[]; isOwner?: boolean; authorityRevision?: number }): RoomAccessDebugState | null {
+  function acceptRenewedAuthority(value: { participantId?: string; role: RoomRole; permissions: RoomPermission[];
+    isOwner?: boolean; authorityRevision?: number; guestWhiteboardDraw?: boolean }): RoomAccessDebugState | null {
     if (context.activeIdentityProtocolVersion !== 2 || context.sessionControlBlocked) return null;
     const projection = parseParticipantAuthority({ ...value, status: "active" }, value.authorityRevision, context.participantId);
     if (!projection || staleAuthorityResponse(latestIdentityAuthorityRevision, projection.revision)) return null;

@@ -163,14 +163,15 @@ function media(h: Fixture) {
     assert.deepEqual(await counters(), [...before.slice(0, 4), before[4] + 1], "signer failure is not a post-release failure");
   }
   async function settled(roomId: string, persisted: boolean) {
-    const open = await h.pool.query("select count(*)::int as open from pg_stat_activity where application_name=$1 and state like 'idle in transaction%'", [h.schema]);
-    assert.equal(open.rows[0].open, 0, "no read-only transaction stays open");
+    // The response is sent under the fence. Wait for its incompatible lock before checking transaction state.
     const holder = await h.pool.connect();
     try {
       await holder.query("begin"); await holder.query("set local lock_timeout='2s'");
       if (persisted) assert.equal((await holder.query("select 1 from rooms where room_id=$1 for update", [roomId])).rowCount, 1);
       else await holder.query("lock table rooms in exclusive mode");
     } finally { await holder.query("rollback").catch(() => undefined); holder.release(); }
+    const open = await h.pool.query("select count(*)::int as open from pg_stat_activity where application_name=$1 and state like 'idle in transaction%'", [h.schema]);
+    assert.equal(open.rows[0].open, 0, "no read-only transaction stays open");
   }
   return { clock, now, expire, stem, send, admin, createRoom, state, present, counters, issued, both, clipped, refused, held, body, pgWait, ackLost, signFault, settled };
 }
