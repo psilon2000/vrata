@@ -138,7 +138,7 @@ import { planRemoteBrowserXrPointer } from "./media/remote-browser-xr-input.js";
 import { getScreenShareErrorCode } from "./media/screen-share-object.js";
 import { captureScreenShareStream, createMockShareStream } from "./media/screen-share-capture.js";
 import { createScreenShareActions } from "./media/screen-share-actions.js";
-import { createMeetingToolTransition, MeetingToolTransitionError, planMeetingTool, type MeetingToolContext, type MeetingToolPlan } from "./meeting/meeting-tool-transition.js";
+import { createMeetingToolTransition, MeetingToolTransitionError, planMeetingTool, type MeetingToolContext } from "./meeting/meeting-tool-transition.js";
 import { createMeetingToolUi, meetingToolMessage } from "./meeting/meeting-tool-ui.js";
 import { createMeetingActiveShows, type ShowAddress } from "./meeting/meeting-active-shows.js";
 import { sameSurfaceObject, surfaceObjectAddress, type SurfaceObjectAddress } from "./meeting/meeting-surface-object.js";
@@ -1567,15 +1567,16 @@ let meetingToolsCurrent: (() => MeetingToolContext) | null = null;
 let meetingActiveShows: ReturnType<typeof createMeetingActiveShows> | null = null;
 const pendingShowStops = new Set<string>();
 const unconfirmedSurfaceStops = new Map<string, SurfaceObjectAddress>();
-const roomStateRenewal = createRoomStateRenewalCutover<RoomStateClient, MeetingToolPlan>({
+const roomStateRenewal = createRoomStateRenewalCutover<RoomStateClient, object>({
   current: () => {
     const transition = meetingTools?.snapshot();
+    // Keep priority for an in-flight screen handoff; don't hold a socket for a picker.
+    const finishingScreen = transition?.plan?.intent.kind === "screen"
+      && (transition.phase === "stopping" || transition.phase === "starting") ? transition.plan : null;
     return {
       connection: roomStateClient,
       authority: roomStateAuthorityKey(),
-      // Do not keep a socket for a confirmation or an open capture picker.
-      transition: roomStateConnected && transition?.plan?.intent.kind === "screen"
-        && (transition.phase === "stopping" || transition.phase === "starting") ? transition.plan : null
+      transition: roomStateConnected ? finishingScreen ?? hostBindings?.participantConfirmation() ?? null : null
     };
   },
   replace: replaceRoomStateSocket,
@@ -5927,9 +5928,9 @@ function connectRoomStateWithRetry(roomStateUrl: string): void {
       console.error(error);
       const issue = classifyRoomStateError(error);
       roomStateConnected = false;
+      roomStateRenewal.clear();
       resetCommandPresence();
       debugState.roomStateConnected = false;
-      roomStateRenewal.clear();
       meetingTools?.sync();
       roomPluginRuntime.connectionChanged();
       roomPluginSeats.stop("offline");
@@ -5950,9 +5951,9 @@ function connectRoomStateWithRetry(roomStateUrl: string): void {
       }
       const issue = getRuntimeIssue("room_state_failed");
       roomStateConnected = false;
+      roomStateRenewal.clear();
       resetCommandPresence();
       debugState.roomStateConnected = false;
-      roomStateRenewal.clear();
       roomPluginRuntime.connectionChanged();
       roomPluginSeats.stop("offline");
       mediaSurfaceCommands.rejectAll("room_state_closed");
@@ -7842,6 +7843,7 @@ hostBindings = bindHostControls({
   restoreFocus: initiator => meetingNavigation?.restoreFocus(initiator),
   findAction: (action, target) => meetingNavigation?.findPersonAction(action, target) ?? null,
   announceInvalidation: () => { mustElement("#meeting-announcement").textContent = t("people.actionInvalidated"); },
+  syncRoomStateRenewal: roomStateRenewal.sync,
   runHostControlAction, participantLabel, runRoomSessionControlAction,
   removeRoomParticipant, transferRoomHost, transferRoomOwner, grantRoomPresenter, revokeRoomPresenter
 });

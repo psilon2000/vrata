@@ -21,6 +21,7 @@ export async function confirmPersonAction(page: Page, participantId: string, act
   await openPersonCard(page, participantId, timeout);
   const button = personAction(page, participantId, action);
   await expect(button).toBeVisible({ timeout });
+  await expect(button).toBeEnabled({ timeout });
   await button.press("Enter", { timeout });
   await expect(page.locator("#host-action-cancel")).toBeFocused();
   await page.locator("#host-action-confirm").press("Enter", { timeout });
