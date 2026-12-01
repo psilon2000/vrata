@@ -224,6 +224,26 @@ test("resolveLocalAvatarHandFrame exposes shared grip pose orientation and sourc
     result.worldHandPoses.rightHand.orientation,
     new THREE.Quaternion().setFromAxisAngle(Y_AXIS, Math.PI / 2).multiply(rightOrientation).normalize()
   );
+  assert.equal(result.worldGripOrientations.left, null, "a position alone is not a tracked rotation");
+  assert.deepEqual(result.worldGripOrientations.right, result.worldHandPoses.rightHand.orientation);
+});
+
+test("a lost grip clears the avatar rotation while the independently tracked interaction ray remains usable", () => {
+  const gripSpace = { id: "grip" };
+  const targetRaySpace = { id: "ray" };
+  const orientation = new THREE.Quaternion().setFromAxisAngle(Y_AXIS, 0.4);
+  const result = resolveLocalAvatarHandFrame({
+    presenting: true,
+    inputSources: [{ handedness: "right", gripSpace, targetRaySpace }],
+    grips: [spatial(10, 10, 10)],
+    controllers: [null],
+    xrFrame: frameWithPoses([{ space: targetRaySpace, x: 0.2, y: 1.2, z: 0.3, orientation }]),
+    referenceSpace: { id: "ref" }
+  });
+
+  assert.equal(result.debug.rightGrip, null, "the cached Three anchor is stale");
+  assert.equal(result.worldGripOrientations.right, null, "ray orientation is never published as a grip");
+  assertQuaternionClose(result.controllerWorldHandPoses.rightHand!.orientation, orientation);
 });
 
 test("createSyntheticLocalAvatarHandFrame shares the synthetic grip as hand pose", () => {

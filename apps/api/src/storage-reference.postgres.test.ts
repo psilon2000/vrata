@@ -60,6 +60,32 @@ test("Postgres reference catalog activation/rollback is guarded, atomic and pres
   });
 });
 
+test("the built-in fitting room has a stable link without modifying occupied slugs", { skip: url ? false : "VRATA_TEST_POSTGRES_URL is required" }, async () => {
+  await database(async pools => {
+    const storage = new PostgresStorage(pools[0]!);
+    const concurrent = new PostgresStorage(pools[1]!);
+    await Promise.all([storage.init(), concurrent.init()]);
+    const manifestFor = createRoomManifestBuilder(Promise.resolve(storage));
+    const slug = "avatar-fitting-room";
+    const created = await storage.getRoom(slug);
+    assert(created);
+    assert.equal(created.roomType, "standard");
+    assert.equal(created.visibility, "unlisted");
+    assert.equal(created.guestAllowed, true);
+    assert.equal((await manifestFor(slug)).sceneBundle?.url, "/assets/scenes/avatar-fitting-room-v1/scene.json");
+
+    const other = await storage.createRoom({ roomId: "unrelated-room", name: "Unrelated", sceneBundleUrl: "/existing/scene.json" });
+    // An existing owner of the slug can keep a different scene and name.
+    const occupied = await storage.updateRoom(slug, { sceneBundleUrl: "/other-studio/scene.json", name: "Existing studio" });
+    await storage.transitionReferenceTemplateCatalog("active");
+    await Promise.all([storage.init(), concurrent.init()]);
+    assert.deepEqual(await storage.getRoom(slug), occupied);
+    assert.deepEqual(await storage.getRoom(other.roomId), other);
+    assert.equal((await storage.listRooms()).filter(room => room.roomId === slug).length, 1);
+    assert.equal((await manifestFor("demo-room")).sceneBundle, undefined);
+  });
+});
+
 test("create waits for a concurrent catalog change and rejects a now-deprecated version", { skip: url ? false : "VRATA_TEST_POSTGRES_URL is required" }, async () => {
   await database(async pools => {
     const storage = new PostgresStorage(pools[1]!);

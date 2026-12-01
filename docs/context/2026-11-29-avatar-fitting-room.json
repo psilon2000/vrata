@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "goal": "Десять оригинальных ИИ-аватаров в обычных комнатах и доступная по ссылке примерочная с зеркалом и выбором персонажа.",
+  "scope": "Каталог и рендер аватаров platform, транспорт позы, XR-меню, сцена примерочной, художественный ориентир и проверка поставки.",
+  "sources": [
+    {"id":"S1","system":"brief","locator":"Поручение владельца Vrata о десяти ИИ-аватарах и примерочной","version":"2026-11-29","checked_at":"2026-11-29T22:53:00+03:00","status":"available","summary":"Десять дефолтных аватаров, целиком выполненных ИИ; зеркало и меню в комнате для итоговой оценки, автономный прогон на один-два дня."},
+    {"id":"S2","system":"git","locator":"apps/runtime-web/public/assets/avatars/; apps/runtime-web/src/avatar/{avatar-loader,avatar-snapshot-codec,remote-avatar-runtime,avatar-session}.ts; apps/runtime-web/src/xr-menu/; packages/asset-pipeline/src/validator.ts","version":"aa44ef015a938374300aeac72860a49769035713","checked_at":"2026-11-29T22:53:00+03:00","status":"available","summary":"Десять стабильных preset-ID и два JSON без моделей. Загрузчик не сохраняет GLB, удалённый визуал процедурный, ориентация кистей в исходящем кадре единичная. Есть существующее меню XR и валидатор метаданных."},
+    {"id":"S3","system":"git","locator":"docs/scene-quality-contract.md; docs/scene-authoring-task-template.md; docs/arch/2026-08-29-agentic-deterministic-scene-authoring.md; docs/asset-license-audit.md; AGENTS.md","version":"aa44ef015a938374300aeac72860a49769035713","checked_at":"2026-11-29T22:53:00+03:00","status":"available","summary":"Требуются редактируемый источник, повторяемый экспорт, сравнение настоящих изображений, предметная проверка помещения, точная версия на стенде. Технический и пользовательский вердикты раздельны."},
+    {"id":"S4","system":"git","locator":"https://github.com/vrata-labs/warm-modern-meeting-room-candidate-01/blob/5580a7b080cf6195e28ebc77b654fd71111b0cd1/source/releases/0.3.3/review/entry.webp","version":"5580a7b080cf6195e28ebc77b654fd71111b0cd1","checked_at":"2026-11-29T22:53:00+03:00","status":"available","summary":"Принятая переговорная: в кадре входа читаются реальные масштабы, свет, крепления и разные материалы. Уровень исполнения применим к интерьеру, планировку копировать не нужно."},
+    {"id":"S5","system":"design","locator":"docs/design/avatar-fitting-room/characters.jpg","version":"первый авторский лист 2026-11-29","checked_at":"2026-11-29T22:53:00+03:00","status":"available","summary":"Два ряда по пять новых персонажей; художественный ориентир профилей, одежды и пластики; не релизная модель и не пользовательская приёмка."}
+  ],
+  "claims": [
+    {"id":"F1","status":"confirmed","text":"Нужны все десять 3D-аватаров и примерка без внешнего исполнителя, а не пилот из двух моделей.","sources":["S1","S5"]},
+    {"id":"F2","status":"confirmed","text":"Существующий транспорт и выбранные ID переиспользуются; визуальный путь, ориентации рук и реальные ассеты требуют реализации.","sources":["S2"]},
+    {"id":"F3","status":"confirmed","text":"Готовность к показу требует проверки в browser/runtime и на точной версии стенда. Пользовательское принятие следует после показа.","sources":["S1","S3","S4"]}
+  ],
+  "gaps": [
+    {"question":"Комфорт и читаемость зеркала при фактическом движении в шлеме, визуальная оценка десяти образов владельцем.","blocking":false,"next_step":"Проверить после появления рабочей версии в отдельной комнате; оставить внешние критерии открытыми до наблюдения."}
+  ]
+}

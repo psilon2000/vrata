@@ -578,11 +578,13 @@ test("Postgres storage seeds inactive references and completes the append-only t
   assert.match(sql, /before update or delete on template_versions/);
   assert.match(sql, /alter table rooms alter column template_version set not null, alter column template_snapshot set not null/);
 
-  const legacyInsert = fake.queries.find(({ sql: querySql }) => querySql.includes("insert into rooms (room_id, tenant_id, template_id, name"));
+  const legacyInsert = fake.queries.find(({ sql: querySql, values }) =>
+    querySql.includes("insert into rooms (room_id, tenant_id, template_id, name") && values[0] === "demo-room");
   assert.ok(legacyInsert);
   assert.match(legacyInsert.sql, /template_version, template_snapshot/);
-  assert.equal(legacyInsert.values[4], "0.1.0");
-  const demoSnapshot = JSON.parse(String(legacyInsert.values[5])) as { templateId: string; version: string; roomConfig?: unknown };
+  const [version, snapshot] = legacyInsert.values.slice(-2);
+  assert.equal(version, "0.1.0");
+  const demoSnapshot = JSON.parse(String(snapshot)) as { templateId: string; version: string; roomConfig?: unknown };
   assert.equal(demoSnapshot.templateId, "meeting-room-basic");
   assert.equal(demoSnapshot.version, "0.1.0");
   assert.ok(demoSnapshot.roomConfig);

@@ -62,7 +62,23 @@ export function validateAsset(input: AssetValidationInput): AssetValidationResul
 }
 
 function hasAllRequiredValues(source: string[], required: readonly string[]): boolean {
-  return required.every((item) => source.includes(item));
+  return Array.isArray(source) && required.every((item) => source.includes(item));
+}
+
+export function validateAvatarBudgets(
+  { avatarId, triangleCount, materialCount, textureCount }:
+    Pick<AvatarPackValidationPresetInput, "avatarId" | "triangleCount" | "materialCount" | "textureCount">
+): string[] {
+  const reasons: string[] = [];
+  for (const [kind, count, limit] of [
+    ["triangle", triangleCount, avatarPackBudgets.maxTriangles],
+    ["material", materialCount, avatarPackBudgets.maxMaterials],
+    ["texture", textureCount, avatarPackBudgets.maxTextures]
+  ] as const) {
+    if (!Number.isSafeInteger(count) || count < 0) reasons.push(`preset_invalid_${kind}_count:${avatarId}`);
+    else if (count > limit) reasons.push(`preset_over_${kind}_budget:${avatarId}`);
+  }
+  return reasons;
 }
 
 export function validateAvatarPack(input: AvatarPackValidationInput): AvatarPackValidationResult {
@@ -74,32 +90,28 @@ export function validateAvatarPack(input: AvatarPackValidationInput): AvatarPack
   if (input.packFormat !== "glb-v1" && input.packFormat !== "procedural-debug-v1") {
     reasons.push("unsupported_pack_format");
   }
-  if (!input.packUrl) {
+  if (typeof input.packUrl !== "string" || !input.packUrl.trim()) {
     reasons.push("missing_pack_url");
   }
   if (input.presets.length !== 10) {
     reasons.push("invalid_preset_count");
   }
 
+  const ids = new Set<string>();
   const signatures = new Set<string>();
   for (const preset of input.presets) {
+    if (typeof preset.avatarId !== "string" || !preset.avatarId.trim()) reasons.push("invalid_preset_id");
+    else if (ids.has(preset.avatarId)) reasons.push(`duplicate_preset_id:${preset.avatarId}`);
+    ids.add(preset.avatarId);
     signatures.add(preset.skeletonSignature);
-    if (preset.triangleCount > avatarPackBudgets.maxTriangles) {
-      reasons.push(`preset_over_triangle_budget:${preset.avatarId}`);
-    }
-    if (preset.materialCount > avatarPackBudgets.maxMaterials) {
-      reasons.push(`preset_over_material_budget:${preset.avatarId}`);
-    }
-    if (preset.textureCount > avatarPackBudgets.maxTextures) {
-      reasons.push(`preset_over_texture_budget:${preset.avatarId}`);
-    }
+    reasons.push(...validateAvatarBudgets(preset));
     if (!hasAllRequiredValues(preset.morphTargets, avatarPackBudgets.requiredMorphTargets)) {
       reasons.push(`preset_missing_required_morphs:${preset.avatarId}`);
     }
     if (!hasAllRequiredValues(preset.animationClips, avatarPackBudgets.requiredAnimationClips)) {
       reasons.push(`preset_missing_required_clips:${preset.avatarId}`);
     }
-    if (!preset.skeletonSignature || !preset.skeletonSignature.startsWith(`${avatarPackBudgets.supportedRig}/`)) {
+    if (typeof preset.skeletonSignature !== "string" || !preset.skeletonSignature.startsWith(`${avatarPackBudgets.supportedRig}/`)) {
       reasons.push(`preset_invalid_skeleton_signature:${preset.avatarId}`);
     }
   }

@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Аватар — проверка скульптуры</title>
+  <style>
+    body { margin: 0; padding: 12px; background: #171c22; color: #ecded2; font: 16px system-ui; }
+    main { display: grid; grid-template-columns: repeat(3, 500px); gap: 12px; }
+    figure { margin: 0; }
+    canvas { display: block; }
+    figcaption { padding: 6px 10px; }
+  </style>
+  <script type="importmap">
+    { "imports": { "three": "/three/build/three.module.js" } }
+  </script>
+</head>
+<body>
+<main></main>
+<script type="module">
+  import * as THREE from "three";
+  import { GLTFLoader } from "/three/examples/jsm/loaders/GLTFLoader.js";
+  import { clone } from "/three/examples/jsm/utils/SkeletonUtils.js";
+
+  const views = [
+    { id: "front", title: "Анфас", focus: [0, 1.43, .06], angle: 0, height: 1.23 },
+    { id: "profile", title: "Профиль", focus: [0, 1.58, .04], angle: 90, height: .93 },
+    { id: "opposite-profile", title: "Противоположный профиль", focus: [0, 1.58, .04], angle: -90, height: .93 },
+    { id: "three-quarter", title: "Три четверти", focus: [0, 1.43, .06], angle: -35, height: 1.23 },
+    { id: "blink", title: "Закрытые веки", focus: [0, 1.64, .07], angle: -12, height: .46, morph: "blink" },
+    { id: "speech", title: "Открытый рот", focus: [0, 1.64, .07], angle: 15, height: .46, morph: "viseme-aa" },
+    { id: "palm", title: "Поворот правой ладони", focus: [-.257, 1.226, .270], angle: -11, height: .29, turn: true },
+    { id: "portrait", title: "Портрет для каталога", focus: [0, 1.735, .065], angle: -9, height: .61 },
+  ];
+
+  const gltf = new GLTFLoader().loadAsync("/avatar.glb");
+
+  function pose(model, { morph, turn }) {
+    if (morph) {
+      model.traverse(object => {
+        const index = object.morphTargetDictionary?.[morph];
+        if (index !== undefined) object.morphTargetInfluences[index] = 1;
+      });
+    }
+    if (turn) {
+      model.getObjectByName("handright").rotateY(.58);
+    }
+    model.updateMatrixWorld(true);
+  }
+
+  function light(scene, color, strength, position) {
+    const lamp = new THREE.DirectionalLight(color, strength);
+    lamp.position.set(...position);
+    scene.add(lamp);
+  }
+
+  function render(renderer, model, view) {
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xd7d2ce);
+    scene.add(model, new THREE.HemisphereLight(0xffefe1, 0xa1b3c6, 1.6));
+    light(scene, 0xffe3cb, 2.6, [-2.5, 3.8, 4.2]);
+    light(scene, 0xc7e1ff, .95, [2.7, 1.4, 2.2]);
+    light(scene, 0xffeee0, 2.0, [.6, 2.8, -2.7]);
+    const camera = new THREE.PerspectiveCamera(21, 1, .01, 15);
+    const distance = view.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    const angle = THREE.MathUtils.degToRad(view.angle);
+    camera.position.set(
+      view.focus[0] + distance * Math.sin(angle),
+      view.focus[1] + distance * .035,
+      view.focus[2] + distance * Math.cos(angle),
+    );
+    camera.lookAt(...view.focus);
+    pose(model, view);
+    renderer.render(scene, camera);
+
+    const figure = document.createElement("figure");
+    figure.dataset.view = view.id;
+    const image = document.createElement("canvas");
+    image.width = image.height = 500;
+    image.getContext("2d").drawImage(renderer.domElement, 0, 0);
+    const caption = document.createElement("figcaption");
+    caption.textContent = view.title;
+    figure.append(image, caption);
+    document.querySelector("main").append(figure);
+  }
+
+  function maxDisplacement(mesh, name) {
+    const delta = mesh.geometry.morphAttributes.position[mesh.morphTargetDictionary[name]];
+    const vector = new THREE.Vector3();
+    let max = 0;
+    for (let i = 0; i < delta.count; i++) {
+      max = Math.max(max, vector.fromBufferAttribute(delta, i).length());
+    }
+    return max;
+  }
+
+  function sampleMesh(mesh) {
+    mesh.skeleton.update();
+    return Array.from({ length: mesh.geometry.attributes.position.count }, (_, index) =>
+      mesh.getVertexPosition(index, new THREE.Vector3()));
+  }
+
+  window.inspectAvatar = async () => {
+    const { scene: model, animations } = await gltf;
+    const materials = new Set();
+    const textures = new Set();
+    let triangles = 0;
+    let meshCount = 0;
+    let skinCount = 0;
+    model.traverse((object) => {
+      if (!object.isMesh) return;
+      meshCount++;
+      if (object.isSkinnedMesh) skinCount++;
+      materials.add(object.material);
+      for (const value of Object.values(object.material)) {
+        if (value?.isTexture) textures.add(value);
+      }
+      triangles += (object.geometry.index?.count ?? object.geometry.attributes.position.count) / 3;
+    });
+    const rig = model.getObjectByName("humanoid-v1");
+    const face = model.getObjectByName("Face");
+    const beard = model.getObjectByName("Beard_and_moustache") ?? model.getObjectByName("Short_shaped_beard_and_moustache");
+    const right = model.getObjectByName("handright");
+    const left = model.getObjectByName("handleft");
+    model.updateMatrixWorld(true);
+    const baseline = sampleMesh(model.getObjectByName("Palmright"));
+    const turnedModel = clone(model);
+    pose(turnedModel, { turn: true });
+    const moved = sampleMesh(turnedModel.getObjectByName("Palmright"));
+    const turnMovement = moved.reduce((max, vertex, index) =>
+      Math.max(max, vertex.distanceTo(baseline[index])), 0);
+    const animated = clone(model);
+    const mixer = new THREE.AnimationMixer(animated);
+    mixer.clipAction(animations[0]).play();
+    mixer.update(1);
+    const idleMovement = animated.getObjectByName("head").quaternion.angleTo(model.getObjectByName("head").quaternion);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(500, 500);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = .92;
+    for (const view of views) render(renderer, clone(model), view);
+    renderer.dispose();
+
+    return {
+      revision: THREE.REVISION, rig: rig.userData.rig, preset: rig.userData.preset,
+      triangles, meshCount, skinCount, materials: materials.size, textures: textures.size,
+      hierarchy: right.parent.name === "forearmright" && left.parent.name === "forearmleft"
+        && face.skeleton.bones.includes(rig.getObjectByName("head")),
+      morphs: Object.keys(face.morphTargetDictionary).sort(),
+      clips: animations.map((clip) => clip.name),
+      idleDuration: animations[0].duration,
+      blinkMovement: maxDisplacement(face, "blink"),
+      speechMovement: maxDisplacement(face, "viseme-aa"),
+      beardSpeechMovement: beard ? maxDisplacement(beard, "viseme-aa") : null,
+      turnMovement, idleMovement, headPivot: model.getObjectByName("head").getWorldPosition(new THREE.Vector3()).y,
+    };
+  };
+</script>
+</body>
+</html>

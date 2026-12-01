@@ -10,6 +10,7 @@ function contentType(filePath: string): string {
   if (extension === ".css") return "text/css; charset=utf-8";
   if (extension === ".json") return "application/json; charset=utf-8";
   if (extension === ".svg") return "image/svg+xml";
+  if (extension === ".webp") return "image/webp";
   if (extension === ".wasm") return "application/wasm";
   return "application/octet-stream";
 }

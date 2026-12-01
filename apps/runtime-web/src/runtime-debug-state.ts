@@ -10,7 +10,7 @@ import {
 } from "@vrata/shared-types";
 
 import { createEmptyAvatarDiagnostics } from "./avatar/avatar-debug.js";
-import type { AvatarLipsyncSourceState } from "./avatar/avatar-lipsync.js";
+import type { RemoteAvatarDebugState } from "./avatar/remote-avatar-runtime.js";
 import type { AvatarOutboundPayload } from "./avatar/avatar-publish.js";
 import type { LocalAvatarSnapshotV1 } from "./avatar/avatar-types.js";
 import type { ClientCompatibilitySummary } from "./client-capabilities.js";
@@ -451,24 +451,6 @@ export function createRuntimeDebugState<FeatureFlags extends Record<string, bool
       blockedReason: null as string | null,
       activeTestCardClickCount: null as number | null
     },
-    remoteAvatarParticipants: [] as Array<{
-      participantId: string;
-      avatarId: string | null;
-      inputMode: string | null;
-      presenceSeen: boolean;
-      hasReliableState: boolean;
-      hasPoseFrame: boolean;
-      leftHandVisible: boolean;
-      rightHandVisible: boolean;
-      poseBufferDepth: number;
-      droppedStaleCount: number;
-      droppedReorderCount: number;
-      lastPoseSeq: number | null;
-      poseAgeMs: number | null;
-      playbackDelayMs: number;
-      mouthAmount: number;
-      speakingActive: boolean;
-      lipsyncSourceState: AvatarLipsyncSourceState | null;
-    }>
+    remoteAvatarParticipants: [] as RemoteAvatarDebugState["remoteAvatarParticipants"]
   };
 }

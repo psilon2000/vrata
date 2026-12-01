@@ -18,6 +18,7 @@ export async function openPersonCard(page: Page, participantId: string, timeout 
 }
 
 export async function confirmPersonAction(page: Page, participantId: string, action: ParticipantAction, timeout = 15_000) {
+  await page.bringToFront();
   await openPersonCard(page, participantId, timeout);
   const button = personAction(page, participantId, action);
   await expect(button).toBeVisible({ timeout });

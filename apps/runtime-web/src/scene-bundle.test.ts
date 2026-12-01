@@ -408,3 +408,19 @@ test("floor links and chair exits must end on declared walkable surfaces", () =>
   assert.throws(() => parseSceneBundleManifest({ ...manifest, anchors: { ...manifest.anchors, floorLinks: [{ node: "Lift", fromY: 2, destination: { x: 0, y: 0, z: 0 } }] } }), /floor_links/);
   assert.throws(() => parseSceneBundleManifest({ ...manifest, anchors: { ...manifest.anchors, seatAnchors: [{ ...seat, exit: { x: 5, y: 2, z: 0 } }] } }), /seat_exit/);
 });
+
+test("an optional wall mirror has a finite plane, inward unit normal and positive aperture", () => {
+  const base = { schemaVersion: 1, sceneId: "studio", label: "Studio", source: "test", glbPath: "scene.glb", spawnPoints: [] };
+  const mirror = { position: { x: 1, y: 1.35, z: -2 }, normal: { x: 0, y: 0, z: 1 }, widthM: 2.4, heightM: 1.9 };
+  const parse = (anchor: unknown) => parseSceneBundleManifest({ ...base, anchors: { mirror: anchor } }).anchors?.mirror;
+  assert.deepEqual(parse(mirror), mirror);
+  assert.equal(parse(undefined), undefined);
+  for (const invalid of [
+    null,
+    { ...mirror, position: { ...mirror.position, y: Infinity } },
+    { ...mirror, normal: { x: 0, y: 1, z: 0 } },
+    { ...mirror, normal: { x: 0, y: 0, z: 0 } },
+    { ...mirror, widthM: 0 },
+    { ...mirror, heightM: -1 }
+  ]) assert.throws(() => parse(invalid), /invalid_scene_bundle_mirror/);
+});

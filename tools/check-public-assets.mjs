@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const DEFAULT_PUBLIC_SCENE_ALLOWLIST = [
+  "avatar-fitting-room-v1",
   "livadia-nicholas-office-v1",
   "the-hall-v1",
   "the-office-v1"

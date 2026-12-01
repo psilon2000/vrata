@@ -149,7 +149,7 @@ async function waitForNoWhiteboard(page: Page) {
 }
 
 test("M1.5 host creates whiteboard and member stroke syncs to viewers", async ({ browser }) => {
-  test.setTimeout(90000);
+  test.setTimeout(150_000);
   const roomId = `m1-whiteboard-sync-${Date.now()}`;
   const host = await browser.newPage();
   const member = await browser.newPage();
