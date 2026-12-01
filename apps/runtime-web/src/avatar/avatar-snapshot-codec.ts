@@ -1,6 +1,7 @@
 import * as THREE from "three";
 
 import type { AvatarReliableState, CompactPoseFrame, LocalAvatarSnapshotV1 } from "./avatar-types.js";
+import { encodeWorldGrip, LEFT_GRIP_TRACKED, RIGHT_GRIP_TRACKED } from "./avatar-grip.js";
 
 function rotateAroundYaw(point: { x: number; y: number; z: number }, yaw: number): { x: number; y: number; z: number } {
   const cos = Math.cos(yaw);
@@ -80,6 +81,8 @@ function encodeFlags(snapshot: LocalAvatarSnapshotV1): number {
   if (snapshot.fallbackReason) {
     flags |= 1 << 3;
   }
+  if (snapshot.leftHand.orientation) flags |= LEFT_GRIP_TRACKED;
+  if (snapshot.rightHand.orientation) flags |= RIGHT_GRIP_TRACKED;
   return flags;
 }
 
@@ -141,20 +144,14 @@ export function serializeCompactPoseFrame(input: {
       x: leftHandWorld.x,
       y: leftHandWorld.y,
       z: leftHandWorld.z,
-      qx: 0,
-      qy: 0,
-      qz: 0,
-      qw: 1,
+      ...encodeWorldGrip(input.snapshot.leftHand.orientation, input.snapshot.root.yaw),
       gesture: input.snapshot.leftHand.visible ? 1 : 0
     },
     rightHand: {
       x: rightHandWorld.x,
       y: rightHandWorld.y,
       z: rightHandWorld.z,
-      qx: 0,
-      qy: 0,
-      qz: 0,
-      qw: 1,
+      ...encodeWorldGrip(input.snapshot.rightHand.orientation, input.snapshot.root.yaw),
       gesture: input.snapshot.rightHand.visible ? 1 : 0
     },
     locomotion: {

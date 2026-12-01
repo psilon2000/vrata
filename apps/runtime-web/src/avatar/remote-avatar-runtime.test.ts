@@ -1,10 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
+import { readFile } from "node:fs/promises";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
-import { createRemoteAvatarRuntime, resolveRemoteBodyShape } from "./remote-avatar-runtime.js";
+import { createRemoteAvatarRuntime, resolveRemoteBodyShape, type RemoteAvatarDebugState } from "./remote-avatar-runtime.js";
+import type { LoadedAvatarPreset } from "./avatar-types.js";
+import type { PresenceState } from "../index.js";
 
-function createDebugState() {
+function createDebugState(): RemoteAvatarDebugState {
   return {
     remoteAvatarCount: 0,
     remoteTargets: [] as Array<{ id: string; x: number; z: number }>,
@@ -34,25 +38,7 @@ function createDebugState() {
     remoteAvatarPoseCount: 0,
     remoteAvatarReliableStates: [] as Array<{ participantId: string; avatarId: string; inputMode: string; updatedAt: string }>,
     remoteAvatarPoseFrames: [] as Array<{ participantId: string; seq: number; locomotionMode: number; sentAtMs: number }>,
-    remoteAvatarParticipants: [] as Array<{
-      participantId: string;
-      avatarId: string | null;
-      inputMode: string | null;
-      presenceSeen: boolean;
-      hasReliableState: boolean;
-      hasPoseFrame: boolean;
-      leftHandVisible: boolean;
-      rightHandVisible: boolean;
-      poseBufferDepth: number;
-      droppedStaleCount: number;
-      droppedReorderCount: number;
-      lastPoseSeq: number | null;
-      poseAgeMs: number | null;
-      playbackDelayMs: number;
-      mouthAmount: number;
-      speakingActive: boolean;
-      lipsyncSourceState: "idle" | "active" | "muted" | "missing" | null;
-    }>
+    remoteAvatarParticipants: []
   };
 }
 
@@ -124,6 +110,65 @@ test("remote avatar runtime stores participant lipsync debug state", () => {
   assert.equal(debugState.remoteAvatarParticipants[0]?.mouthAmount, 0.4);
   assert.equal(debugState.remoteAvatarParticipants[0]?.speakingActive, true);
   assert.equal(debugState.remoteAvatarParticipants[0]?.lipsyncSourceState, "active");
+});
+
+test("remote avatar discards superseded and departed GLB loads, including reliable state before presence", async () => {
+  const bytes = await readFile(new URL("../../public/assets/avatars/models/north.v1.glb", import.meta.url));
+  const source = (await new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer, "")).scene;
+  const scene = new THREE.Scene();
+  const runtime = createRemoteAvatarRuntime({
+    scene, bodyGeometry: new THREE.CapsuleGeometry(), headGeometry: new THREE.SphereGeometry(),
+    localParticipantId: "local"
+  });
+  const debugState = createDebugState();
+  const presence = {
+    participantId: "peer", displayName: "Peer", mode: "desktop", muted: true,
+    rootTransform: { x: 0, y: 0, z: 0 },
+    updatedAt: new Date().toISOString(), activeMedia: { audio: false, screenShare: false }
+  } satisfies PresenceState;
+  const select = (avatarId: string) => runtime.ingestReliableState({
+    participantId: "peer", avatarId, inputMode: "desktop", updatedAt: presence.updatedAt,
+    audioActive: false, seated: false
+  }, debugState);
+  const settleLoad = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const loads: Array<{ resolve: (rig: THREE.Group) => void; reject: (error: Error) => void }> = [];
+  const buildPreset = (avatarId: string, model: LoadedAvatarPreset["model"]): LoadedAvatarPreset => ({
+    preset: { avatarId } as LoadedAvatarPreset["preset"],
+    recipe: { palette: { primary: "#4488cc", skin: "#996644", accent: "#997733" } } as LoadedAvatarPreset["recipe"],
+    model
+  });
+  runtime.setAssets({
+    presets: [buildPreset("north", { url: "https://example.com/north.glb", packed: false }), buildPreset("fallback", undefined)],
+    models: {
+      load: () => new Promise((resolve, reject) => { loads.push({ resolve, reject }); }),
+      dispose: () => assert.fail("the room owns the shared loader")
+    }
+  });
+
+  select("north");
+  runtime.applySnapshotParticipants([presence], debugState);
+  assert.equal(loads.length, 1);
+  select("fallback");
+  loads[0]!.resolve(source);
+  await settleLoad();
+  runtime.update(1 / 60, debugState);
+  assert.equal(scene.getObjectByName("rigged-avatar"), undefined);
+  assert.equal(debugState.remoteParticipants[0]?.renderedBody?.visible, true);
+
+  select("north");
+  loads[1]!.reject(new Error("model unavailable"));
+  await settleLoad();
+  runtime.update(1 / 60, debugState);
+  assert.equal(debugState.remoteAvatarParticipants[0]?.renderedModel, null);
+  assert.equal(debugState.remoteParticipants[0]?.renderedBody?.visible, true);
+
+  select("fallback");
+  select("north");
+  runtime.applySnapshotParticipants([], debugState);
+  loads[2]!.resolve(source);
+  await settleLoad();
+  assert.equal(scene.children.length, 0);
+  assert.equal(debugState.remoteAvatarParticipants.length, 0);
 });
 
 test("remote avatar runtime reflects hand visibility from pose gestures", () => {

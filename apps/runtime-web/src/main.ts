@@ -180,14 +180,17 @@ import { resolveXrViewerPose } from "./input/xr-viewer.js";
 import { resolveAvatarXrInput } from "./avatar/avatar-xr-input.js";
 import { setAvatarSandboxStatus } from "./avatar/avatar-sandbox.js";
 import { resetAvatarSession, startAvatarSandboxSession, startLocalAvatarSession } from "./avatar/avatar-session.js";
+import type { AvatarRoomAssets } from "./avatar/avatar-model-slot.js";
 import type { LocalAvatarController } from "./avatar/avatar-controller.js";
 import type { LocalAvatarSnapshotV1 } from "./avatar/avatar-types.js";
 import { createAvatarRegistry } from "./avatar/avatar-registry.js";
+import { createAvatarPicker } from "./avatar/avatar-picker.js";
 import {
   type SceneBundleMediaSurface,
   type SceneBundleRenderProfile,
   type SceneBundleSeatAnchor
 } from "./scene-bundle.js";
+import { createRoomMirror } from "./room-mirror.js";
 import { createLocalPoseController, type Vector3Like } from "./local/local-pose.js";
 import { applySceneSpawnPoint } from "./local/scene-spawn.js";
 import { resolveSceneRenderSettings } from "./scene-render-profile.js";
@@ -222,7 +225,7 @@ import {
 } from "./seating/seat-anchor-reconcile.js";
 import { planSeatReclaimOnReconnect, shouldRetrySeatReclaim } from "./seating/seat-reclaim.js";
 import { resolveRuntimeInteractionRay, updateInteractionRayState } from "./interaction/interaction-frame.js";
-import { createXrMenuState, stepXrMenu, withoutLocomotionInput, XR_MENU_ACTIONS, xrMenuButtonLabel, xrMenuOwnsFrame, type XrMenuAction, type XrMenuCommand } from "./xr-menu/xr-menu.js";
+import { createXrMenuState, stepXrMenu, withoutLocomotionInput, XR_MENU_ACTIONS, xrMenuButtonLabel, xrMenuOwnsFrame, type XrRoomMenuAction, type XrMenuCommand } from "./xr-menu/xr-menu.js";
 import { createXrMenuView, resolveXrMenuHit } from "./xr-menu/xr-menu-view.js";
 import { clearInteractionRayView, createInteractionRayView, showInteractionRayPointView } from "./interaction/interaction-ray-view.js";
 import { createInteractionTargetPerformer } from "./interaction/interaction-perform.js";
@@ -791,6 +794,9 @@ let spatialAudioFallbackReason: string | null = null;
 let syntheticXrState: {
   rightController: { x: number; y: number; z: number };
   rightGrip: { x: number; y: number; z: number } | null;
+  leftGrip?: { x: number; y: number; z: number } | null;
+  leftGripOrientation?: import("./avatar/avatar-xr-hands.js").AvatarHandOrientation;
+  rightGripOrientation?: import("./avatar/avatar-xr-hands.js").AvatarHandOrientation;
   rayDirection: { x: number; y: number; z: number };
   axes: { moveX: number; moveY: number; turnX: number; turnY: number };
   triggerPressed: boolean;
@@ -807,6 +813,12 @@ const sceneSwitches = createSceneSwitchRuntime({
 let sceneSoundsRequested = false;
 let avatarSandboxRegistry: ReturnType<typeof createAvatarRegistry> | null = null;
 let localAvatarController: LocalAvatarController | null = null;
+let roomMirror: ReturnType<typeof createRoomMirror> | null = null;
+scene.onBeforeRender = (activeRenderer, _scene, viewer) => {
+  roomMirror?.render(activeRenderer, viewer, localAvatarController?.setReflectionView);
+};
+let avatarRoomAssets: AvatarRoomAssets | null = null;
+let localAvatarBoot: AbortController | null = null;
 let localBodyMesh: THREE.Mesh | null = null;
 let localHeadMesh: THREE.Mesh | null = null;
 const seatingController = createSeatingController({ participantId });
@@ -1340,6 +1352,19 @@ const interactionRaycaster = new THREE.Raycaster();
 const xrMenuView = createXrMenuView();
 scene.add(xrMenuView.group);
 let xrMenuState = createXrMenuState();
+const avatarPicker = createAvatarPicker({
+  trigger: mustElement<HTMLButtonElement>("#open-avatar-picker"),
+  dialog: mustElement<HTMLDialogElement>("#avatar-picker"),
+  optionsElement: mustElement("#avatar-picker-options"),
+  selectedAvatarId: () => localAvatarController?.selectedAvatarId ?? null,
+  onOpen: () => {
+    clearRuntimeKeyboardState(keyState);
+    resetMobileTouchInput();
+    pointerActive = false;
+    clearInteractionVisuals();
+  },
+  select: selectLocalAvatarPreset
+});
 const surfaceInputRaycaster = new THREE.Raycaster();
 const remoteBrowserVrKeyboardRaycaster = new THREE.Raycaster();
 const cameraWorldPosition = new THREE.Vector3();
@@ -1893,6 +1918,8 @@ function stopRoomSession(mediaReason: string, commandReason: string): void {
   sessionControlPoller.stop();
   sessionControlBlocked = true;
   meetingDeparture.invalidate();
+  disposeRoomMirror();
+  disposeLocalAvatarSession();
   roomStateRenewal.clear();
   meetingTools?.invalidate();
   clearRoomStateReconnect();
@@ -1954,6 +1981,8 @@ async function leaveSpace(destination?: string): Promise<void> {
   mediaRoomConnection.invalidate();
   mediaSourceUpgrade.invalidate();
   meetingTools?.invalidate();
+  disposeRoomMirror();
+  disposeLocalAvatarSession();
   // No presence is published from here on, so nothing re-creates it after the DELETE.
   runtimeBootReady = false;
   leaveSpaceButton.disabled = true;
@@ -2743,11 +2772,7 @@ function getInteractionFrameInput(frameContext: RuntimeFrameContext, options: { 
 
 function createFrameLocalAvatarHandFrame(frameContext: RuntimeFrameContext): LocalAvatarHandFrameResult | null {
   if (avatarVrMockEnabled && syntheticXrState) {
-    return createSyntheticLocalAvatarHandFrame({
-      rightController: syntheticXrState.rightController,
-      rightGrip: syntheticXrState.rightGrip,
-      rayDirection: syntheticXrState.rayDirection
-    });
+    return createSyntheticLocalAvatarHandFrame(syntheticXrState);
   }
 
   if (frameContext.source !== "xr" || !renderer.xr.isPresenting) {
@@ -5453,6 +5478,7 @@ const mediaSurfaceTestControls = createMediaSurfaceTestControls({
     eye: camera.getWorldPosition(new THREE.Vector3()).toArray(),
     direction: camera.getWorldDirection(new THREE.Vector3()).toArray()
   }),
+  getMirrorRenderState: () => roomMirror?.getRenderState() ?? null,
   setSceneReviewPose: (pose) => {
     const values = [
       pose.position.x,
@@ -5487,9 +5513,8 @@ const mediaSurfaceTestControls = createMediaSurfaceTestControls({
   },
   setSyntheticXrState: (state) => {
     syntheticXrState = state ? {
-      rightController: state.rightController,
-      rightGrip: state.rightGrip ?? state.rightController,
-      rayDirection: state.rayDirection,
+      ...state,
+      rightGrip: state.rightGrip === undefined ? state.rightController : state.rightGrip,
       axes: {
         moveX: state.axes?.moveX ?? 0,
         moveY: state.axes?.moveY ?? 0,
@@ -6594,9 +6619,10 @@ function updateLocalAvatar(delta: number, frameContext: RuntimeFrameContext): vo
     return;
   }
 
-  const headWorldPosition = new THREE.Vector3();
-  camera.getWorldPosition(headWorldPosition);
+  const trackedHead = renderer.xr.isPresenting ? resolveXrViewerPose(pitch, frameContext.xr?.viewerTransform) : null;
+  const headWorldPosition = trackedHead?.position ?? camera.getWorldPosition(new THREE.Vector3());
   const handTargets = getLocalAvatarHandTargets(frameContext);
+  const grip = getFrameLocalAvatarHandFrame(frameContext)?.worldGripOrientations;
   const lipsyncState = {
     mouthAmount: localAvatarController.diagnostics.mouthAmount,
     speakingActive: localAvatarController.diagnostics.speakingActive,
@@ -6624,8 +6650,9 @@ function updateLocalAvatar(delta: number, frameContext: RuntimeFrameContext): vo
   const avatarHeadWorldPosition = useTrackedHead
     ? headWorldPosition
     : resolveNonXrHeadWorldPosition(pose, viewProfile.poseProfile.headHeight);
-  const headYaw = useTrackedHead ? getCameraWorldYaw() : pose.yaw;
-  const headPitch = useTrackedHead ? getCameraWorldPitch() : pose.pitch;
+  const headRotation = trackedHead && new THREE.Euler().setFromQuaternion(trackedHead.orientation, "YXZ");
+  const headYaw = useTrackedHead ? headRotation?.y ?? getCameraWorldYaw() : pose.yaw;
+  const headPitch = useTrackedHead ? headRotation?.x ?? getCameraWorldPitch() : pose.pitch;
 
   localAvatarController.update({
     deltaSeconds: delta,
@@ -6647,6 +6674,8 @@ function updateLocalAvatar(delta: number, frameContext: RuntimeFrameContext): vo
     headPitch,
     leftHand: handTargets.leftHand,
     rightHand: handTargets.rightHand,
+    leftGrip: grip?.left,
+    rightGrip: grip?.right,
     moveX: lastAvatarMove.x,
     moveZ: lastAvatarMove.z,
     turnRate: lastAvatarTurnRate,
@@ -6728,70 +6757,54 @@ function resetAvatarPoseTransportStats(): void {
   debugState.avatarPoseTransport.adaptivePlaybackDelayMs = 100;
 }
 
-function populateAvatarPresetSelect(input: {
-  options: Array<{ avatarId: string; label: string }>;
-  selectedAvatarId: string | null;
-  label: string;
-  status: string;
-  enabled: boolean;
-  onChange?: (() => void) | null;
-}): void {
-  avatarPresetLabel.textContent = input.label;
-  avatarSandboxPanel.hidden = !input.enabled;
-  avatarPresetSelect.replaceChildren();
-  for (const optionConfig of input.options) {
-    const option = document.createElement("option");
-    option.value = optionConfig.avatarId;
-    option.textContent = optionConfig.label;
-    option.selected = optionConfig.avatarId === input.selectedAvatarId;
-    avatarPresetSelect.appendChild(option);
-  }
-  avatarPresetSelect.disabled = !input.enabled || input.options.length === 0;
-  avatarPresetSelect.onchange = input.onChange ?? null;
-  setAvatarSandboxStatus(avatarSandboxStatusEl, input.status);
+function selectLocalAvatarPreset(avatarId: string): void {
+  if (!localAvatarController?.selectAvatar(avatarId)) return;
+  debugState.avatarTransportPreview = null;
+  resetAvatarPoseTransportStats();
+  void reportDiagnostics("local_avatar_preset_changed");
 }
 
 async function bootLocalAvatarPresetSession(input: {
   catalogUrl: string;
   preferredAvatarId?: string;
-  note?: string;
 }): Promise<void> {
-  localAvatarController?.dispose();
-  localAvatarController = null;
-  populateAvatarPresetSelect({
-    options: [],
-    selectedAvatarId: null,
-    label: "Self Avatar",
-    status: "Loading self avatar presets...",
-    enabled: true
-  });
+  disposeLocalAvatarSession();
+  const boot = new AbortController();
+  localAvatarBoot = boot;
   const localAvatarSession = await startLocalAvatarSession({
     catalogUrl: input.catalogUrl,
     renderer,
     scene,
     storage: window.localStorage,
-    preferredAvatarId: input.preferredAvatarId
+    preferredAvatarId: input.preferredAvatarId,
+    signal: boot.signal
   });
+  if (boot.signal.aborted) {
+    localAvatarSession.controller?.dispose();
+    localAvatarSession.assets?.models.dispose();
+    return;
+  }
+  localAvatarBoot = null;
   localAvatarController = localAvatarSession.controller;
+  avatarRoomAssets = localAvatarSession.assets;
+  remoteAvatarRuntime.setAssets(avatarRoomAssets);
   debugState.avatarDebug = localAvatarSession.diagnostics;
   debugState.avatarSnapshot = localAvatarSession.controller?.snapshot ?? null;
   debugState.avatarTransportPreview = null;
   resetAvatarPoseTransportStats();
-  populateAvatarPresetSelect({
-    options: localAvatarSession.presetOptions,
-    selectedAvatarId: localAvatarSession.controller?.selectedAvatarId ?? localAvatarSession.diagnostics.selectedAvatarId,
-    label: "Self Avatar",
-    status: localAvatarSession.statusMessage,
-    enabled: true,
-    onChange: () => {
-      void bootLocalAvatarPresetSession({
-        catalogUrl: input.catalogUrl,
-        preferredAvatarId: avatarPresetSelect.value,
-        note: "local_avatar_preset_changed"
-      });
-    }
-  });
-  await reportDiagnostics(input.note ?? localAvatarSession.note);
+  avatarPicker.setOptions(localAvatarSession.presetOptions);
+  await reportDiagnostics(localAvatarSession.note);
+}
+
+function disposeLocalAvatarSession(): void {
+  localAvatarBoot?.abort();
+  localAvatarBoot = null;
+  localAvatarController?.dispose();
+  localAvatarController = null;
+  avatarPicker.setOptions([]);
+  remoteAvatarRuntime.setAssets(null);
+  avatarRoomAssets?.models.dispose();
+  avatarRoomAssets = null;
 }
 
 function sampleRuntimeFrameContext(deltaSeconds: number, nowMs: number): RuntimeFrameContext {
@@ -8173,6 +8186,7 @@ renderer.domElement.addEventListener("wheel", (event) => {
 }, { passive: false });
 
 window.addEventListener("pointermove", (event) => {
+  if (avatarPicker.open) return;
   updatePointerNdcFromClientPosition(event.clientX, event.clientY);
   if (remoteBrowserPointerActive) {
     pointerMovedSinceDown = true;
@@ -8294,6 +8308,7 @@ window.addEventListener("beforeunload", () => {
   microphonePublicationOperation.invalidate();
   mediaRoomConnection.invalidate();
   mediaSourceUpgrade.invalidate();
+  disposeRoomMirror();
   activeSceneEffects?.dispose();
   sceneSwitches.bind(undefined);
   if (!sessionControlBlocked) void removePresence(apiBaseUrl, roomId, participantId, roomStateAccessToken).catch(() => undefined);
@@ -8313,7 +8328,7 @@ window.addEventListener("beforeunload", () => {
   for (const runtime of imageViewerRuntimes.values()) runtime.close();
   for (const runtime of videoPlayerRuntimes.values()) runtime.close();
   disconnectLocalAudioTrack();
-  localAvatarController?.dispose();
+  disposeLocalAvatarSession();
   clearRoomStateReconnect();
   roomStateClient?.close();
   for (const participantId of remoteAudioNodes.keys()) {
@@ -8327,6 +8342,11 @@ window.addEventListener("beforeunload", () => {
   pbrRoomEnvironment = null;
   void livekitRoom?.disconnect();
 });
+
+function disposeRoomMirror(): void {
+  roomMirror?.dispose();
+  roomMirror = null;
+}
 
 const clock = new THREE.Clock();
 let syncAccumulator = 0;
@@ -8354,7 +8374,8 @@ renderer.setAnimationLoop(() => {
   }
   // The XR menu takes this frame's input when it is open or opens now: locomotion sees a resting sample, drawing stops.
   const xrMenuOwnsInput = xrMenuOwnsFrame(xrMenuState, { presenting: frameContext.source === "xr", menuPressed: frameContext.xr?.menuPressed ?? false });
-  updateMovement(delta, xrMenuOwnsInput ? withoutLocomotionInput(frameContext) : frameContext);
+  const menuOwnsInput = xrMenuOwnsInput || avatarPicker.open;
+  updateMovement(delta, menuOwnsInput ? withoutLocomotionInput(frameContext) : frameContext);
   if (xrMenuOwnsInput) releaseWhiteboardXrDrawInput(frameContext);
   else updateWhiteboardXrDrawInput(frameContext);
   applyBotPose(nowMs / 1000);
@@ -8380,7 +8401,7 @@ renderer.setAnimationLoop(() => {
       }
     });
   }
-  if (!xrMenuOwnsInput && !xrMenuOwnsRay && !updateRemoteBrowserXrInput(frameContext)) {
+  if (!menuOwnsInput && !xrMenuOwnsRay && !updateRemoteBrowserXrInput(frameContext)) {
     updateInteractionRayState(getInteractionFrameInput(frameContext));
   }
   updateSeatMarkerVisuals(nowMs / 1000);
@@ -8457,7 +8478,9 @@ renderer.setAnimationLoop(() => {
 /** The XR menu for this frame; true when it owns the controller ray, so no seat or floor target is resolved. */
 function updateXrMenu(frameContext: RuntimeFrameContext): boolean {
   const seated = getCurrentSeatId() !== null;
-  xrMenuView.setSeated(seated);
+  const avatarOptions = avatarPicker.options;
+  const previousPage = xrMenuState.page;
+  const changedLayout = xrMenuView.setPage(previousPage, seated, avatarOptions);
   let ray: THREE.Ray | null = null;
   let hit: ReturnType<typeof resolveXrMenuHit> = null;
   if (xrMenuState.open) {
@@ -8470,24 +8493,38 @@ function updateXrMenu(frameContext: RuntimeFrameContext): boolean {
     menuPressed: frameContext.xr?.menuPressed ?? false,
     confirm: frameContext.intents.confirmInteraction,
     hoveredAction: hit?.action ?? null,
+    avatarOptions,
     nowMs: frameContext.nowMs
   });
   xrMenuState = step.state;
+  const changedPage = xrMenuState.page !== previousPage;
+  if (changedPage) xrMenuView.setPage(xrMenuState.page, seated, avatarOptions);
   if (step.opened) {
     xrMenuView.placeInFront(camera);
     clearInteractionVisuals();
     const head = camera.getWorldPosition(new THREE.Vector3());
     debugState.xrMenu.head = { x: Number(head.x.toFixed(3)), y: Number(head.y.toFixed(3)), z: Number(head.z.toFixed(3)) };
-    debugState.xrMenu.buttons = xrMenuView.buttonCenters();
   }
   xrMenuView.setVisible(xrMenuState.open);
+  if (xrMenuState.open && (step.opened || changedPage || changedLayout)) {
+    debugState.xrMenu.buttons = xrMenuView.buttonCenters();
+  }
+  const hovered = changedPage ? null : hit?.action ?? null;
   if (xrMenuState.open) {
     const audio = { available: runtimeFlags.audioJoin && (audioMockEnabled || browserMediaCapabilities.audioInput.supported), joined: audioSessionJoined, microphoneEnabled };
-    const labels = Object.fromEntries(XR_MENU_ACTIONS.map((action) => [action, t(xrMenuButtonLabel(action, xrMenuState, audio))])) as Record<XrMenuAction, string>;
-    xrMenuView.render({ title: t("leave.menuTitle"), labels, hovered: hit?.action ?? null, armed: xrMenuState.leaveArmedUntilMs !== null, ray, hitDistance: hit?.distance ?? null });
+    const labels = Object.fromEntries(XR_MENU_ACTIONS.map((action) => [action, t(xrMenuButtonLabel(action, xrMenuState, audio))])) as Record<XrRoomMenuAction, string>;
+    xrMenuView.render({
+      title: t(xrMenuState.page === "avatars" ? "avatar.choose" : "leave.menuTitle"),
+      labels,
+      hovered,
+      selectedAvatarId: localAvatarController?.selectedAvatarId ?? null,
+      armed: xrMenuState.leaveArmedUntilMs !== null,
+      ray,
+      hitDistance: changedPage ? null : hit?.distance ?? null
+    });
   }
   debugState.xrMenu.open = xrMenuState.open;
-  debugState.xrMenu.hovered = hit?.action ?? null;
+  debugState.xrMenu.hovered = hovered;
   debugState.xrMenu.leaveArmed = xrMenuState.leaveArmedUntilMs !== null;
   if (step.command) executeXrMenuCommand(step.command);
   return xrMenuState.open || step.command !== null;
@@ -8497,6 +8534,8 @@ function executeXrMenuCommand(command: XrMenuCommand): void {
   debugState.xrMenu.lastCommand = command.type;
   if (command.type === "stand") {
     standUpFromCurrentSeat();
+  } else if (command.type === "select_avatar") {
+    selectLocalAvatarPreset(command.avatarId);
   } else if (command.type === "end_xr_session") {
     // Back to the screen only: the session ends, the room, media and presence stay.
     void currentXrSession?.end().catch(() => undefined);
@@ -8648,8 +8687,7 @@ async function main(): Promise<void> {
     elements: avatarElements,
     sandboxEntryPoint: avatarCatalogUrl
   });
-  localAvatarController?.dispose();
-  localAvatarController = null;
+  disposeLocalAvatarSession();
   avatarPresetSelect.onchange = null;
   if (!avatarSandboxEnabled) {
     avatarSandboxPanel.hidden = true;
@@ -8760,6 +8798,9 @@ async function main(): Promise<void> {
     syncSceneSounds();
     if (activeSceneBundleRoot) sceneFrameReadiness.sceneAttached();
     const anchors = sceneResult.sceneManifest?.anchors;
+    if (activeSceneBundleRoot && anchors?.mirror && !sessionControlBlocked && !spaceLeaving) {
+      roomMirror = createRoomMirror(scene, anchors.mirror);
+    }
     setSceneSeatAnchors(anchors?.seatAnchors ?? [], anchors?.teleportFloorY ?? 0, anchors?.floorAreas, anchors?.floorLinks);
     configureRuntimeMediaSurfaces(sceneResult.sceneManifest?.mediaSurfaces);
     syncSeatStateFromOccupancy();
@@ -8862,6 +8903,7 @@ async function main(): Promise<void> {
   if (sessionControlBlocked) return;
   vrButton = createControlledVrButton();
   renderer.xr.addEventListener("sessionstart", () => {
+    avatarPicker.close();
     currentXrSession = renderer.xr.getSession();
     seatView.reset();
     lastAppliedSeatLockId = null;

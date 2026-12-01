@@ -42,6 +42,15 @@
       <p id="session-upgrade-message"></p>
       <button id="session-upgrade-reload" type="button" data-i18n="upgrade.reload">Update and rejoin</button>
     </dialog>
+    <dialog id="avatar-picker" aria-labelledby="avatar-picker-title">
+      <header>
+        <h2 id="avatar-picker-title" data-i18n="avatar.choose">Choose avatar</h2>
+        <form method="dialog">
+          <button type="submit" data-i18n="leave.close">Close</button>
+        </form>
+      </header>
+      <div id="avatar-picker-options"></div>
+    </dialog>
     <div id="app">
       <section id="guest-onboarding" class="guest-onboarding" hidden aria-labelledby="guest-onboarding-title">
         <div class="guest-onboarding-card">
@@ -111,6 +120,7 @@
             <span id="meeting-self-role" hidden></span>
           </div>
           <div id="meeting-scene-actions">
+            <button id="open-avatar-picker" type="button" aria-haspopup="dialog" aria-controls="avatar-picker" data-i18n="avatar.choose" hidden>Choose avatar</button>
             <button id="stand-up" type="button" hidden data-i18n="audio.standUp">Stand up</button>
           </div>
         </header>

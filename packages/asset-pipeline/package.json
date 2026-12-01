@@ -14,14 +14,17 @@
     "vrata-asset-validate": "./bin/vrata.mjs"
   },
   "dependencies": {
-    "@vrata/shared-types": "workspace:*"
+    "@gltf-transform/core": "4.5.1",
+    "@jsquash/webp": "1.5.0",
+    "@vrata/shared-types": "workspace:*",
+    "gltf-validator": "2.0.0-dev.3.10"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "lint": "tsc -p tsconfig.json --noEmit",
     "scenes:validate": "node dist/cli.js scenes validate",
     "validate:sample": "node dist/cli.js --file sample.glb --ext .glb --size-mb 12",
-    "validate:avatars": "node dist/cli.js --avatar-catalog ../../apps/runtime-web/public/assets/avatars/catalog.v1.json --avatar-recipes ../../apps/runtime-web/public/assets/avatars/avatar-recipes.v1.json",
+    "validate:avatars": "node dist/cli.js --avatar-release --avatar-catalog ../../apps/runtime-web/public/assets/avatars/catalog.v1.json --avatar-recipes ../../apps/runtime-web/public/assets/avatars/avatar-recipes.v1.json",
     "test": "node --test dist/**/*.test.js",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   }

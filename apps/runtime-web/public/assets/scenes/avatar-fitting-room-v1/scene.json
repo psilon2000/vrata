@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "sceneId": "avatar-fitting-room-v1",
+  "label": "Avatar Fitting Room",
+  "source": "Original Vrata fitting studio 1.1.0",
+  "glbPath": "scene.glb",
+  "renderMode": "clean",
+  "renderProfile": "baked-pbr-v1",
+  "preview": "preview.webp",
+  "bounds": {
+    "width": 5.4,
+    "height": 2.85,
+    "depth": 5.6
+  },
+  "spawnPoints": [
+    {
+      "id": "main",
+      "position": {
+        "x": -0.27,
+        "y": 0,
+        "z": 0.24
+      },
+      "yaw": 0
+    }
+  ],
+  "anchors": {
+    "teleportFloorY": 0,
+    "floorAreas": [
+      {
+        "minX": -2.53,
+        "maxX": 2.53,
+        "minZ": -2.58,
+        "maxZ": -0.05,
+        "y": 0
+      },
+      {
+        "minX": -2.53,
+        "maxX": 0.52,
+        "minZ": -0.05,
+        "maxZ": 0.91,
+        "y": 0
+      },
+      {
+        "minX": 1.46,
+        "maxX": 2.53,
+        "minZ": -0.05,
+        "maxZ": 0.91,
+        "y": 0
+      },
+      {
+        "minX": -2.53,
+        "maxX": 2.53,
+        "minZ": 0.91,
+        "maxZ": 2.55,
+        "y": 0
+      }
+    ],
+    "seatAnchors": [
+      {
+        "id": "fitting-bench",
+        "label": "Fitting bench",
+        "position": {
+          "x": 0.99,
+          "y": 0,
+          "z": 0.43
+        },
+        "yaw": 0.33,
+        "seatHeight": 0.46,
+        "radius": 0.34,
+        "eyeHeight": 0.77,
+        "exit": {
+          "x": 0.3,
+          "y": 0,
+          "z": 0.13
+        }
+      }
+    ],
+    "mirror": {
+      "position": {
+        "x": -0.09,
+        "y": 1.36,
+        "z": -2.733
+      },
+      "normal": {
+        "x": 0,
+        "y": 0,
+        "z": 1
+      },
+      "widthM": 2.78,
+      "heightM": 1.96
+    }
+  },
+  "mediaSurfaces": [
+    {
+      "surfaceId": "debug-main",
+      "kind": "wall",
+      "label": "Review screen",
+      "widthM": 0.913,
+      "heightM": 0.514,
+      "transform": {
+        "x": 1.16,
+        "y": 1.49,
+        "z": 2.735,
+        "yaw": 3.141592653589793
+      }
+    }
+  ],
+  "rights": {
+    "owner": "Vrata",
+    "license": "internal-original",
+    "sourceAssets": [
+      {
+        "id": "fitting-studio-original",
+        "type": "mesh",
+        "author": "Vrata",
+        "licenseRef": "LICENSES.md"
+      }
+    ]
+  }
+}

@@ -27,6 +27,63 @@
 #session-upgrade-draft-list textarea { width: 100%; resize: vertical; }
 #session-upgrade-drafts { margin-top: 16px; }
 
+#avatar-picker {
+  width: min(480px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+#avatar-picker::backdrop { background: rgb(4 7 13 / 55%); }
+#avatar-picker header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+#avatar-picker h2 { margin: 0; font-size: 1.2rem; }
+#avatar-picker header button { min-height: 44px; }
+#avatar-picker-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 78px), 1fr)); gap: 8px; }
+
+#avatar-picker .avatar-card {
+  display: grid;
+  position: relative;
+  justify-items: center;
+  min-width: 0;
+  padding: 6px;
+  gap: 4px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+
+.avatar-card-preview {
+  display: grid;
+  position: relative;
+  place-items: center;
+  width: 100%;
+  max-width: 100px;
+  aspect-ratio: 1;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #1a3650;
+  font-size: 1.5rem;
+}
+
+.avatar-card-preview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+#avatar-picker .avatar-card[aria-pressed="true"] { border-color: var(--accent); }
+#avatar-picker .avatar-card[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+  background: var(--accent);
+}
+#avatar-picker button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+
 * {
   box-sizing: border-box;
 }
@@ -590,7 +647,7 @@ canvas {
     overflow: visible;
   }
   #meeting-shell[data-low-viewport]:has(#meeting-notes:not([hidden])) .meeting-header { margin: 0; }
-  #meeting-shell[data-low-viewport]:has(#meeting-notes:not([hidden])) .meeting-identity { display: none; }
+  #meeting-shell[data-low-viewport]:has(#meeting-notes:not([hidden])) :is(.meeting-identity, #open-avatar-picker) { display: none; }
   #meeting-shell[data-low-viewport] #notes-editor { min-height: 72px; }
 }
 

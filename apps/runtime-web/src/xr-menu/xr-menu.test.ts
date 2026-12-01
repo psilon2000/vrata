@@ -54,6 +54,25 @@ test("leaving the space takes a second press within the confirmation time", () =
   assert.equal(reopened.state.leaveArmedUntilMs, null, "closing the menu disarms leaving");
 });
 
+test("the avatar page accepts only catalog cards and closes on selection without leaving XR", () => {
+  const avatarOptions = [{ avatarId: "preset-02", label: "Orbit" }];
+  const opened = run([{ menuPressed: true }, {}, { confirm: true, hoveredAction: "avatars", avatarOptions }]).state;
+  assert.equal(opened.page, "avatars");
+  assert.equal(xrMenuOwnsFrame(opened, idle), true);
+  for (const hoveredAction of ["stand", "leave", "avatar:missing"] as const) {
+    const invalid = stepXrMenu(opened, { ...idle, confirm: true, hoveredAction, avatarOptions, seated: true });
+    assert.equal(invalid.command, null);
+    assert.equal(invalid.state.open, true);
+  }
+  const chosen = stepXrMenu(opened, { ...idle, confirm: true, hoveredAction: "avatar:preset-02", avatarOptions });
+  assert.deepEqual(chosen.command, { type: "select_avatar", avatarId: "preset-02" });
+  assert.equal(chosen.state.open, false);
+  assert.equal(chosen.state.page, "room");
+  assert.equal(stepXrMenu(opened, { ...idle, confirm: true, hoveredAction: "close", avatarOptions }).state.open, false);
+  const unavailable = run([{ menuPressed: true }, {}, { confirm: true, hoveredAction: "avatars" }]);
+  assert.equal(unavailable.state.page, "room");
+});
+
 test("the menu owns the input of the frame where B/Y opens it, while it is open and on the frame it closes", () => {
   const closed = createXrMenuState();
   assert.equal(xrMenuOwnsFrame(closed, { presenting: true, menuPressed: false }), false);

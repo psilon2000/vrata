@@ -61,6 +61,7 @@ export interface RuntimeTestApi {
   teleportToFloor: (x: number, z: number) => boolean;
   forceXrInteractionAtSeat: (seatId: string) => boolean;
   getSceneReviewCamera: () => { eye: number[]; direction: number[] };
+  getMirrorRenderState: () => { passes: number; views: number; targets: number; width: number; height: number } | null;
   setSceneReviewPose: (pose: {
     position: { x: number; y: number; z: number };
     yaw: number;
@@ -74,6 +75,9 @@ export interface RuntimeTestApi {
   setSyntheticXrState: (state: {
     rightController: { x: number; y: number; z: number };
     rightGrip?: { x: number; y: number; z: number } | null;
+    leftGrip?: { x: number; y: number; z: number } | null;
+    leftGripOrientation?: import("../avatar/avatar-xr-hands.js").AvatarHandOrientation;
+    rightGripOrientation?: import("../avatar/avatar-xr-hands.js").AvatarHandOrientation;
     rayDirection: { x: number; y: number; z: number };
     axes?: { moveX?: number; moveY?: number; turnX?: number; turnY?: number };
     triggerPressed?: boolean;

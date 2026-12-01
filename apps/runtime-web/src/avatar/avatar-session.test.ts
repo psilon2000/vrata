@@ -79,6 +79,7 @@ test("startLocalAvatarSession creates local avatar controller from procedural ca
           avatarId: "preset-01",
           label: "Preset 1",
           recipeId: "preset-01",
+          thumbnailUrl: "thumbs/preset-01.webp",
           validation: {
             triangleCount: 12000,
             materialCount: 1,
@@ -119,8 +120,11 @@ test("startLocalAvatarSession creates local avatar controller from procedural ca
     assert.equal(result.controller?.selectedAvatarId, "preset-01");
     assert.equal(result.diagnostics.state, "loaded");
     assert.equal(result.note, "local_avatar_ready");
-    assert.equal(result.presetOptions.length, 1);
-    assert.equal(result.presetOptions[0]?.avatarId, "preset-01");
+    assert.deepEqual(result.presetOptions, [{
+      avatarId: "preset-01",
+      label: "Preset 1",
+      thumbnailUrl: "https://example.com/assets/avatars/thumbs/preset-01.webp"
+    }]);
     assert.equal(scene.children.includes(result.controller!.root), true);
     result.controller?.update({
       deltaSeconds: 0.25,

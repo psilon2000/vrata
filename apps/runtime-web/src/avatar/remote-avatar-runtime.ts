@@ -1,6 +1,9 @@
 import * as THREE from "three";
 
-import { applyProceduralMouthState, createProceduralAvatarHead } from "./avatar-instance.js";
+import { applyProceduralMouthState, computeAvatarBlink, createProceduralAvatarHead } from "./avatar-instance.js";
+import { createAvatarModelSlot, type AvatarRoomAssets } from "./avatar-model-slot.js";
+import { readWorldGrip, rootRelativeGrip } from "./avatar-grip.js";
+import { disposeSceneObject } from "../scene-dispose.js";
 import type { AvatarLipsyncSourceState, AvatarLipsyncState } from "./avatar-lipsync.js";
 import { createAvatarPoseBuffer, pushAvatarPoseFrame, pruneAvatarPoseBuffer, sampleAvatarPoseBuffer, type AvatarPoseBuffer } from "./avatar-pose-buffer.js";
 import { resolveSeatRootPosition } from "./avatar-seating.js";
@@ -75,6 +78,12 @@ export interface RemoteAvatarDebugState {
     poseAgeMs: number | null;
     playbackDelayMs: number;
     mouthAmount: number;
+    renderedModel: {
+      avatarId: string;
+      mouthAmount: number;
+      left: THREE.QuaternionTuple | null;
+      right: THREE.QuaternionTuple | null;
+    } | null;
     speakingActive: boolean;
     lipsyncSourceState: AvatarLipsyncSourceState | null;
   }>;
@@ -102,6 +111,13 @@ interface RemoteAvatarEntity {
   mouth: THREE.Mesh;
   leftHand: THREE.Mesh;
   rightHand: THREE.Mesh;
+  hair: THREE.Mesh;
+  status: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+  model: ReturnType<typeof createAvatarModelSlot>;
+  modelRoot: THREE.Group;
+  selectedId: string | null;
+  renderedModel: RemoteAvatarDebugState["remoteAvatarParticipants"][number]["renderedModel"];
+  animationElapsedSeconds: number;
 }
 
 interface RemoteAvatarMotion {
@@ -119,7 +135,7 @@ function makeBody(bodyGeometry: THREE.BufferGeometry, color: number): THREE.Mesh
   return new THREE.Mesh(bodyGeometry, new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.08 }));
 }
 
-function makeHeadVisual(headGeometry: THREE.BufferGeometry, color: number): { head: THREE.Mesh; mouth: THREE.Mesh } {
+function makeHeadVisual(headGeometry: THREE.BufferGeometry, color: number) {
   const headVisual = createProceduralAvatarHead({
     skinColor: color,
     accentColor: 0x4f6a8a
@@ -132,10 +148,7 @@ function makeHeadVisual(headGeometry: THREE.BufferGeometry, color: number): { he
     headMaterial.roughness = 0.3;
     headMaterial.metalness = 0.05;
   }
-  return {
-    head: headVisual.head,
-    mouth: headVisual.mouth
-  };
+  return headVisual;
 }
 
 function makeHand(color: number): THREE.Mesh {
@@ -173,12 +186,6 @@ function smoothingAlphaForDelta(baseAlphaAt60Hz: number, deltaSeconds: number): 
   }
   const normalizedDeltaSeconds = THREE.MathUtils.clamp(deltaSeconds, 1 / 240, 0.1);
   return THREE.MathUtils.clamp(1 - Math.pow(1 - baseAlphaAt60Hz, normalizedDeltaSeconds * 60), 0, 1);
-}
-
-function yawFromQuaternion(rotation: { qx: number; qy: number; qz: number; qw: number }): number {
-  const sinyCosp = 2 * (rotation.qw * rotation.qy + rotation.qx * rotation.qz);
-  const cosyCosp = 1 - 2 * (rotation.qy * rotation.qy + rotation.qz * rotation.qz);
-  return Math.atan2(sinyCosp, cosyCosp);
 }
 
 function eulerFromQuaternion(rotation: { qx: number; qy: number; qz: number; qw: number }): { yaw: number; pitch: number } {
@@ -268,46 +275,50 @@ export function resolveRemoteBodyShape(input: {
 }
 
 function resolveInterpolatedPose(sample: ReturnType<typeof sampleAvatarPoseBuffer>, renderAtMs: number): CompactPoseFrame | null {
-  if (sample.previous && sample.next && sample.next.sentAtMs > sample.previous.sentAtMs) {
+  const { previous, next, latest } = sample;
+  if (previous && next && next.sentAtMs > previous.sentAtMs) {
     const alpha = THREE.MathUtils.clamp(
-      (renderAtMs - sample.previous.sentAtMs) / (sample.next.sentAtMs - sample.previous.sentAtMs),
+      (renderAtMs - previous.sentAtMs) / (next.sentAtMs - previous.sentAtMs),
       0,
       1
     );
+    const nearest = alpha < 0.5 ? previous : next;
+    const hand = (side: "leftHand" | "rightHand") => {
+      const previousGrip = readWorldGrip(previous, side);
+      const nextGrip = readWorldGrip(next, side);
+      const grip = previousGrip && nextGrip ? previousGrip.slerp(nextGrip, alpha) : null;
+      return {
+        ...nearest[side],
+        ...lerpPosePoint(previous[side], next[side], alpha),
+        ...(grip ? { qx: grip.x, qy: grip.y, qz: grip.z, qw: grip.w } : {})
+      };
+    };
     return {
-      ...sample.next,
+      ...next,
       sentAtMs: renderAtMs,
+      flags: nearest.flags,
       root: {
-        ...sample.next.root,
-        ...lerpPosePoint(sample.previous.root, sample.next.root, alpha),
-        yaw: THREE.MathUtils.lerp(sample.previous.root.yaw, sample.next.root.yaw, alpha),
-        vx: THREE.MathUtils.lerp(sample.previous.root.vx, sample.next.root.vx, alpha),
-        vz: THREE.MathUtils.lerp(sample.previous.root.vz, sample.next.root.vz, alpha)
+        ...next.root,
+        ...lerpPosePoint(previous.root, next.root, alpha),
+        yaw: lerpAngleRadians(previous.root.yaw, next.root.yaw, alpha),
+        vx: THREE.MathUtils.lerp(previous.root.vx, next.root.vx, alpha),
+        vz: THREE.MathUtils.lerp(previous.root.vz, next.root.vz, alpha)
       },
       head: {
-        ...sample.next.head,
-        ...lerpPosePoint(sample.previous.head, sample.next.head, alpha)
+        ...next.head,
+        ...lerpPosePoint(previous.head, next.head, alpha)
       },
-      leftHand: {
-        ...sample.next.leftHand,
-        ...lerpPosePoint(sample.previous.leftHand, sample.next.leftHand, alpha),
-        gesture: alpha < 0.5 ? sample.previous.leftHand.gesture : sample.next.leftHand.gesture
-      },
-      rightHand: {
-        ...sample.next.rightHand,
-        ...lerpPosePoint(sample.previous.rightHand, sample.next.rightHand, alpha),
-        gesture: alpha < 0.5 ? sample.previous.rightHand.gesture : sample.next.rightHand.gesture
-      },
+      leftHand: hand("leftHand"),
+      rightHand: hand("rightHand"),
       locomotion: {
-        mode: alpha < 0.5 ? sample.previous.locomotion.mode : sample.next.locomotion.mode,
-        speed: THREE.MathUtils.lerp(sample.previous.locomotion.speed, sample.next.locomotion.speed, alpha),
-        angularVelocity: THREE.MathUtils.lerp(sample.previous.locomotion.angularVelocity, sample.next.locomotion.angularVelocity, alpha)
+        mode: nearest.locomotion.mode,
+        speed: THREE.MathUtils.lerp(previous.locomotion.speed, next.locomotion.speed, alpha),
+        angularVelocity: THREE.MathUtils.lerp(previous.locomotion.angularVelocity, next.locomotion.angularVelocity, alpha)
       }
     };
   }
 
-  const latest = sample.latest;
-  if (!latest) {
+  if (!latest || renderAtMs - latest.sentAtMs > 320) {
     return null;
   }
   if (sample.previous && latest.sentAtMs > sample.previous.sentAtMs && renderAtMs > latest.sentAtMs) {
@@ -327,7 +338,7 @@ function resolveInterpolatedPose(sample: ReturnType<typeof sampleAvatarPoseBuffe
       root: {
         ...latest.root,
         ...extrapolatePoint(sample.previous.root, latest.root),
-        yaw: latest.root.yaw + (latest.root.yaw - sample.previous.root.yaw) * extrapolationAlpha,
+        yaw: lerpAngleRadians(sample.previous.root.yaw, latest.root.yaw, 1 + extrapolationAlpha),
         vx: latest.root.vx + (latest.root.vx - sample.previous.root.vx) * extrapolationAlpha,
         vz: latest.root.vz + (latest.root.vz - sample.previous.root.vz) * extrapolationAlpha
       },
@@ -352,9 +363,6 @@ function resolveInterpolatedPose(sample: ReturnType<typeof sampleAvatarPoseBuffe
       }
     };
   }
-  if (renderAtMs - latest.sentAtMs > 320) {
-    return null;
-  }
   return latest;
 }
 
@@ -369,6 +377,7 @@ export function createRemoteAvatarRuntime(input: {
   const remoteAvatars = new Map<string, RemoteAvatarEntity>();
   const remoteMotionTracks = new Map<string, RemoteAvatarMotion>();
   const remoteAvatarParticipants = new Map<string, RemoteAvatarParticipantModel>();
+  let assets: AvatarRoomAssets | null = null;
   if (!input.bodyGeometry.boundingBox) input.bodyGeometry.computeBoundingBox();
   const bodyExtent: RemoteBodyExtent = {
     minY: input.bodyGeometry.boundingBox!.min.y,
@@ -424,14 +433,27 @@ export function createRemoteAvatarRuntime(input: {
     let entity = remoteAvatars.get(participant.participantId);
     if (!entity) {
       const body = makeBody(input.bodyGeometry, participant.activeMedia.audio ? 0x5fc8ff : 0xbfd8ee);
-      const headVisual = makeHeadVisual(input.headGeometry, 0xf6fbff);
-      const head = headVisual.head;
-      const mouth = headVisual.mouth;
+      const { head, hair, mouth } = makeHeadVisual(input.headGeometry, 0xf6fbff);
       const leftHand = makeHand(0xf2b3a0);
       const rightHand = makeHand(0xf2b3a0);
-      input.scene.add(body, head, leftHand, rightHand);
-      entity = { body, head, mouth, leftHand, rightHand };
+      const status = new THREE.Mesh(
+        new THREE.RingGeometry(0.28, 0.31, 32),
+        new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide })
+      );
+      status.rotation.x = -Math.PI / 2;
+      status.visible = false;
+      const modelRoot = new THREE.Group();
+      modelRoot.name = `remote-avatar:${participant.participantId}`;
+      input.scene.add(body, head, leftHand, rightHand, status, modelRoot);
+      entity = {
+        body, head, hair, mouth, leftHand, rightHand, status, modelRoot,
+        model: createAvatarModelSlot(modelRoot),
+        selectedId: null,
+        renderedModel: null,
+        animationElapsedSeconds: (remoteAvatars.size * 0.7) % 4
+      };
       remoteAvatars.set(participant.participantId, entity);
+      selectAvatar(entity, remoteAvatarParticipants.get(participant.participantId)?.reliableState?.avatarId ?? null);
       const root = normalizePoseTransform(participant.rootTransform);
       const bodyTransform = normalizePoseTransform(participant.bodyTransform, { x: root.x, y: 0.92, z: root.z, yaw: root.yaw });
       const headTransform = normalizePoseTransform(participant.headTransform, { x: root.x, y: 1.58, z: root.z, yaw: root.yaw, pitch: 0 });
@@ -442,6 +464,39 @@ export function createRemoteAvatarRuntime(input: {
       });
     }
     return entity;
+  }
+
+  function selectAvatar(entity: RemoteAvatarEntity, avatarId: string | null): void {
+    const preset = assets?.presets.find((candidate) => candidate.preset.avatarId === avatarId);
+    entity.selectedId = preset?.preset.avatarId ?? null;
+    entity.renderedModel = null;
+    const palette = preset?.recipe.palette;
+    const bodyMaterial = entity.body.material as THREE.MeshStandardMaterial;
+    bodyMaterial.color.set(palette?.primary ?? 0xbfd8ee);
+    bodyMaterial.emissiveIntensity = 0;
+    (entity.head.material as THREE.MeshStandardMaterial).color.set(palette?.skin ?? 0xf6fbff);
+    (entity.hair.material as THREE.MeshStandardMaterial).color.set(palette?.accent ?? 0x4f6a8a);
+    for (const hand of [entity.leftHand, entity.rightHand]) {
+      (hand.material as THREE.MeshStandardMaterial).color.set(palette?.accent ?? 0xf2b3a0);
+    }
+    entity.model.select(preset, assets?.models);
+  }
+
+  function removeRemoteAvatar(entity: RemoteAvatarEntity): void {
+    entity.model.clear();
+    entity.modelRoot.removeFromParent();
+    // Body and head geometries belong to the room and are used by all fallback meshes.
+    (entity.body.material as THREE.Material).dispose();
+    (entity.head.material as THREE.Material).dispose();
+    entity.body.removeFromParent();
+    entity.head.removeFromParent();
+    for (const object of [entity.mouth, entity.hair, entity.leftHand, entity.rightHand, entity.status]) {
+      disposeSceneObject(object);
+    }
+  }
+
+  function modelOriginY(rootY: number, seatCushionY: number | null, extent: RemoteBodyExtent): number {
+    return seatCushionY === null ? rootY : seatCushionY - extent.minY;
   }
 
   function syncDebugState(debugState: RemoteAvatarDebugState): void {
@@ -480,10 +535,15 @@ export function createRemoteAvatarRuntime(input: {
         const debugRoot = poseFrame
           ? { x: poseFrame.root.x, y: poseFrame.root.y, z: poseFrame.root.z, yaw: poseFrame.root.yaw }
           : root;
+        const seatCushionY = resolveSeatCushionY(participant.reliableState);
+        const model = entity?.model.instance;
+        const extent = model?.bodyExtent;
         const debugBody = poseFrame
           ? {
             x: poseFrame.root.x,
-            y: resolveBodyShape(participant, poseFrame.root.y, poseFrame.head.y).centerY,
+            y: extent
+              ? modelOriginY(poseFrame.root.y, seatCushionY, extent) + (extent.minY + extent.maxY) / 2
+              : resolveBodyShape(participant, poseFrame.root.y, poseFrame.head.y).centerY,
             z: poseFrame.root.z,
             yaw: poseFrame.root.yaw
           }
@@ -498,7 +558,7 @@ export function createRemoteAvatarRuntime(input: {
           : head;
         const playbackDelayMs = resolvePlaybackDelayMs(participant.poseBuffer.recommendedPlaybackDelayMs, participant.reliableState?.inputMode ?? null);
         const captureTimeMs = presence ? getPresenceCaptureTime(presence.updatedAt, nowMs) : participant.poseFrame?.sentAtMs ?? nowMs;
-        const seatCushionY = resolveSeatCushionY(participant.reliableState);
+        const modelPosition = model?.group.visible ? entity?.modelRoot.position : undefined;
         return {
           participantId: participant.participantId,
           mode: presence?.mode ?? "desktop",
@@ -535,7 +595,14 @@ export function createRemoteAvatarRuntime(input: {
           appliedRootYaw: roundNumber(entity?.body.rotation.y ?? root.yaw),
           appliedHeadYaw: roundNumber(entity?.head.rotation.y ?? head.yaw),
           seatCushionY: seatCushionY === null ? null : roundNumber(seatCushionY),
-          renderedBody: entity
+          renderedBody: modelPosition && extent ? {
+            x: roundNumber(modelPosition.x),
+            y: roundNumber(modelPosition.y + (extent.minY + extent.maxY) / 2),
+            z: roundNumber(modelPosition.z),
+            bottomY: roundNumber(modelPosition.y + extent.minY),
+            topY: roundNumber(modelPosition.y + extent.maxY),
+            visible: entity?.modelRoot.parent === input.scene
+          } : entity
             ? {
               x: roundNumber(entity.body.position.x),
               y: roundNumber(entity.body.position.y),
@@ -567,6 +634,7 @@ export function createRemoteAvatarRuntime(input: {
           poseAgeMs: participant.poseFrame ? Math.max(0, Date.now() - participant.poseFrame.sentAtMs) : null,
           playbackDelayMs: resolvePlaybackDelayMs(participant.poseBuffer.recommendedPlaybackDelayMs, participant.reliableState?.inputMode ?? null),
           mouthAmount: Number(participant.lipsync.mouthAmount.toFixed(3)),
+          renderedModel: entity?.renderedModel ?? null,
           speakingActive: participant.lipsync.speakingActive,
           lipsyncSourceState: participant.lipsync.sourceState
         };
@@ -576,6 +644,13 @@ export function createRemoteAvatarRuntime(input: {
   }
 
   return {
+    setAssets(next: AvatarRoomAssets | null): void {
+      if (assets === next) return;
+      assets = next;
+      for (const [id, entity] of remoteAvatars) {
+        selectAvatar(entity, remoteAvatarParticipants.get(id)?.reliableState?.avatarId ?? null);
+      }
+    },
     getAudioTarget(participantId: string): THREE.Vector3 | null {
       const entity = remoteAvatars.get(participantId);
       return entity?.head.position ?? entity?.body.position ?? null;
@@ -590,10 +665,6 @@ export function createRemoteAvatarRuntime(input: {
         model.presenceSeen = true;
         model.presenceState = person;
         const entity = ensureRemoteAvatar(person);
-        const bodyMaterial = entity.body.material;
-        if (bodyMaterial instanceof THREE.MeshStandardMaterial) {
-          bodyMaterial.color.setHex(person.activeMedia.audio ? 0x5fc8ff : 0xbfd8ee);
-        }
         const current = remoteMotionTracks.get(person.participantId) ?? { root: createMotionTrack(), body: createMotionTrack(), head: createMotionTrack() };
         const nowMs = Date.now();
         const capturedAtMs = getPresenceCaptureTime(person.updatedAt, nowMs);
@@ -626,7 +697,7 @@ export function createRemoteAvatarRuntime(input: {
       }
       for (const [id, mesh] of remoteAvatars.entries()) {
         if (!activeIds.has(id)) {
-          input.scene.remove(mesh.body, mesh.head, mesh.leftHand, mesh.rightHand);
+          removeRemoteAvatar(mesh);
           remoteAvatars.delete(id);
           remoteMotionTracks.delete(id);
           remoteAvatarParticipants.delete(id);
@@ -636,7 +707,11 @@ export function createRemoteAvatarRuntime(input: {
     },
     ingestReliableState(state: RemoteAvatarReliableStateView, debugState: RemoteAvatarDebugState): void {
       if (state.participantId === input.localParticipantId) return;
-      ensureParticipantModel(state.participantId).reliableState = state;
+      const participant = ensureParticipantModel(state.participantId);
+      const previousId = participant.reliableState?.avatarId;
+      participant.reliableState = state;
+      const entity = remoteAvatars.get(state.participantId);
+      if (entity && state.avatarId !== previousId) selectAvatar(entity, state.avatarId);
       syncDebugState(debugState);
     },
     ingestPoseFrame(participantId: string, frame: CompactPoseFrame, debugState: RemoteAvatarDebugState): void {
@@ -682,23 +757,20 @@ export function createRemoteAvatarRuntime(input: {
         const rootSample = sampleMotion(tracks.root, renderAtMs);
         const reliableState = participant?.reliableState ?? null;
         const lipsync = participant?.lipsync ?? { mouthAmount: 0, speakingActive: false, sourceState: "idle" as const };
-        const bodyYOffset = resolveRemoteBodyY(reliableState?.inputMode ?? null);
         if (participant) {
           pruneAvatarPoseBuffer(participant.poseBuffer, nowMs);
         }
         const poseFrame = participant ? resolveInterpolatedPose(sampleAvatarPoseBuffer(participant.poseBuffer, renderAtMs), renderAtMs) : null;
-        const bodyMaterial = entity.body.material;
-        if (bodyMaterial instanceof THREE.MeshStandardMaterial) {
-          const color = reliableState?.inputMode === "mobile"
-            ? 0xffc857
-            : reliableState?.inputMode === "vr-controller" || reliableState?.inputMode === "vr-hand"
-              ? 0x8be9fd
-              : reliableState?.audioActive
-                ? 0x5fc8ff
-                : 0xbfd8ee;
-          bodyMaterial.color.setHex(color);
-          bodyMaterial.emissive.setHex(lipsync.speakingActive ? 0x193247 : 0x000000);
-          bodyMaterial.emissiveIntensity = lipsync.speakingActive ? 0.35 : 0;
+        const mode = reliableState?.inputMode ?? participant?.presenceState?.mode;
+        const audioActive = reliableState?.audioActive ?? participant?.presenceState?.activeMedia.audio ?? false;
+        const color = mode === "mobile" ? 0xffc857
+          : mode === "vr-controller" || mode === "vr-hand" || mode === "vr" ? 0x8be9fd
+          : audioActive ? 0x5fc8ff : 0xbfd8ee;
+        if (!entity.selectedId) {
+          const material = entity.body.material as THREE.MeshStandardMaterial;
+          material.color.setHex(color);
+          material.emissive.setHex(lipsync.speakingActive ? 0x193247 : 0x000000);
+          material.emissiveIntensity = lipsync.speakingActive ? 0.35 : 0;
         }
         applyProceduralMouthState(entity.mouth, lipsync.mouthAmount);
         entity.mouth.visible = true;
@@ -726,11 +798,12 @@ export function createRemoteAvatarRuntime(input: {
           }
         } else {
           if (bodySample && headSample) {
-            const fallbackBodyY = participant ? participant.poseFrame?.frame.root.y ?? entity.body.position.y : entity.body.position.y;
-            const bodyShape = resolveBodyShape(participant, fallbackBodyY, participant?.poseFrame?.frame.head.y ?? entity.head.position.y);
+            const fallbackRootY = participant?.presenceState?.rootTransform?.y ?? 0;
+            const fallbackHeadY = participant?.presenceState?.headTransform?.y ?? 1.58;
+            const bodyShape = resolveBodyShape(participant, fallbackRootY, fallbackHeadY);
             entity.body.position.lerp(new THREE.Vector3(bodySample.x, bodyShape.centerY, bodySample.z), fallbackBodyAlpha);
             entity.body.scale.y = THREE.MathUtils.lerp(entity.body.scale.y, bodyShape.scaleY, fallbackBodyAlpha);
-            entity.head.position.lerp(new THREE.Vector3(headSample.x, 1.58, headSample.z), fallbackPoseAlpha);
+            entity.head.position.lerp(new THREE.Vector3(headSample.x, fallbackHeadY, headSample.z), fallbackPoseAlpha);
             entity.body.rotation.x = 0;
             entity.body.rotation.z = 0;
             const fallbackBodyYaw = rootSample?.yaw ?? bodySample.yaw ?? Math.atan2(headSample.x - bodySample.x, headSample.z - bodySample.z);
@@ -746,12 +819,50 @@ export function createRemoteAvatarRuntime(input: {
           entity.leftHand.visible = participant?.leftHandVisible ?? false;
           entity.rightHand.visible = participant?.rightHandVisible ?? false;
         }
+
+        const model = entity.model.instance;
+        const seatCushionY = resolveSeatCushionY(reliableState);
+        const rootY = poseFrame?.root.y ?? participant?.presenceState?.rootTransform?.y ?? 0;
+        entity.body.visible = entity.head.visible = !model;
+        entity.status.visible = Boolean(entity.selectedId);
+        entity.status.material.color.setHex(color);
+        entity.status.material.opacity = lipsync.speakingActive ? 0.95 : audioActive ? 0.55 : 0.22;
+        entity.status.position.set(entity.body.position.x, (seatCushionY ?? rootY) + 0.015, entity.body.position.z);
+        if (!model) continue;
+        entity.leftHand.visible = entity.rightHand.visible = false;
+
+        const modelY = modelOriginY(rootY, seatCushionY, model.bodyExtent);
+        const rootYaw = entity.body.rotation.y;
+        const drawnModelY = model.group.visible
+          ? THREE.MathUtils.lerp(entity.modelRoot.position.y, modelY, bodyPoseAlpha)
+          : modelY;
+        entity.modelRoot.position.set(entity.body.position.x, drawnModelY, entity.body.position.z);
+        entity.modelRoot.rotation.y = rootYaw;
+        entity.animationElapsedSeconds += delta;
+        model.update({
+          head: entity.modelRoot.worldToLocal(entity.head.position.clone()),
+          headRotation: new THREE.Euler(entity.head.rotation.x, entity.head.rotation.y - rootYaw, 0, "YXZ"),
+          leftHand: entity.modelRoot.worldToLocal(entity.leftHand.position.clone()),
+          rightHand: entity.modelRoot.worldToLocal(entity.rightHand.position.clone()),
+          leftGrip: poseFrame ? rootRelativeGrip(readWorldGrip(poseFrame, "leftHand"), rootYaw) : null,
+          rightGrip: poseFrame ? rootRelativeGrip(readWorldGrip(poseFrame, "rightHand"), rootYaw) : null,
+          deltaSeconds: delta,
+          mouthAmount: lipsync.mouthAmount,
+          blinkAmount: computeAvatarBlink(entity.animationElapsedSeconds),
+          seated: seatCushionY !== null,
+          visibility: "full-body"
+        });
+        entity.renderedModel = {
+          avatarId: entity.selectedId!,
+          mouthAmount: roundNumber(model.getMouthAmount()),
+          ...model.getWristRotations()
+        };
       }
       syncDebugState(debugState);
     },
     reset(debugState: RemoteAvatarDebugState): void {
       for (const mesh of remoteAvatars.values()) {
-        input.scene.remove(mesh.body, mesh.head, mesh.leftHand, mesh.rightHand);
+        removeRemoteAvatar(mesh);
       }
       remoteAvatars.clear();
       remoteMotionTracks.clear();

@@ -1,7 +1,5 @@
-import { readFile } from "node:fs/promises";
-
 import { validateSceneBundlePath, type SceneBundleValidationResult } from "./scene-bundle-validator.js";
-import { validateAsset, validateAvatarPack } from "./validator.js";
+import { validateAsset } from "./validator.js";
 
 interface CliArgs {
   command: "asset" | "avatar" | "scene";
@@ -10,6 +8,7 @@ interface CliArgs {
   sizeMb: number;
   avatarCatalogPath?: string;
   avatarRecipesPath?: string;
+  avatarRelease?: boolean;
   sceneBundlePath?: string;
   json: boolean;
 }
@@ -22,8 +21,10 @@ function parseArgs(argv: string[]): CliArgs {
   }
 
   const values = new Map<string, string>();
-  for (let index = 0; index < argv.length; index += 2) {
-    values.set(argv[index] ?? "", argv[index + 1] ?? "");
+  const avatarRelease = argv.includes("--avatar-release");
+  const pairs = argv.filter((arg) => arg !== "--avatar-release");
+  for (let index = 0; index < pairs.length; index += 2) {
+    values.set(pairs[index] ?? "", pairs[index + 1] ?? "");
   }
 
   const fileName = values.get("--file") ?? "";
@@ -33,7 +34,7 @@ function parseArgs(argv: string[]): CliArgs {
   const avatarRecipesPath = values.get("--avatar-recipes");
   const command = avatarCatalogPath && avatarRecipesPath ? "avatar" : "asset";
 
-  return { command, fileName, extension, sizeMb, avatarCatalogPath, avatarRecipesPath, json: true };
+  return { command, fileName, extension, sizeMb, avatarCatalogPath, avatarRecipesPath, avatarRelease, json: true };
 }
 
 function writeSceneValidationResult(result: SceneBundleValidationResult, jsonOutput: boolean): void {
@@ -70,44 +71,8 @@ async function main(): Promise<void> {
   }
 
   if (args.avatarCatalogPath && args.avatarRecipesPath) {
-    const catalog = JSON.parse(await readFile(args.avatarCatalogPath, "utf8")) as {
-      rig?: string;
-      packFormat?: string;
-      packUrl?: string;
-      presets?: Array<{
-        avatarId?: string;
-        validation?: {
-          triangleCount?: number;
-          materialCount?: number;
-          textureCount?: number;
-          morphTargets?: string[];
-          animationClips?: string[];
-          skeletonSignature?: string;
-        };
-      }>;
-    };
-    const recipes = JSON.parse(await readFile(args.avatarRecipesPath, "utf8")) as { recipes?: Array<{ avatarId?: string }> };
-    const result = validateAvatarPack({
-      rig: catalog.rig ?? "",
-      packFormat: catalog.packFormat ?? "",
-      packUrl: catalog.packUrl ?? "",
-      presets: (catalog.presets ?? []).map((preset) => ({
-        avatarId: preset.avatarId ?? "",
-        triangleCount: preset.validation?.triangleCount ?? Number.POSITIVE_INFINITY,
-        materialCount: preset.validation?.materialCount ?? Number.POSITIVE_INFINITY,
-        textureCount: preset.validation?.textureCount ?? Number.POSITIVE_INFINITY,
-        morphTargets: preset.validation?.morphTargets ?? [],
-        animationClips: preset.validation?.animationClips ?? [],
-        skeletonSignature: preset.validation?.skeletonSignature ?? ""
-      }))
-    });
-    const recipeIds = new Set((recipes.recipes ?? []).map((recipe) => recipe.avatarId ?? ""));
-    for (const preset of catalog.presets ?? []) {
-      if (!recipeIds.has(preset.avatarId ?? "")) {
-        result.ok = false;
-        result.reasons.push(`missing_recipe:${preset.avatarId ?? "unknown"}`);
-      }
-    }
+    const { validateAvatarCatalog } = await import("./avatar-catalog-validator.js");
+    const result = await validateAvatarCatalog(args.avatarCatalogPath, args.avatarRecipesPath, { requireRelease: args.avatarRelease });
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (!result.ok) {
       process.exitCode = 1;

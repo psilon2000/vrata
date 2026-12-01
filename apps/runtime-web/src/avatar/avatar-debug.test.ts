@@ -16,6 +16,8 @@ test("createEmptyAvatarDiagnostics returns idle baseline", () => {
     packFormat: null,
     presetCount: 0,
     selectedAvatarId: null,
+    modelState: null,
+    modelError: null,
     inputMode: null,
     locomotionState: null,
     visibilityState: null,

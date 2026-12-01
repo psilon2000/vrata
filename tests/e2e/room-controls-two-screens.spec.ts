@@ -367,6 +367,23 @@ async function runTwoScreens(browser: Browser, request: APIRequestContext, origi
         const hostId = await participant(host), presenterId = await participant(presenter);
         expect(Boolean(hostId && presenterId && hostId !== presenterId)).toBe(true);
         const clients = [host, presenter];
+        async function prepareScreenView(client: Page) {
+          const other = client === host ? presenter : host;
+          const otherId = client === host ? presenterId : hostId;
+          // Both clients use the same camera pose for pixel comparisons. Move
+          // the other avatar behind that camera so its mesh cannot cover the screens.
+          const behindCamera = { x: .1, y: .25, z: 3.8 };
+          await other.bringToFront();
+          expect(await other.evaluate(position => (window as Window & { __VRATA_TEST__?: RuntimeTestApi }).__VRATA_TEST__
+            ?.setSceneReviewPose({ position, yaw: 0, pitch: 0, fovDegrees: 63 }), behindCamera)).toBe(true);
+          await client.bringToFront();
+          expect(await client.evaluate(() => (window as Window & { __VRATA_TEST__?: RuntimeTestApi }).__VRATA_TEST__
+            ?.setSceneReviewPose({ position: { x: .1, y: .25, z: 2.4 }, yaw: 0, pitch: 0, fovDegrees: 63 }))).toBe(true);
+          await expect.poll(() => client.evaluate(id =>
+            (window as any).__VRATA_DEBUG__?.remoteParticipants?.find((person: { participantId: string }) =>
+              person.participantId === id)?.root.z, otherId), { timeout: 20_000 })
+            .toBeGreaterThan(3.5);
+        }
         for (const client of clients) {
           await expect.poll(() => client.evaluate(() =>
             (window as any).__VRATA_DEBUG__?.mediaObjects?.surfaces?.filter((surface: { runtimeVisible: boolean }) => surface.runtimeVisible)
@@ -421,7 +438,7 @@ async function runTwoScreens(browser: Browser, request: APIRequestContext, origi
           buffer: await makePng(presenter, ["#d824d8", "#24d8d8"]) });
         wire.next("reject");
         await showSelectedDocument(presenter, laptop);
-        await expect(presenter.locator("#meeting-transition-status")).toContainText("The selected document was not started.").catch(async error => {
+        await expect(presenter.locator("#meeting-transition-status")).toContainText("The selected document was not started.", { timeout: 20_000 }).catch(async error => {
           await testInfo.attach("guarded-selection", { contentType: "application/json", body: JSON.stringify({ guards, replies: wire.replies,
             commands: wire.commands.map(({ type, surfaceId }) => ({ type, surfaceId })), screen: await readScreen(presenter, laptop) }) });
           throw error;
@@ -454,14 +471,17 @@ async function runTwoScreens(browser: Browser, request: APIRequestContext, origi
           const mainScreen = await readScreen(client, main), laptopScreen = await readScreen(client, laptop);
           expect(mainScreen.worldPosition).not.toEqual(laptopScreen.worldPosition);
           expect(mainScreen.material!.objectId).not.toBe(laptopScreen.material!.objectId);
-          expect(await client.evaluate(() => (window as Window & { __VRATA_TEST__?: RuntimeTestApi }).__VRATA_TEST__
-            ?.setSceneReviewPose({ position: { x: .1, y: .25, z: 2.4 }, yaw: 0, pitch: 0, fovDegrees: 63 }))).toBe(true);
+          await prepareScreenView(client);
           const expectedColors = ["green", "green", "magenta", "cyan"];
           let scene: Awaited<ReturnType<typeof sampleScene>> = [];
           await expect.poll(async () => {
             scene = await sampleScene(client);
             return scene.map(({ texture, canvas, unobstructed }) => ({ texture: colorOf(texture), canvas: colorOf(canvas), unobstructed }));
-          }, { timeout: 30_000 }).toEqual(expectedColors.map(color => ({ texture: color, canvas: color, unobstructed: true })));
+          }, { timeout: 30_000 }).toEqual(expectedColors.map(color => ({ texture: color, canvas: color, unobstructed: true }))).catch(async error => {
+            await testInfo.attach("screen-pixel-samples", { contentType: "application/json", body: JSON.stringify(scene) });
+            await testInfo.attach("screen-pixel-composite", { contentType: "image/png", body: await client.screenshot({ type: "png", scale: "css" }) });
+            throw error;
+          });
           const composite = await sampleComposite(client, scene.map(({ point }) => point!));
           expect(composite.map(colorOf)).toEqual(expectedColors);
           expect(await readScreen(client, main)).toEqual(mainScreen);
@@ -549,6 +569,7 @@ async function runTwoScreens(browser: Browser, request: APIRequestContext, origi
             if (await shows.getAttribute("open") !== null) await shows.locator("summary").click();
             const close = client.locator("#meeting-panel-close");
             if (await close.isVisible()) await close.click();
+            await prepareScreenView(client);
             let scene: Awaited<ReturnType<typeof sampleScene>> = [];
             await expect.poll(async () => {
               scene = await sampleScene(client);
