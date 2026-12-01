@@ -1,5 +1,6 @@
 import { createRoomAccessFromPermissions } from "@vrata/shared-types";
 import { capTokenTtlSeconds, managedRoomCutoffMs } from "../room-session-control.js";
+import { identityMayUsePrivateRoom } from "../private-room-guest-access.js";
 import type { RoomRecord, Storage } from "../storage-contracts.js";
 import { IdentityStorageError } from "./contracts.js";
 import { createRoomIdentityService } from "./service.js";
@@ -76,6 +77,9 @@ export async function admitV2RoomSession(input: {
         return { status: 202, body: { error: "room_access_denied", reason: "waiting_room_pending",
           accessRequestId: pending.requestId, waitingCredential: pending.credential, expiresAt: pending.expiresAt } };
       }
+    }
+    if (!await identityMayUsePrivateRoom(input.storage, input.room, issued.identity.provenance)) {
+      return { status: 403, body: { error: "room_access_denied", reason: "grant_revoked" } };
     }
     const session = await service.issueSession(issued.credential, scope);
     return { status: 200, body: {

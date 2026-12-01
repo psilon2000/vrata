@@ -8,6 +8,7 @@ import type {
   ManagedRoomEnforcementRecord,
   ManagedRoomGrantConsumeResult,
   ManagedRoomGrantInput,
+  ManagedRoomGrantIssueResult,
   ManagedRoomGrantPurpose,
   ManagedRoomGrantRole,
   ManagedRoomGrantRecord,
@@ -16,6 +17,7 @@ import type {
   RoomRecord
 } from "./storage-contracts.js";
 import { isoString } from "./storage-row-mappers.js";
+import { allowsPrivateRoomGuest, type PrivateRoomGuestAccess } from "./private-room-guest-access.js";
 
 const ENFORCER_LOCK_KEY = "vrata:managed-room-enforcer:v1";
 
@@ -100,11 +102,15 @@ export class MemoryManagedRooms {
     return structuredClone(room);
   }
 
-  async issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantRecord | ManagedRoomBlockReason | null> {
+  async issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantIssueResult> {
     const room = this.managedRoom(input.roomId);
     if (!room) return null;
     const block = managedRoomBlock({ status: room.managed!.status, cutoffMs: cutoffMs(room) }, this.now());
     if (block) return block;
+    if (room.managed!.kind === "custom" && input.role === "guest" &&
+        (input.expectedRoomRevision !== room.managed!.revision || !allowsPrivateRoomGuest(room.managed!.guestAccess, input.purpose))) {
+      return "guest_access_denied";
+    }
     const timestamp = this.timestamp();
     const grant: MemoryGrant = {
       grantId: input.grantId, roomId: input.roomId, tenantId: room.tenantId, role: input.role, subject: input.subject ?? null, purpose: input.purpose,
@@ -144,6 +150,9 @@ export class MemoryManagedRooms {
     const block = managedRoomBlock({ status: room.managed!.status, cutoffMs: cutoffMs(room) }, this.now());
     if (block) return { ok: false, code: block };
     if (grant.revokedAt) return { ok: false, code: "grant_revoked" };
+    if (room.managed!.kind === "custom" && grant.role === "guest" && !allowsPrivateRoomGuest(room.managed!.guestAccess, grant.purpose)) {
+      return { ok: false, code: "grant_revoked" };
+    }
     if (Date.parse(grant.expiresAt) <= this.now() || grant.usedCount >= grant.maxUses) return { ok: false, code: "grant_invalid" };
     const maxParticipants = room.managed!.maxParticipants;
     if (maxParticipants) {
@@ -192,6 +201,15 @@ export class MemoryManagedRooms {
   /** Memory twin of the access update rule in PostgreSQL: a pause or a lapsed window asks for a new epoch. */
   noteManagedRoomAccessChange(room: RoomRecord, nextStatus: string): void {
     if (nextStatus === "paused" || this.now() >= cutoffMs(room)) this.state(room.roomId).rotateRequestedAt = this.timestamp();
+  }
+
+  revokeGuestsOutsideMode(roomId: string, mode: PrivateRoomGuestAccess, operationId: string): void {
+    const timestamp = this.timestamp();
+    for (const grant of this.grants.values()) {
+      if (grant.roomId !== roomId || grant.role !== "guest" || grant.revokedAt || allowsPrivateRoomGuest(mode, grant.purpose)) continue;
+      Object.assign(grant, { revokedAt: timestamp, revokeReason: "guest_access_changed", revision: grant.revision + 1,
+        lastOperationId: operationId, updatedAt: timestamp });
+    }
   }
 
   async listManagedRoomsForEnforcement(): Promise<ManagedRoomEnforcementRecord[]> {
@@ -338,14 +356,20 @@ export class PostgresManagedRooms {
     return this.getRoom(roomId);
   }
 
-  async issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantRecord | ManagedRoomBlockReason | null> {
+  async issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantIssueResult> {
     return this.transaction(async client => {
-      const room = await client.query<{ tenant_id: string; block: ManagedRoomBlockReason | null; cutoff: Date }>(
-        `select ir.tenant_id, ${BLOCK_SQL} as block, ir.access_until + ir.grace_seconds * interval '1 second' as cutoff
+      const room = await client.query<{ tenant_id: string; block: ManagedRoomBlockReason | null; cutoff: Date;
+        kind: ManagedRoomKind; guest_access: PrivateRoomGuestAccess; revision: number }>(
+        `select ir.tenant_id, ir.kind, ir.guest_access, ir.revision, ${BLOCK_SQL} as block,
+                ir.access_until + ir.grace_seconds * interval '1 second' as cutoff
            from integration_rooms ir where ir.room_id = $1 for update`, [input.roomId]);
       const row = room.rows[0];
       if (!row) return null;
       if (row.block) return row.block;
+      if (row.kind === "custom" && input.role === "guest" &&
+          (input.expectedRoomRevision !== row.revision || !allowsPrivateRoomGuest(row.guest_access, input.purpose))) {
+        return "guest_access_denied";
+      }
       const inserted = await client.query<GrantRow>(
         `insert into integration_grants (grant_id, room_id, tenant_id, code_hash, role, purpose, max_uses, expires_at, display_name, return_context, last_operation_id, subject)
          values ($1, $2, $3, $4, $5, $6, $7, least($8::timestamptz, $9::timestamptz), $10, $11::jsonb, $12, $13)
@@ -387,14 +411,19 @@ export class PostgresManagedRooms {
   async consumeManagedRoomGrant(roomId: string, codeHash: string): Promise<ManagedRoomGrantConsumeResult> {
     const outcome = await this.transaction(async (client): Promise<ManagedRoomGrantConsumeResult | { ok: true; grant: ManagedRoomGrantRecord }> => {
       // The room row lock serializes every entry into this room, so the participant limit holds under concurrency.
-      const room = await client.query<{ block: ManagedRoomBlockReason | null; max_participants: number | null }>(
-        `select ${BLOCK_SQL} as block, ir.max_participants from integration_rooms ir where ir.room_id = $1 for update`, [roomId]);
+      const room = await client.query<{ block: ManagedRoomBlockReason | null; max_participants: number | null;
+        kind: ManagedRoomKind; guest_access: PrivateRoomGuestAccess }>(
+        `select ${BLOCK_SQL} as block, ir.max_participants, ir.kind, ir.guest_access
+           from integration_rooms ir where ir.room_id = $1 for update`, [roomId]);
       const grant = await client.query<GrantRow & { expired: boolean }>(
         `select ${GRANT_COLUMNS}, expires_at <= now() as expired from integration_grants where code_hash = $1 for update`, [codeHash]);
       const roomRow = room.rows[0], grantRow = grant.rows[0];
       if (!roomRow || !grantRow || grantRow.room_id !== roomId) return { ok: false, code: "grant_invalid" };
       if (roomRow.block) return { ok: false, code: roomRow.block };
       if (grantRow.revoked_at) return { ok: false, code: "grant_revoked" };
+      if (roomRow.kind === "custom" && grantRow.role === "guest" && !allowsPrivateRoomGuest(roomRow.guest_access, grantRow.purpose)) {
+        return { ok: false, code: "grant_revoked" };
+      }
       if (grantRow.expired || grantRow.used_count >= grantRow.max_uses) return { ok: false, code: "grant_invalid" };
       if (roomRow.max_participants) {
         const used = await client.query<{ used: number }>(`select coalesce(sum(used_count), 0)::int as used from integration_grants where room_id = $1`, [roomId]);

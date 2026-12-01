@@ -274,6 +274,7 @@ export interface ManagedRoomRow {
   managed_idle_timeout_seconds?: number | null;
   managed_features?: ManagedRoomFeatures | null;
   managed_media_modes?: unknown;
+  managed_guest_access?: import("./private-room-guest-access.js").PrivateRoomGuestAccess | null;
 }
 
 export function mapManagedRoomState(row: ManagedRoomRow): ManagedRoomState {
@@ -297,6 +298,7 @@ export function mapManagedRoomState(row: ManagedRoomRow): ManagedRoomState {
     maxParticipants: row.managed_max_participants ?? null,
     idleTimeoutSeconds: row.managed_idle_timeout_seconds ?? null,
     features: row.managed_features ?? null,
-    ...(isRoomMediaModes(row.managed_media_modes) ? { mediaModes: row.managed_media_modes } : {})
+    ...(isRoomMediaModes(row.managed_media_modes) ? { mediaModes: row.managed_media_modes } : {}),
+    ...(row.managed_kind === "custom" ? { guestAccess: row.managed_guest_access ?? "owner" } : {})
   };
 }

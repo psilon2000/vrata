@@ -3,6 +3,7 @@ import { v2RoomSessionLifetimeSeconds } from "./identity/http-admission.js";
 import { completeGrantRevocation } from "./grant-revocation.js";
 import { createRoomIdentityService } from "./identity/service.js";
 import { managedRoomCutoffMs } from "./room-session-control.js";
+import { privateRoomGuestGrantActive } from "./private-room-guest-access.js";
 import { resolveReturnUrls, type ReturnTargets } from "./return-targets.js";
 import { grantCodeHash, isGrantCode } from "./room-grants.js";
 import type { Storage } from "./storage-contracts.js";
@@ -77,6 +78,11 @@ export async function exchangeRoomGrant(input: {
     return failure(consumed.code, messages[consumed.code], requestId, consumed.code === "capacity_full" ? 60 : undefined);
   }
   const { grant } = consumed;
+  const privateGuest = consumed.room.managed?.kind === "custom" && grant.role === "guest";
+  if (privateGuest && !privateRoomGuestGrantActive(consumed.room, grant)) {
+    await storage.releaseManagedRoomGrantUse(grant.grantId);
+    return failure("grant_revoked", "The invitation was withdrawn", requestId);
+  }
   const cutoffMs = managedRoomCutoffMs(consumed.room)!;
   if (v2RoomSessionLifetimeSeconds(consumed.room, now()) <= 0) {
     await storage.releaseManagedRoomGrantUse(grant.grantId);

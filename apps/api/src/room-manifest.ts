@@ -5,6 +5,7 @@ import { defaultManifest, type RoomManifest } from "./default-room-manifest.js";
 import { isDevRoleQueryAllowed } from "./feature-flags.js";
 import { getDefaultRoomStateUrl } from "./public-endpoints.js";
 import { sanitizeRoomVisibility } from "./room-input.js";
+import { privateRoomGuestAccessApproved } from "./private-room-guest-access.js";
 import { isRoomDisabled } from "./room-session-control.js";
 import { referenceTemplateContract } from "@vrata/templates";
 
@@ -63,7 +64,13 @@ export function createRoomManifestBuilder(storagePromise: Promise<Pick<Storage, 
         avatarCustomizationEnabled: process.env.FEATURE_AVATAR_CUSTOMIZATION === "true"
       },
       quality: { default: "desktop-standard", mobile: "mobile-lite", xr: "xr" },
-      access: { joinMode: "link", guestAllowed: room.guestAllowed ?? true, roleQueryAllowed: isDevRoleQueryAllowed(), visibility: sanitizeRoomVisibility(room.visibility), disabled: isRoomDisabled(room) }
+      access: {
+        joinMode: "link",
+        guestAllowed: room.managed?.kind === "custom"
+          ? privateRoomGuestAccessApproved(room) && ["invite", "public"].includes(room.managed.guestAccess ?? "owner")
+          : room.guestAllowed ?? true,
+        roleQueryAllowed: isDevRoleQueryAllowed(), visibility: sanitizeRoomVisibility(room.visibility), disabled: isRoomDisabled(room)
+      }
     };
   }
 

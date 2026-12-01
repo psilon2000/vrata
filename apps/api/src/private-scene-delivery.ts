@@ -1,7 +1,9 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isSceneAudioPath, isSceneEffectSwitchState } from "@vrata/shared-types";
-import type { RoomRecord, Storage } from "./storage-contracts.js";
+import type { ManagedRoomGrantRecord, RoomRecord, Storage } from "./storage-contracts.js";
+import { privateRoomGuestGrantActive } from "./private-room-guest-access.js";
+import type { RoomIdentityRecord } from "./identity/contracts.js";
 import { getManagedAccessBlockReason, managedRoomCutoffMs } from "./room-session-control.js";
 import { privateSceneApproval, privateSceneStore, readPrivateSceneFile, type PrivateSceneVersion } from "./private-scene-release.js";
 
@@ -11,6 +13,7 @@ interface View {
   version: string;
   hash: string;
   grant: string;
+  guest?: Pick<RoomIdentityRecord, "identityId" | "authEpoch">;
   exp: number;
   purpose: "view";
 }
@@ -63,6 +66,14 @@ export function servesPrivateVersion(room: RoomRecord | null, version: PrivateSc
   );
 }
 
+export function privateSceneViewAllowed(room: RoomRecord, grant: ManagedRoomGrantRecord | null): boolean {
+  if (!grant || grant.revokedAt || grant.roomId !== room.roomId || grant.tenantId !== room.tenantId) return false;
+  if (grant.role === "guest") {
+    return privateRoomGuestGrantActive(room, grant);
+  }
+  return grant.subject !== null && grant.subject === room.managed?.ownerSubject;
+}
+
 export async function privateSceneSwitchDefaults(storage: Storage, room: RoomRecord) {
   if (room.managed?.kind !== "custom" || !room.managed.publishedVersionId) return;
   const v = await storage.getPrivateSceneVersion(room.tenantId, room.managed.publishedVersionId);
@@ -75,7 +86,8 @@ export function privateDescriptor(
   version: PrivateSceneVersion,
   grantId: string,
   expiresAtSeconds: number,
-  secret: string
+  secret: string,
+  guest?: View["guest"]
 ) {
   const origin = privateAssetOrigin(),
     now = Date.now();
@@ -86,6 +98,7 @@ export function privateDescriptor(
       tenant: room.tenantId,
       room: room.roomId,
       grant: grantId,
+      ...(guest && { guest: { identityId: guest.identityId, authEpoch: guest.authEpoch } }),
       version: version.bundleVersionId,
       hash: version.contentHash,
       exp,
@@ -107,6 +120,14 @@ export function privateDescriptor(
     maxRefreshAttempts: 1
   };
 }
+
+async function guestIdentityActive(storage: Storage, scope: View) {
+  if (!scope.guest) return false;
+  const identity = await storage.roomIdentities.get({ tenantId: scope.tenant, roomId: scope.room }, scope.guest.identityId);
+  return !!identity && !identity.revokedAt && identity.authEpoch === scope.guest.authEpoch &&
+    identity.provenance.kind === "grant" && identity.provenance.role === "guest" && identity.provenance.grantId === scope.grant;
+}
+
 export async function servePrivateAsset(req: IncomingMessage, res: ServerResponse, storage: Storage, secret: string) {
   res.setHeader("cache-control", "private, no-store");
   res.setHeader("referrer-policy", "no-referrer");
@@ -127,25 +148,21 @@ export async function servePrivateAsset(req: IncomingMessage, res: ServerRespons
     if (path !== "scene.json" && path !== "scene.glb" && !isSceneAudioPath(path)) return deny(403);
     const scope = match && decode(match[1]!, secret);
     if (!scope) return deny(403);
-    const [room, v, g] = await Promise.all([
-      storage.getRoom(scope.room),
-      storage.getPrivateSceneVersion(scope.tenant, scope.version),
-      storage.getManagedRoomGrant(scope.grant)
-    ]);
-    if (
-      !v ||
-      !room ||
-      !servesPrivateVersion(room, v) ||
-      v.contentHash !== scope.hash ||
-      !g ||
-      g.revokedAt ||
-      g.subject !== room.managed!.ownerSubject ||
-      g.roomId !== scope.room
-    )
-      return deny(403);
+    const v = await storage.getPrivateSceneVersion(scope.tenant, scope.version);
+    if (!v || v.contentHash !== scope.hash) return deny(403);
+    const mayRead = async () => {
+      const [room, grant] = await Promise.all([storage.getRoom(scope.room), storage.getManagedRoomGrant(scope.grant)]);
+      return !!room && servesPrivateVersion(room, v) && privateSceneViewAllowed(room, grant) &&
+        (grant?.role !== "guest" || await guestIdentityActive(storage, scope));
+    };
+    if (!await mayRead()) return deny(403);
     const file = v.files.find((f) => f.path === path);
     if (!file) return deny();
     const bytes = req.method === "HEAD" ? null : await readPrivateSceneFile(v, file, privateSceneStore());
+    if (scope.guest && bytes) {
+      // Fetching the object may take time. A guest removed while it was loading must not start a new download.
+      if (!await mayRead()) return deny(403);
+    }
     if (scope.exp <= Date.now()) return deny(403);
     res.writeHead(200, { "content-type": file.contentType, "content-length": file.sizeBytes });
     res.end(bytes ?? undefined);

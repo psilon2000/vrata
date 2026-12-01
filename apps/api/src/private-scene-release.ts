@@ -34,6 +34,7 @@ export interface PrivateSceneApproval {
   bundleId: string;
   version: string;
   archiveSha256: string;
+  guestAccessRoomId?: string;
 }
 export function privateSceneApproval(env: NodeJS.ProcessEnv = process.env): PrivateSceneApproval | null {
   if (!env.VRATA_PRIVATE_SCENE_APPROVAL) return null;
@@ -45,7 +46,10 @@ export function privateSceneApproval(env: NodeJS.ProcessEnv = process.env): Priv
     !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.bundleId) ||
     value.bundleId.length > 64 ||
     !/^[A-Za-z0-9._-]{1,64}$/.test(value.version) ||
-    !/^[a-f0-9]{64}$/.test(value.archiveSha256)
+    !/^[a-f0-9]{64}$/.test(value.archiveSha256) ||
+    (value.guestAccessRoomId !== undefined &&
+      (typeof value.guestAccessRoomId !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.guestAccessRoomId)))
   )
     throw new Error("invalid_private_scene_approval");
   return value;
