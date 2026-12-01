@@ -17,6 +17,7 @@ import { resolveRoomTemplateCreate, templateInputError } from "./room-template-p
 import { stableJson, templateVersionContentHash } from "./storage-room-records.js";
 import type { IntegrationErrorObject, IntegrationOperationRecord, ManagedRoomAccessPatch, ManagedRoomBlockReason, ManagedRoomGrantRecord, ManagedRoomGrantRole, RoomRecord, Storage } from "./storage.js";
 import { isRemoteBrowserUrlPolicy } from "./room-browser-url-policy.js";
+import { isPrivateRoomGuestAccess, privateRoomGuestAccessApproved } from "./private-room-guest-access.js";
 
 const TENANT_ID_PATTERN = /^pt_[0-9A-HJKMNP-TV-Z]{26}$/;
 const SUBJECT_PATTERN = /^acct_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -149,7 +150,8 @@ export function serializeManagedRoom(room: RoomRecord) {
     revision: managed.revision,
     ...(custom ? {
       mediaModes: managed.mediaModes ?? DEFAULT_PRIVATE_ROOM_MEDIA_MODES,
-      remoteBrowserUrlPolicy: room.remoteBrowserUrlPolicy ?? "allowlist"
+      remoteBrowserUrlPolicy: room.remoteBrowserUrlPolicy ?? "allowlist",
+      ...(privateRoomGuestAccessApproved(room) ? { guestAccess: managed.guestAccess ?? "owner" } : {})
     } : {}),
     createdAt: managed.createdAt,
     ...(managed.closedAt ? { closedAt: managed.closedAt } : {}),
@@ -250,9 +252,14 @@ function parseRoomCreate(body: unknown, policies: ReadonlyMap<string, DemoPolicy
 
 function parseGrantIssue(body: unknown) {
   if (!isPlainObject(body)) throw new IntegrationRequestError("invalid_request", "Request body must be a JSON object");
-  assertOnlyKeys(body, ["role", "purpose", "subject", "displayName", "maxUses", "expiresAt", "returnContext"]);
+  assertOnlyKeys(body, ["role", "purpose", "subject", "displayName", "maxUses", "expiresAt", "returnContext", "expectedRoomRevision"]);
   if (!["guest", "member", "presenter", "host"].includes(body.role as string)) throw new IntegrationRequestError("invalid_request", "role must be guest, member, presenter or host");
   const role = body.role as ManagedRoomGrantRole;
+  const expectedRoomRevision = body.expectedRoomRevision;
+  if (expectedRoomRevision !== undefined &&
+      (role !== "guest" || typeof expectedRoomRevision !== "number" || !Number.isSafeInteger(expectedRoomRevision) || expectedRoomRevision < 0)) {
+    throw new IntegrationRequestError("invalid_request", "expectedRoomRevision must be a non-negative integer for a guest grant");
+  }
   // A guest has no subject; a member, presenter or host is a portal account and enters by one visit each time.
   if (role === "guest" ? body.subject !== undefined : typeof body.subject !== "string" || !SUBJECT_PATTERN.test(body.subject)) {
     throw new IntegrationRequestError("invalid_request", role === "guest" ? "A guest grant has no subject" : "A member, presenter or host grant needs an account subject acct_<ULID>");
@@ -279,7 +286,8 @@ function parseGrantIssue(body: unknown) {
     }
     returnContext = { kind: context.kind as string, id: context.id, locale: context.locale };
   }
-  return { role, subject: role === "guest" ? null : body.subject as string, purpose: body.purpose, maxUses, expiresAt, displayName: body.displayName as string | undefined, returnContext } as const;
+  return { role, subject: role === "guest" ? null : body.subject as string, purpose: body.purpose, maxUses, expiresAt,
+    displayName: body.displayName as string | undefined, returnContext, expectedRoomRevision } as const;
 }
 
 function parseClose(body: unknown): { expectedRevision: number; reason: string | null } {
@@ -304,13 +312,16 @@ function blockError(reason: ManagedRoomBlockReason): IntegrationRequestError {
 
 function parseAccessUpdate(body: unknown): { expectedRevision: number; patch: ManagedRoomAccessPatch; reason?: string } {
   if (!isPlainObject(body)) throw new IntegrationRequestError("invalid_request", "Request body must be a JSON object");
-  assertOnlyKeys(body, ["expectedRevision", "accessUntil", "graceSeconds", "status", "mediaModes", "remoteBrowserUrlPolicy", "reason"]);
+  assertOnlyKeys(body, ["expectedRevision", "accessUntil", "graceSeconds", "status", "mediaModes", "remoteBrowserUrlPolicy", "guestAccess", "reason"]);
   if (typeof body.expectedRevision !== "number" || !Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 0) {
     throw new IntegrationRequestError("invalid_request", "expectedRevision must be a non-negative integer");
   }
   if (body.accessUntil === undefined && body.graceSeconds === undefined && body.status === undefined
-    && body.mediaModes === undefined && body.remoteBrowserUrlPolicy === undefined) {
-    throw new IntegrationRequestError("invalid_request", "Change accessUntil, graceSeconds, status, mediaModes or remoteBrowserUrlPolicy");
+    && body.mediaModes === undefined && body.remoteBrowserUrlPolicy === undefined && body.guestAccess === undefined) {
+    throw new IntegrationRequestError("invalid_request", "Change accessUntil, graceSeconds, status, mediaModes, remoteBrowserUrlPolicy or guestAccess");
+  }
+  if (body.guestAccess !== undefined && !isPrivateRoomGuestAccess(body.guestAccess)) {
+    throw new IntegrationRequestError("invalid_request", "guestAccess must be owner, invite or public");
   }
   if (body.mediaModes !== undefined && !isRoomMediaModes(body.mediaModes)) {
     throw new IntegrationRequestError("invalid_request", "mediaModes must contain four boolean values: whiteboard, remoteBrowser, pdf and video");
@@ -327,7 +338,8 @@ function parseAccessUpdate(body: unknown): { expectedRevision: number; patch: Ma
       ...(body.graceSeconds === undefined ? {} : { graceSeconds: parseGraceSeconds(body.graceSeconds) }),
       ...(body.status === undefined ? {} : { status: body.status }),
       ...(body.mediaModes === undefined ? {} : { mediaModes: body.mediaModes }),
-      ...(body.remoteBrowserUrlPolicy === undefined ? {} : { remoteBrowserUrlPolicy: body.remoteBrowserUrlPolicy })
+      ...(body.remoteBrowserUrlPolicy === undefined ? {} : { remoteBrowserUrlPolicy: body.remoteBrowserUrlPolicy }),
+      ...(body.guestAccess === undefined ? {} : { guestAccess: body.guestAccess })
     },
     ...(typeof body.reason === "string" ? { reason: body.reason } : {})
   };
@@ -549,6 +561,10 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
       if (parsed.patch.mediaModes && current.managed!.kind !== "custom") {
         throw new IntegrationRequestError("invalid_request", "mediaModes can be changed only on private scene instances");
       }
+      if (parsed.patch.guestAccess !== undefined &&
+          (current.managed?.kind !== "custom" || (parsed.patch.guestAccess !== "owner" && !privateRoomGuestAccessApproved(current)))) {
+        throw new IntegrationRequestError("invalid_request", "Guest access is not approved for this room");
+      }
       let updated;
       try {
         updated = await storage.updateManagedRoomAccess(roomId, parsed.expectedRevision, parsed.patch, operation.operationId);
@@ -598,10 +614,13 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
     const parsed = parseGrantIssue(body);
     await requireTenant(storage, principal, tenantId);
     const room = await requireRoom(storage, principal, tenantId, roomId);
-    if (room.roomType === "personal" && (parsed.role === "guest" || parsed.subject !== room.managed?.ownerSubject)) {
+    if (room.roomType === "personal" &&
+        (parsed.role === "guest" ? !privateRoomGuestAccessApproved(room) : parsed.subject !== room.managed?.ownerSubject)) {
       throw new IntegrationRequestError("invalid_request", parsed.role === "guest" ? "A personal room admits no guests" : "A personal room admits only its owner");
     }
     if (room.managed?.kind==="custom" && !room.managed.publishedVersionId) throw new IntegrationRequestError("invalid_request","The assigned version has not been published");
+    const privateGuest = room.managed?.kind === "custom" && parsed.role === "guest";
+    if (privateGuest && parsed.maxUses !== 1) throw new IntegrationRequestError("invalid_request", "A private room grant has exactly one use");
     const secret = context.stateSecret?.();
     const runtimeBaseUrl = process.env.RUNTIME_BASE_URL;
     if (!secret || !grantEntryUrl(runtimeBaseUrl, roomId, "probe")) {
@@ -614,14 +633,19 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
       // The code of an earlier attempt is gone with its response; the grant comes back without it and the portal replaces it.
       const existing = await storage.getManagedRoomGrant(grantId);
       if (existing) return { status: 201, revision: existing.revision, body: serializeManagedGrant(existing) };
-      const expiresAt = parsed.expiresAt ?? new Date(Date.now() + MAX_ACCESS_HORIZON_MS).toISOString();
-      if (Date.parse(expiresAt) <= Date.now()) throw new IntegrationRequestError("invalid_request", "expiresAt must be in the future");
+      const now = Date.now();
+      const horizon = privateGuest ? (parsed.purpose === "visit" ? 120_000 : 3_600_000) : MAX_ACCESS_HORIZON_MS;
+      const expiry = parsed.expiresAt ? Date.parse(parsed.expiresAt) : now + horizon;
+      if (expiry <= now) throw new IntegrationRequestError("invalid_request", "expiresAt must be in the future");
+      const expiresAt = new Date(privateGuest ? Math.min(expiry, now + horizon) : expiry).toISOString();
       const code = createGrantCode();
       const issued = await storage.issueManagedRoomGrant({
         grantId, roomId, role: parsed.role, subject: parsed.subject, purpose: parsed.purpose, maxUses: parsed.maxUses, expiresAt, codeHash: grantCodeHash(secret, code),
-        displayName: parsed.displayName ?? null, returnContext: parsed.returnContext, operationId: operation.operationId
+        displayName: parsed.displayName ?? null, returnContext: parsed.returnContext, operationId: operation.operationId,
+        expectedRoomRevision: parsed.expectedRoomRevision
       });
       if (!issued) throw new IntegrationRequestError("room_not_found", "Room not found");
+      if (issued === "guest_access_denied") throw new IntegrationRequestError("invalid_request", "Guest entry is closed or room access changed");
       if (typeof issued === "string") throw blockError(issued);
       context.logEvent({ service: "api", event: "integration_grant_issued", requestId, roomId, grantId, role: issued.role, purpose: issued.purpose, maxUses: issued.maxUses });
       return { status: 201, revision: issued.revision, body: serializeManagedGrant(issued), firstBody: serializeManagedGrant(issued, grantEntryUrl(runtimeBaseUrl, roomId, code)!) };

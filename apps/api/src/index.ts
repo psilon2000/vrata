@@ -1407,6 +1407,11 @@ function roomResponseRecord(request: IncomingMessage, room: RoomRecord): RoomRec
   if (actor.ok && actor.actor.actorType === "admin-token") {
     return { ...metadata, personalState, ...(room.managed ? {} : { remoteBrowserUrlPolicy: remoteBrowserUrlPolicy ?? "allowlist" }) };
   }
+  if (metadata.managed?.kind === "custom" && v2SessionsByRequest.get(request)?.isOwner !== true) {
+    const managed = { ...metadata.managed };
+    delete managed.ownerSubject;
+    return { ...metadata, managed };
+  }
   return metadata;
 }
 
@@ -4036,26 +4041,37 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
   const descriptorMatch=url.pathname.match(/^\/api\/rooms\/([^/]+)\/delivery-descriptor$/);
   if (method==="POST" && descriptorMatch) {
     const session=v2SessionsByRequest.get(request),actor=resolveControlPlaneActor(request);
-    if (!session || !actor.ok || actor.actor.actorType!=="room-session" || !session.isOwner) return json(response,403,{error:"forbidden"});
+    if (!session || !actor.ok || actor.actor.actorType!=="room-session") return json(response,403,{error:"forbidden"});
     const {room,identity}=session, m=room.managed, provenance=identity.provenance;
     if (room.roomId!==descriptorMatch[1] || m?.kind!=="custom" || !m.publishedVersionId) return json(response,404,{error:"room_not_found"});
-    if (provenance.kind!=="grant" || !("subject" in provenance) || provenance.subject!==m.ownerSubject) return json(response,403,{error:"forbidden"});
+    if (provenance.kind !== "grant" || (!session.isOwner && provenance.role !== "guest")) return json(response,403,{error:"forbidden"});
     const version=await storage.getPrivateSceneVersion(room.tenantId,m.publishedVersionId);
     const grant=await storage.getManagedRoomGrant(provenance.grantId);
-    if (!version || !grant || grant.revokedAt || grant.roomId!==room.roomId) return json(response,403,{error:"forbidden"});
+    if (!version || !grant || !privateSceneViewAllowed(room, grant)) return json(response,403,{error:"forbidden"});
     await runGuardedRoomEffect(storage,actor.actor,room,"room.join",async scoped=>{
       const current=await scoped.getRoom(room.roomId);
-      const result=current && servesPrivateVersion(current,version) && privateDescriptor(current,version,grant.grantId,session.expiresAtSeconds,getStateTokenSecret());
+      const result=current && privateSceneViewAllowed(current, grant) &&
+        privateDescriptor(current,version,grant.grantId,session.expiresAtSeconds,getStateTokenSecret(),
+          grant.role === "guest" ? identity : undefined);
       scoped.releaseResponse(()=>result ? json(response,200,result) : json(response,403,{error:"forbidden"}));
-    },{ownerOnly:true});
+    },{ownerOnly:session.isOwner});
     return;
   }
   const manifestMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/manifest$/);
   if (method === "GET" && manifestMatch) {
     const roomId = decodeURIComponent(manifestMatch[1]);
     const room = await storage.getRoom(roomId);
-    if (room?.managed?.kind==="custom" && v2SessionsByRequest.get(request)?.isOwner!==true)
-      return json(response,404,{error:"room_not_found"});
+    if (room?.managed?.kind === "custom") {
+      const session = v2SessionsByRequest.get(request);
+      if (!session || session.room.roomId !== roomId) return json(response,404,{error:"room_not_found"});
+      if (!session.isOwner) {
+        const provenance = session.identity.provenance;
+        if (provenance.kind !== "grant" || provenance.role !== "guest" ||
+            !privateSceneViewAllowed(room, await storage.getManagedRoomGrant(provenance.grantId))) {
+          return json(response,404,{error:"room_not_found"});
+        }
+      }
+    }
     if (room && isRoomDisabled(room) && !canManageDisabledRoom(request)) return json(response, 403, { error: "room_access_denied", reason: "room_disabled" });
     if (room && !(await canReadRoomDetails(request, room))) return json(response, 404, { error: "room_not_found" });
     const manifest = await buildManifest(roomId, request, room);
@@ -4668,4 +4684,4 @@ if (process.env.NODE_ENV !== "test" && process.env.VRATA_DISABLE_AUTOSTART !== "
   validateProductionApiEnv();
   startApiServer();
 }
-import { privateDescriptor, privateSceneSwitchDefaults, servePrivateAsset, servesPrivateVersion } from "./private-scene-delivery.js";
+import { privateDescriptor, privateSceneSwitchDefaults, privateSceneViewAllowed, servePrivateAsset } from "./private-scene-delivery.js";

@@ -99,6 +99,76 @@ test("grant requests are bounded and allowlisted, accounts enter by visit, and a
   }
 });
 
+test("closing custom room guest access catches an exchange that already consumed its grant", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const ownerSubject = "acct_01JBQ7Z8K3M4N5P6Q7R8S9T0VW";
+  const tenant = tenantId(), roomId = randomUUID();
+  const approval = { tenantId: tenant, ownerSubject, bundleId: "test-room", version: "v1", archiveSha256: "a".repeat(64), guestAccessRoomId: roomId };
+  const previous = process.env.VRATA_PRIVATE_SCENE_APPROVAL;
+  process.env.VRATA_PRIVATE_SCENE_APPROVAL = JSON.stringify(approval);
+  t.after(() => {
+    if (previous === undefined) delete process.env.VRATA_PRIVATE_SCENE_APPROVAL;
+    else process.env.VRATA_PRIVATE_SCENE_APPROVAL = previous;
+  });
+  await h.storage.identityProtocol.raise(2);
+  const prefix = `/integration/v1/tenants/${tenant}`;
+  assert.equal((await h.call("PUT", prefix, { body: { displayName: "Room owner" }, idempotencyKey: key() })).status, 200);
+  async function createRoom(id: string, version: string) {
+    const bundleVersionId = randomUUID();
+    const scene = await h.storage.registerPrivateSceneVersion({
+      ...approval, version, bundleVersionId, state: "candidate", contentHash: `sha256:${"b".repeat(64)}`,
+      files: [], sizeBytes: 0, createdAt: new Date().toISOString(), validation: { issues: [] }
+    });
+    assert.ok(scene);
+    await h.storage.createManagedRoom({ roomId: id, tenantId: tenant, name: "Fixture" }, {
+      managedBy: "portal:stage", kind: "custom", customVersion: scene, ownerSubject,
+      accessUntil: future(), graceSeconds: 0, operationId: randomUUID()
+    });
+    assert.equal(await h.storage.publishPrivateScene(id, bundleVersionId, null, randomUUID()), true);
+  }
+  await createRoom(roomId, "v1");
+  const otherRoomId = randomUUID();
+  await createRoom(otherRoomId, "v2");
+  const path = `${prefix}/rooms/${roomId}`;
+  const change = (guestAccess: string, expectedRevision: number, id = roomId) =>
+    h.call("PATCH", `${prefix}/rooms/${id}/access`, { body: { expectedRevision, guestAccess }, idempotencyKey: key() });
+  assert.equal((await change("public", 0, otherRoomId)).status, 400, "approval does not extend to another custom room of the same owner");
+  assert.equal((await change("public", 0)).status, 200);
+  const issue = (expectedRoomRevision: number) => h.call("POST", `${path}/grants`, {
+    body: { role: "guest", purpose: "visit", expectedRoomRevision }, idempotencyKey: key()
+  });
+  assert.equal((await issue(0)).status, 400);
+  const grant = await issue(1);
+  assert.equal(grant.status, 201);
+  const code = new URL(grant.body!.entryUrl).hash.slice("#grant=".length);
+  const exchange = () => exchangeRoomGrant({ storage: h.storage, secret, requestId: "req_guest_revoke", reserveAdmission: async () => true,
+    payload: { roomId, code } });
+
+  const record = h.storage.recordManagedRoomGrantIdentity.bind(h.storage);
+  let markLinked!: (identityId: string) => void;
+  const reached = new Promise<string>(resolve => { markLinked = resolve; });
+  let resume!: () => void;
+  const proceed = new Promise<void>(resolve => { resume = resolve; });
+  t.mock.method(h.storage, "recordManagedRoomGrantIdentity", async (grantId: string, identityId: string) => {
+    markLinked(identityId);
+    await proceed;
+    await record(grantId, identityId);
+  });
+  const admission = exchange();
+  const identityId = await Promise.race([reached, admission.then(result => { throw new Error(JSON.stringify(result.body)); })]);
+  try {
+    assert.equal((await change("owner", 1)).status, 200);
+    const revoked = await h.storage.getManagedRoomGrant(grant.body!.grantId);
+    assert.ok(revoked?.revokedAt);
+    await completeGrantRevocation(h.storage, revoked);
+  } finally { resume(); }
+  assert.equal((await admission).status, 410);
+  assert.ok((await h.storage.roomIdentities.get({ roomId, tenantId: tenant }, identityId))?.revokedAt);
+  assert.equal((await change("public", 2)).status, 200);
+  assert.equal((await exchange()).status, 410, "reopening does not revive the same grant");
+});
+
 test("account grants: one participant per account on every device, first host only, and a revoke ends the account's access", async () => {
   const h = await harness();
   try {

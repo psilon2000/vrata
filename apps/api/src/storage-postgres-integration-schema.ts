@@ -96,8 +96,10 @@ export async function ensureIntegrationStorageSchema(client: PoolClient): Promis
         add column if not exists enforced_block text,
         add column if not exists retired_epochs uuid[] not null default '{}',
         add column if not exists rotate_requested_at timestamptz,
-        add column if not exists last_activity_at timestamptz
-    `);
+         add column if not exists last_activity_at timestamptz
+     `);
+  await client.query(`alter table integration_rooms add column if not exists guest_access text not null default 'owner'
+    check (guest_access in ('owner', 'invite', 'public'))`);
   await client.query(`
     create or replace function vrata_version_managed_browser_policy() returns trigger language plpgsql as $$
     begin

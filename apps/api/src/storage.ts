@@ -48,6 +48,7 @@ import type {
   ManagedRoomEnforcementRecord,
   ManagedRoomGrantConsumeResult,
   ManagedRoomGrantInput,
+  ManagedRoomGrantIssueResult,
   ManagedRoomGrantRecord,
   RoomDocumentRecord,
   RoomInviteRecord,
@@ -1162,6 +1163,9 @@ export class MemoryStorage implements Storage {
     if (!room?.managed) return null;
     if (room.managed.status === "closed") return "room_closed";
     if (room.managed.revision !== expectedRevision) return "revision_mismatch";
+    if (patch.guestAccess !== undefined && room.managed.kind !== "custom") {
+      throw new Error("room_guest_access_not_supported");
+    }
     if (patch.remoteBrowserUrlPolicy !== undefined && !roomSupportsRemoteBrowserUrlPolicy(room)) {
       throw new Error("room_remote_browser_url_policy_not_supported");
     }
@@ -1176,10 +1180,14 @@ export class MemoryStorage implements Storage {
       graceSeconds: patch.graceSeconds ?? room.managed.graceSeconds,
       status: patch.status ?? room.managed.status,
       ...(patch.mediaModes ? { mediaModes: structuredClone(patch.mediaModes) } : {}),
+      ...(patch.guestAccess !== undefined ? { guestAccess: patch.guestAccess } : {}),
       revision: room.managed.revision + 1,
       lastOperationId: operationId,
       updatedAt: new Date().toISOString()
     };
+    if (patch.guestAccess !== undefined && patch.guestAccess !== (previousAccess.guestAccess ?? "owner")) {
+      this.managedRooms.revokeGuestsOutsideMode(roomId, patch.guestAccess, operationId);
+    }
     if (patch.remoteBrowserUrlPolicy === "public-https") room.remoteBrowserUrlPolicy = patch.remoteBrowserUrlPolicy;
     if (patch.remoteBrowserUrlPolicy === "allowlist") delete room.remoteBrowserUrlPolicy;
     if (previousMode !== room.remoteBrowserUrlPolicy || previousAccess.status !== room.managed.status
@@ -1198,7 +1206,7 @@ export class MemoryStorage implements Storage {
   findIntegrationOperation(principal: string, idempotencyKey: string): Promise<IntegrationOperationRecord | null> { return this.integrationOperations.find(principal, idempotencyKey); }
   recordIntegrationAssertion(principal: string, jti: string, expiresAt: string): Promise<boolean> { return this.integrationOperations.recordAssertion(principal, jti, expiresAt); }
   closeManagedRoom(roomId: string, expectedRevision: number, reason: string | null, operationId: string | null): Promise<RoomRecord | "revision_mismatch" | null> { return this.managedRooms.closeManagedRoom(roomId, expectedRevision, reason, operationId); }
-  issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantRecord | ManagedRoomBlockReason | null> { return this.managedRooms.issueManagedRoomGrant(input); }
+  issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantIssueResult> { return this.managedRooms.issueManagedRoomGrant(input); }
   getManagedRoomGrant(grantId: string): Promise<ManagedRoomGrantRecord | null> { return this.managedRooms.getManagedRoomGrant(grantId); }
   revokeManagedRoomGrant(grantId: string, reason: string | null, operationId: string): Promise<ManagedRoomGrantRecord | null> { return this.managedRooms.revokeManagedRoomGrant(grantId, reason, operationId); }
   consumeManagedRoomGrant(roomId: string, codeHash: string): Promise<ManagedRoomGrantConsumeResult> { return this.managedRooms.consumeManagedRoomGrant(roomId, codeHash); }
@@ -1224,6 +1232,7 @@ const MANAGED_ROOM_COLUMNS_SQL = `ir.managed_by, ir.kind as managed_kind, ir.sta
              ir.access_epoch::text as managed_access_epoch, ir.closed_at as managed_closed_at, ir.close_reason as managed_close_reason,
              ir.demo_policy_id as managed_demo_policy_id, ir.max_participants as managed_max_participants,
              ir.idle_timeout_seconds as managed_idle_timeout_seconds, ir.features as managed_features, ir.media_modes as managed_media_modes,
+             ir.guest_access as managed_guest_access,
              pv.version_id::text as private_version_id,pv.content_hash as private_content_hash,pv.published as private_published`;
 
 function isUniqueViolation(error: unknown): boolean {
@@ -2704,7 +2713,7 @@ export class PostgresStorage implements Storage {
   }
   async updateManagedRoomAccess(roomId: string, expectedRevision: number, patch: ManagedRoomAccessPatch, operationId: string): Promise<RoomRecord | "revision_mismatch" | "room_closed" | null> {
     return roomFenceTransaction(this.pool, {}, async client => {
-      if (patch.mediaModes || patch.remoteBrowserUrlPolicy !== undefined) {
+      if (patch.mediaModes || patch.remoteBrowserUrlPolicy !== undefined || patch.guestAccess !== undefined) {
         // Serialize with document effects and keep visibility stable through a browser policy update.
         await client.query("select 1 from rooms where room_id=$1 for update", [roomId]);
       }
@@ -2712,6 +2721,7 @@ export class PostgresStorage implements Storage {
         `update integration_rooms
             set access_until = coalesce($3::timestamptz, access_until), grace_seconds = coalesce($4::integer, grace_seconds),
                 status = coalesce($5::text, status), media_modes = coalesce($7::jsonb, media_modes),
+                guest_access = coalesce($8::text, guest_access),
                 revision = revision + 1, last_operation_id = $6, updated_at = now(),
                 -- A pause or access renewal after expiration opens a new media epoch.
                 rotate_requested_at = case
@@ -2720,7 +2730,7 @@ export class PostgresStorage implements Storage {
                   then now() else rotate_requested_at end
           where room_id = $1 and revision = $2 and status <> 'closed'`,
         [roomId, expectedRevision, patch.accessUntil ?? null, patch.graceSeconds ?? null, patch.status ?? null, operationId,
-          patch.mediaModes ? JSON.stringify(patch.mediaModes) : null]
+          patch.mediaModes ? JSON.stringify(patch.mediaModes) : null, patch.guestAccess ?? null]
       );
       if ((result.rowCount ?? 0) === 0) {
         const existing = await client.query<{ status: string }>("select status from integration_rooms where room_id = $1", [roomId]);
@@ -2729,6 +2739,19 @@ export class PostgresStorage implements Storage {
       }
       const scoped = new PostgresStorage(this.pool, this.identityNow, client);
       const room = await scoped.getRoom(roomId);
+      if (patch.guestAccess !== undefined) {
+        if (room?.managed?.kind !== "custom") throw new Error("room_guest_access_not_supported");
+        // The same integration room lock is held by issue and exchange. The durable enforcer finishes
+        // revoking the guest identities and retiring their media access after the transaction commits.
+        await client.query(
+          `update integration_grants
+              set revoked_at = now(), revoke_reason = 'guest_access_changed', revision = revision + 1,
+                  last_operation_id = $3, updated_at = now()
+            where room_id = $1 and role = 'guest' and revoked_at is null
+              and not (($2 in ('invite', 'public') and purpose = 'invite') or ($2 = 'public' and purpose = 'visit'))`,
+          [roomId, patch.guestAccess, operationId]
+        );
+      }
       if (patch.remoteBrowserUrlPolicy === undefined) return room;
       if (!room || !roomSupportsRemoteBrowserUrlPolicy(room)) throw new Error("room_remote_browser_url_policy_not_supported");
       const policy = patch.remoteBrowserUrlPolicy === "public-https" ? patch.remoteBrowserUrlPolicy : null;
@@ -2746,7 +2769,7 @@ export class PostgresStorage implements Storage {
   findIntegrationOperation(principal: string, idempotencyKey: string): Promise<IntegrationOperationRecord | null> { return this.integrationOperations.find(principal, idempotencyKey); }
   recordIntegrationAssertion(principal: string, jti: string, expiresAt: string): Promise<boolean> { return this.integrationOperations.recordAssertion(principal, jti, expiresAt); }
   closeManagedRoom(roomId: string, expectedRevision: number, reason: string | null, operationId: string | null): Promise<RoomRecord | "revision_mismatch" | null> { return this.managedRooms.closeManagedRoom(roomId, expectedRevision, reason, operationId); }
-  issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantRecord | ManagedRoomBlockReason | null> { return this.managedRooms.issueManagedRoomGrant(input); }
+  issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantIssueResult> { return this.managedRooms.issueManagedRoomGrant(input); }
   getManagedRoomGrant(grantId: string): Promise<ManagedRoomGrantRecord | null> { return this.managedRooms.getManagedRoomGrant(grantId); }
   revokeManagedRoomGrant(grantId: string, reason: string | null, operationId: string): Promise<ManagedRoomGrantRecord | null> { return this.managedRooms.revokeManagedRoomGrant(grantId, reason, operationId); }
   consumeManagedRoomGrant(roomId: string, codeHash: string): Promise<ManagedRoomGrantConsumeResult> { return this.managedRooms.consumeManagedRoomGrant(roomId, codeHash); }

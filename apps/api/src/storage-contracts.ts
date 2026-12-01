@@ -220,6 +220,7 @@ export interface ManagedRoomState {
   idleTimeoutSeconds?: number | null;
   features?: ManagedRoomFeatures | null;
   mediaModes?: RoomMediaModes | null;
+  guestAccess?: import("./private-room-guest-access.js").PrivateRoomGuestAccess;
 }
 
 export interface ManagedRoomCreateInput {
@@ -274,7 +275,11 @@ export interface ManagedRoomGrantInput {
   displayName?: string | null;
   returnContext?: unknown;
   operationId: string;
+  /** Required for a guest of a custom room: an older entry request must not survive a policy change. */
+  expectedRoomRevision?: number;
 }
+
+export type ManagedRoomGrantIssueResult = ManagedRoomGrantRecord | ManagedRoomBlockReason | "guest_access_denied" | null;
 
 export type ManagedRoomGrantConsumeResult =
   | { ok: true; grant: ManagedRoomGrantRecord; room: RoomRecord }
@@ -310,6 +315,7 @@ export interface ManagedRoomAccessPatch {
   status?: ManagedRoomStatus;
   mediaModes?: RoomMediaModes;
   remoteBrowserUrlPolicy?: RemoteBrowserUrlPolicy;
+  guestAccess?: import("./private-room-guest-access.js").PrivateRoomGuestAccess;
 }
 
 export interface IntegrationTenantRecord {
@@ -385,7 +391,7 @@ export interface IntegrationStore {
   findIntegrationOperation(principal: string, idempotencyKey: string): Promise<IntegrationOperationRecord | null>;
   recordIntegrationAssertion(principal: string, jti: string, expiresAt: string): Promise<boolean>;
   closeManagedRoom(roomId: string, expectedRevision: number, reason: string | null, operationId: string | null): Promise<RoomRecord | "revision_mismatch" | null>;
-  issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantRecord | ManagedRoomBlockReason | null>;
+  issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantIssueResult>;
   getManagedRoomGrant(grantId: string): Promise<ManagedRoomGrantRecord | null>;
   revokeManagedRoomGrant(grantId: string, reason: string | null, operationId: string): Promise<ManagedRoomGrantRecord | null>;
   consumeManagedRoomGrant(roomId: string, codeHash: string): Promise<ManagedRoomGrantConsumeResult>;

@@ -2,6 +2,7 @@ import type { RoomPermission, RoomRole } from "@vrata/shared-types";
 import type { RoomIdentityAuthority, RoomIdentityRecord } from "./contracts.js";
 import type { ManagedRoomBlockReason, RoomRecord, RoomSessionControlState, Storage } from "../storage-contracts.js";
 import { getManagedAccessBlockReason } from "../room-session-control.js";
+import { identityMayUsePrivateRoom } from "../private-room-guest-access.js";
 import { createRoomIdentityService } from "./service.js";
 import { verifyExpiredSession } from "./session-expiry.js";
 import { IdentityBoundaryError } from "./legacy-boundary.js";
@@ -60,9 +61,12 @@ export async function resolveRoomRequestV2(input: {
   if (now() >= current.expiresAtSeconds * 1000) throw new IdentityBoundaryError(401, "identity_session_expired");
   // A managed room's window applies to every request at once, not when the rs2 expires. It is read after the session
   // was resolved, so a pause or cutoff during that wait is seen; what remains is the time the handler itself takes.
-  const managedBlock = room.managed ? getManagedAccessBlockReason(await input.storage.getRoom(roomId), now()) : null;
+  const latest = room.managed ? await input.storage.getRoom(roomId) : room;
+  const managedBlock = room.managed ? getManagedAccessBlockReason(latest, now()) : null;
   if (managedBlock) throw new ManagedRoomAccessBlocked(managedBlock);
-  return { room, identity: current.identity, authority: current.authority, role: current.role,
+  if (!latest || !await identityMayUsePrivateRoom(input.storage, latest, current.identity.provenance)) return null;
+  if (now() >= current.expiresAtSeconds * 1000) throw new IdentityBoundaryError(401, "identity_session_expired");
+  return { room: latest, identity: current.identity, authority: current.authority, role: current.role,
     permissions: current.permissions, isOwner: current.isOwner, sessionId: current.sessionId, expiresAtSeconds: current.expiresAtSeconds };
 }
 
