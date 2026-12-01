@@ -50,6 +50,11 @@ export function createAvatarPicker(input: {
   dialog.addEventListener("close", () => {
     if (!trigger.hidden && !dialog.open) trigger.focus();
   });
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !dialog.open) return;
+    event.preventDefault();
+    dialog.close();
+  });
 
   return {
     get open() { return dialog.open; },

@@ -4,6 +4,7 @@ import type { RemoteAvatarDebugState } from "../../apps/runtime-web/src/avatar/r
 import type { RuntimeTestApi } from "../../apps/runtime-web/src/testing/runtime-test-api";
 import { avatarPickerTrigger, chooseAvatar } from "./avatar-picker";
 import { startLocalLiveKitFixture } from "./local-livekit-fixture";
+import { openMeetingPanel } from "./meeting-tools-acceptance";
 
 type RenderedModel = NonNullable<RemoteAvatarDebugState["remoteAvatarParticipants"][number]["renderedModel"]>;
 type Grip = NonNullable<Parameters<RuntimeTestApi["setSyntheticXrState"]>[0]>;
@@ -135,14 +136,16 @@ test("the observer draws the selected GLB, with independent grip turns and live 
     expect((await rendered())?.avatarId).toBe("preset-01");
 
     await observer.locator("#join-audio").click();
-    await expect(observer.locator("#toggle-mute")).toBeEnabled(poll);
+    await expect.poll(() => observer.evaluate(() => (window as any).__VRATA_DEBUG__?.media?.audioJoined), poll).toBe(true);
+    await openMeetingPanel(actor, "audio");
     await actor.locator("#join-muted").uncheck();
     await actor.locator("#join-audio").click();
     await expect.poll(async () => {
       const participant = await received();
       return participant?.speakingActive && (participant.renderedModel?.mouthAmount ?? 0) > 0.03;
     }, poll).toBe(true);
-    await actor.locator("#toggle-mute").click();
+    await expect(actor.locator("#join-audio")).toHaveAttribute("data-microphone", "on", poll);
+    await actor.locator("#join-audio").click();
     await expect.poll(async () => (await rendered())?.mouthAmount, poll).toBe(0);
   } finally {
     await Promise.all([actor.close(), observer.close()]);

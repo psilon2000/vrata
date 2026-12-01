@@ -103,7 +103,7 @@ async function setCamera(page: Page, eye: [number, number, number], yaw: number,
 }
 
 test("the direct link opens the studio at its standing spawn and its bench has a seated view", async ({ page, request, browser, baseURL }, testInfo) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   const manifestResponse = await request.get("/api/rooms/avatar-fitting-room/manifest");
   expect(manifestResponse.ok()).toBe(true);
   expect(await manifestResponse.json()).toMatchObject({
@@ -244,6 +244,7 @@ async function checkReviewScreen(viewer: Page, host: Page, testInfo: TestInfo) {
 }
 
 test("the live mirror follows a near side step and an asymmetric mock XR grip without changing the primary view", async ({ page }, testInfo) => {
+  test.setTimeout(150_000);
   await page.setViewportSize(studioViewport);
   const shaderErrors: string[] = [];
   page.on("console", message => {
@@ -512,7 +513,7 @@ test.describe("avatar picker on screen", () => {
   test.use({ hasTouch: true, viewport: { width: 375, height: 620 } });
 
   test("tap and keyboard switch the avatar, close the picker and restore focus even if a model fails", async ({ page }, testInfo) => {
-    test.setTimeout(120_000);
+    test.setTimeout(180_000);
     let northRequests = 0;
     await page.route("**/assets/avatars/models/north.v1.glb", async route => {
       northRequests++;

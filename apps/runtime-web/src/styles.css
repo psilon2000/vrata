@@ -27,15 +27,6 @@
 #session-upgrade-draft-list textarea { width: 100%; resize: vertical; }
 #session-upgrade-drafts { margin-top: 16px; }
 
-#open-avatar-picker {
-  position: fixed;
-  top: max(16px, env(safe-area-inset-top));
-  right: max(16px, env(safe-area-inset-right));
-  z-index: 11;
-  min-height: 44px;
-  background: var(--bg);
-}
-
 #avatar-picker {
   width: min(480px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
