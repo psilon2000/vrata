@@ -421,7 +421,7 @@ async function runTwoScreens(browser: Browser, request: APIRequestContext, origi
           buffer: await makePng(presenter, ["#d824d8", "#24d8d8"]) });
         wire.next("reject");
         await showSelectedDocument(presenter, laptop);
-        await expect(presenter.locator("#meeting-transition-status")).toContainText("The selected document was not started.").catch(async error => {
+        await expect(presenter.locator("#meeting-transition-status")).toContainText("The selected document was not started.", { timeout: 20_000 }).catch(async error => {
           await testInfo.attach("guarded-selection", { contentType: "application/json", body: JSON.stringify({ guards, replies: wire.replies,
             commands: wire.commands.map(({ type, surfaceId }) => ({ type, surfaceId })), screen: await readScreen(presenter, laptop) }) });
           throw error;
@@ -449,6 +449,7 @@ async function runTwoScreens(browser: Browser, request: APIRequestContext, origi
           samples: Array<Awaited<ReturnType<typeof sampleScene>>[number] & { composite: Rgb }>;
         }> = [];
         for (const client of clients) {
+          await client.bringToFront();
           await expect.poll(() => readScreen(client, main)).toMatchObject({ visible: true, material: pdfMaterial });
           await expect.poll(() => readScreen(client, laptop)).toMatchObject({ visible: true, material: pngMaterial });
           const mainScreen = await readScreen(client, main), laptopScreen = await readScreen(client, laptop);

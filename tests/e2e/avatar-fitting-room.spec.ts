@@ -6,6 +6,7 @@ import { avatarCard, avatarPickerTrigger, chooseAvatar } from "./avatar-picker";
 import { completeGuestEntry } from "./guest-entry";
 import { hardwareRenderingDecision, readWebglRenderer } from "./hardware-rendering";
 import { startLocalLiveKitFixture } from "./local-livekit-fixture";
+import { openMeetingPanel } from "./meeting-tools-acceptance";
 import { startReferenceTemplateFixture } from "./reference-template-fixture.js";
 
 const roomPath = "/rooms/avatar-fitting-room";
@@ -29,6 +30,7 @@ type StudioWindow = Window & {
     currentSeatId: string | null;
     seatOccupancy: Record<string, string>;
     interactionRay?: { seatId?: string };
+    media?: { audioJoined: boolean };
     avatarDebug?: { selectedAvatarId: string; visibilityState: string; modelState: string; mouthAmount: number };
     avatarSnapshot?: { leftHand: { y: number }; rightHand: { y: number } };
     mediaObjects?: { surfaces?: Array<{ surfaceId: string; activeObjectType?: string }> };
@@ -371,13 +373,18 @@ async function reviewPresets(
     await setCamera(actor, actorEye, 0, -.055);
     await expect.poll(() => getMirror(actor), poll).toMatchObject({ views: 1 });
 
+    await openMeetingPanel(peer, "audio");
     await peer.locator("#join-muted").check();
-    await peer.locator("#join-audio").click();
-    await expect(peer.locator("#toggle-mute")).toBeEnabled(poll);
+    await peer.locator("#meeting-panel-close").click();
+    const peerMic = peer.locator("#join-audio");
+    await peerMic.click();
+    await expect.poll(() => peer.evaluate(() => (window as StudioWindow).__VRATA_DEBUG__?.media?.audioJoined), poll).toBe(true);
+    await openMeetingPanel(actor, "audio");
     await actor.locator("#join-muted").uncheck();
-    await actor.locator("#join-audio").click();
-    const mic = actor.locator("#toggle-mute");
-    await expect(mic).toBeEnabled(poll);
+    await actor.locator("#meeting-panel-close").click();
+    const mic = actor.locator("#join-audio");
+    await mic.click();
+    await expect(mic).toHaveAttribute("data-microphone", "on", poll);
 
     await actor.bringToFront();
     await avatarPickerTrigger(actor).click();

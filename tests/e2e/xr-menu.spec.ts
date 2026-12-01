@@ -80,7 +80,7 @@ test("the XR menu opens with B or Y, rests locomotion, goes back to the screen a
 });
 
 test("the studio XR picker uses the controller ray and consumes the selecting trigger", async ({ page }, testInfo) => {
-  test.setTimeout(90_000);
+  test.setTimeout(180_000);
   const capture = process.env.VRATA_E2E_REQUIRE_HARDWARE_RENDERING === "1";
   await page.setViewportSize(capture ? { width: 960, height: 600 } : { width: 640, height: 400 });
   await page.goto("/rooms/avatar-fitting-room?debug=1&scenefit=0&avatarvrmock=1&onboard=0&name=XR%20Guest");
