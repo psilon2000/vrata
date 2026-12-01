@@ -28,8 +28,8 @@ test("private custom room: same owner can reopen, update and roll back a protect
   ]);
   const zip: Buffer = archive ?? pack(manifest);
   const digest = createHash("sha256").update(zip).digest("hex");
-  const approval = (version: string, archiveSha256: string) =>
-    JSON.stringify({ tenantId: tenant, ownerSubject: subject, bundleId: "mine", version, archiveSha256 });
+  const approval = (version: string, archiveSha256: string, guestAccessRoomId?: string) =>
+    JSON.stringify({ tenantId: tenant, ownerSubject: subject, bundleId: "mine", version, archiveSha256, guestAccessRoomId });
   const files = new Map<string, Buffer>();
   const s3 = createServer(async (req, res) => {
     if (!req.headers.authorization?.startsWith("AWS4-HMAC-SHA256 Credential=fixture/")) {
@@ -111,17 +111,19 @@ test("private custom room: same owner can reopen, update and roll back a protect
     expect([403, 404, 409]).toContain(anonManifest.status());
     expect((await anonManifest.text()).includes(v.contentHash)).toBe(false);
     expect((await request.get(s3Url + [...files.keys()][0])).status()).toBe(403);
-    const visit = async (label: string, effectVisit?: number, clockOffsetMs = 0) => {
+    const visit = async (label: string, effectVisit?: number, clockOffsetMs = 0, guestRevision?: number) => {
       const client = await browser.newContext();
       try {
-        const grant = await permit(subject);
+        const owner = guestRevision === undefined;
+        const grant = owner ? await permit(subject) :
+          await op(path + "/grants", { role: "guest", purpose: "invite", expectedRoomRevision: guestRevision });
         expect(grant.status()).toBe(201);
         const page = await client.newPage();
         if (clockOffsetMs) await page.addInitScript((offset) => {
           const now = Date.now.bind(Date);
           Date.now = () => now() + offset;
         }, clockOffsetMs);
-        if (sound && effectVisit !== undefined) await page.addInitScript(() => {
+        if (sound && (effectVisit !== undefined || !owner)) await page.addInitScript(() => {
           const probe = { analysers: [] as AnalyserNode[], microphoneRequests: 0 };
           (window as any).__scenePlaybackProbe = probe;
           const connect = AudioNode.prototype.connect;
@@ -146,7 +148,7 @@ test("private custom room: same owner can reopen, update and roll back a protect
           if (sound && r.url().includes("/c/") && r.url().endsWith(`/${sound.path}`) && r.status() === 200) audio = r.url();
         });
         await page.goto(issued.entryUrl);
-        await page.locator("#guest-name-input").fill("Recipient");
+        await page.locator("#guest-name-input").fill(owner ? "Recipient" : "Invited guest");
         await page.locator("#guest-enter-without-audio").click({ noWaitAfter: true });
         await expect
           .poll(
@@ -157,8 +159,8 @@ test("private custom room: same owner can reopen, update and roll back a protect
               }),
             { timeout: 60_000 }
           )
-          .toEqual(["loaded", label, true]);
-        if (effectVisit !== undefined) {
+          .toEqual(["loaded", label, owner]);
+        if (effectVisit !== undefined || !owner) {
           await assertPrivateClip({ page, request, roomId: id, origin, artifact, first: effectVisit === 0, adminToken, sound: !!sound });
         }
         if (!archive && effectVisit !== undefined) {
@@ -236,6 +238,28 @@ test("private custom room: same owner can reopen, update and roll back a protect
       expect(header.headers()["cache-control"]).toBe("private, no-store");
       expect((await request.get(new URL(`/${sound.path}`, original.audio).href)).status()).toBe(404);
     }
+    if (!archive) await test.step("an invited guest loads the same protected model and audio, then loses access when closed", async () => {
+      await fixture.restartApi({ VRATA_PRIVATE_SCENE_APPROVAL: approval("v1", digest, id) });
+      const currentRoom = await request.get(prefix + path, { headers: headers() });
+      expect(currentRoom.status()).toBe(200);
+      const current = await currentRoom.json();
+      expect(current.guestAccess).toBe("owner");
+      const update = (guestAccess: "invite" | "owner", expectedRevision: number) => request.patch(prefix + path + "/access", {
+        headers: headers(), data: { guestAccess, expectedRevision }
+      });
+      const opened = await update("invite", current.revision);
+      expect(opened.status()).toBe(200);
+      const guest = await visit(authored.label, undefined, 0, (await opened.json()).revision);
+      expect(guest.person).not.toBe(original.person);
+      expect((await request.head(guest.asset)).status()).toBe(200);
+      expect(guest.audio).not.toBe("");
+      expect((await request.head(guest.audio)).status()).toBe(200);
+      const closed = await update("owner", current.revision + 1);
+      expect(closed.status()).toBe(200);
+      expect((await request.head(guest.asset)).status()).toBe(403);
+      expect((await request.head(guest.audio)).status()).toBe(403);
+      expect((await request.head(original.asset)).status()).toBe(200);
+    });
     let current = original;
     if (!archive) {
       const nextLabel = "Private fixture updated";
