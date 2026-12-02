@@ -1,5 +1,6 @@
 import { activeIdentity, assertActorSession, assertRoomActive, bumpAuthority, checkRevision, fail, portalGuest, validCounter, validId } from "./authority.js";
 import type { IdentityTransaction, RoomIdentityActor, RoomIdentityCommand } from "./contracts.js";
+import { assertRoomAdministratorPin } from "./room-administrators.js";
 
 /** Runs under the same parent-room lock as admission, recovery and revocation. */
 export function transitionIdentityAuthority(state: IdentityTransaction, actor: RoomIdentityActor, expectedRevision: number, command: RoomIdentityCommand, now: string): void {
@@ -12,8 +13,11 @@ export function transitionIdentityAuthority(state: IdentityTransaction, actor: R
   if (!command || !["lock", "unlock", "end", "grant-presenter", "revoke-presenter", "transfer-host", "transfer-owner", "remove"].includes(command.type)) fail("invalid_identity_input");
   const slot = command.type === "transfer-owner" ? state.authority.ownerIdentityId : state.authority.hostIdentityId;
   const personalOwner = state.room.roomType === "personal" && identity?.identityId === state.authority.ownerIdentityId;
-  if (!admin && identity?.identityId !== slot && !personalOwner) fail("identity_forbidden");
-  if (command.type === "end" && state.room.roomType === "personal" && !admin && !personalOwner) fail("identity_forbidden");
+  const delegated = actor?.actorType === "room-session" &&
+    assertRoomAdministratorPin(actor.roomAdministratorAssignmentId, state.roomAdministratorAssignments?.get(actor.proof.identityId));
+  if (delegated && command.type === "transfer-owner") fail("identity_forbidden");
+  if (!admin && !delegated && identity?.identityId !== slot && !personalOwner) fail("identity_forbidden");
+  if (command.type === "end" && state.room.roomType === "personal" && !admin && !personalOwner && !delegated) fail("identity_forbidden");
   const actorId = identity?.participantId ?? (actor as { actorId: string }).actorId;
   const control = state.authority.lifecycle;
   const revokePresenter = () => {
@@ -56,6 +60,8 @@ export function transitionIdentityAuthority(state: IdentityTransaction, actor: R
         break;
       case "remove":
         if (target.identityId === identity?.identityId || target.identityId === state.authority.ownerIdentityId) fail("identity_forbidden");
+        // A non-owner cannot use the host slot (even after a host transfer) to bypass roster revocation.
+        if (!admin && !personalOwner && state.roomAdministratorAssignments?.has(target.identityId)) fail("identity_forbidden");
         if (command.reason !== undefined && typeof command.reason !== "string") fail("invalid_identity_input");
         if (!validCounter(target.authEpoch) || target.authEpoch === 2_147_483_647) fail("identity_not_active");
         target.authEpoch++; target.revokedAt = now;

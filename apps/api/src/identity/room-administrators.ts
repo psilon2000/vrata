@@ -42,6 +42,13 @@ export function validRoomAdministratorAssignmentId(value: string): boolean {
   return /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 }
 
+/** A command admitted by assignment may only execute under that same generation. */
+export function assertRoomAdministratorPin(assignmentId: string | undefined, currentAssignmentId: string | undefined): boolean {
+  if (assignmentId === undefined) return false;
+  if (assignmentId !== currentAssignmentId) fail("identity_forbidden");
+  return true;
+}
+
 export function assertRoomAdministratorOwner(state: IdentityTransaction | null, owner: RoomAdministratorOwner, managed: boolean, now: number): asserts state is IdentityTransaction {
   if (!state) fail("room_not_found");
   if (state.minimumProtocol < 2 || state.room.roomType !== "personal" || managed) fail("identity_forbidden");

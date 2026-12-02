@@ -14,6 +14,7 @@ export interface VerifiedRoomRequestV2 {
   role: RoomRole;
   permissions: RoomPermission[];
   isOwner: boolean;
+  roomAdministratorAssignmentId?: string;
   privateGuest?: boolean;
   sessionId: string;
   expiresAtSeconds: number;
@@ -69,7 +70,8 @@ export async function resolveRoomRequestV2(input: {
   if (now() >= current.expiresAtSeconds * 1000) throw new IdentityBoundaryError(401, "identity_session_expired");
   return { room: latest, identity: current.identity, authority: current.authority, role: current.role,
     privateGuest: isPrivateGuestIdentity(latest, current.identity.provenance),
-    permissions: current.permissions, isOwner: current.isOwner, sessionId: current.sessionId, expiresAtSeconds: current.expiresAtSeconds };
+    permissions: current.permissions, isOwner: current.isOwner, roomAdministratorAssignmentId: current.roomAdministratorAssignmentId,
+    sessionId: current.sessionId, expiresAtSeconds: current.expiresAtSeconds };
 }
 
 /** Read-only projection for existing UI DTOs; legacy JSON is never a writer. */

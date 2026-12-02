@@ -11,6 +11,7 @@ export interface RoomLifecycleActorV2 {
   authEpoch?: number;
   identityProtocolVersion?: 2;
   expiresAtSeconds?: number;
+  roomAdministratorAssignmentId?: string;
 }
 
 /** Only verified HTTP context supplies this deadline, never the request body. */
@@ -20,7 +21,8 @@ export function roomIdentityActorFromHttp(actor: RoomLifecycleActorV2, room: Pic
     || typeof actor.authEpoch !== "number" || !Number.isSafeInteger(actor.authEpoch) || actor.authEpoch < 1) throw new IdentityStorageError("identity_not_active");
   if (typeof actor.expiresAtSeconds !== "number" || !Number.isSafeInteger(actor.expiresAtSeconds) || actor.expiresAtSeconds <= 0) throw new IdentityStorageError("identity_session_expired");
   return { actorType: "room-session", proof: { tenantId: room.tenantId, roomId: room.roomId,
-    identityId: actor.identityId, participantId: actor.participantId, authEpoch: actor.authEpoch }, expiresAtSeconds: actor.expiresAtSeconds };
+    identityId: actor.identityId, participantId: actor.participantId, authEpoch: actor.authEpoch }, expiresAtSeconds: actor.expiresAtSeconds,
+    roomAdministratorAssignmentId: actor.roomAdministratorAssignmentId };
 }
 
 export async function applyRoomLifecycleV2(input: {

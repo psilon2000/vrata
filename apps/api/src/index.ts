@@ -279,6 +279,7 @@ interface ControlPlaneAuthorizationOptions {
   objectId?: string;
   targetRoomId?: string;
   allowHostOwnRoom?: boolean;
+  roomAdministratorFallback?: "host-or-owner" | "owner";
   currentHostParticipantId?: string | null;
 }
 
@@ -775,7 +776,13 @@ async function requireControlPlanePermission(
     return null;
   }
 
-  if (!isControlPlaneActorAllowed(actorResult.actor, options)) {
+  const { actor } = actorResult;
+  const independent = isControlPlaneActorAllowed(actor, options);
+  const assignmentId = options.roomAdministratorFallback && actor.actorType === "room-session"
+    && actor.roomId === options.targetRoomId
+    && (!independent || options.roomAdministratorFallback === "owner" && !actor.isOwner)
+    ? v2SessionsByRequest.get(request)?.roomAdministratorAssignmentId : undefined;
+  if (!independent && assignmentId === undefined) {
     incrementCounter(metrics.adminActionsTotal, `${options.action}:denied`);
     writeControlPlaneAudit({
       ...auditBase,
@@ -793,7 +800,7 @@ async function requireControlPlanePermission(
     result: "allowed",
     actor: actorResult.actor
   });
-  return actorResult.actor;
+  return assignmentId === undefined ? actor : { ...actor, roomAdministratorAssignmentId: assignmentId };
 }
 
 function sessionTokenStatusCode(result: RoomSessionTokenVerificationResult): 401 | 403 {
@@ -938,7 +945,7 @@ async function runGuardedRoomEffect<T>(storage: Storage, actor: ControlPlaneActo
   }
   const guard: RoomEffectGuard = { tenantId: room.tenantId, roomId: room.roomId,
     identityId: actor.identityId, participantId: actor.participantId, authEpoch: actor.authEpoch,
-    expiresAtSeconds: actor.expiresAtSeconds, permission, ...options };
+    expiresAtSeconds: actor.expiresAtSeconds, permission, roomAdministratorAssignmentId: actor.roomAdministratorAssignmentId, ...options };
   try {
     return await storage.withRoomIdentityEffect(guard, effect);
   } catch (error) {
@@ -3555,7 +3562,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       objectType: "room",
       objectId: roomId,
       targetRoomId: roomId,
-      allowHostOwnRoom: true
+      allowHostOwnRoom: true,
+      roomAdministratorFallback: "host-or-owner"
     });
     if (!actor) return;
     const room = await storage.getRoom(roomId);
@@ -3608,7 +3616,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       objectType: "room-invite",
       objectId: inviteId,
       targetRoomId: roomId,
-      allowHostOwnRoom: true
+      allowHostOwnRoom: true,
+      roomAdministratorFallback: "host-or-owner"
     });
     if (!actor) return;
     const room = await storage.getRoom(roomId);
@@ -3630,7 +3639,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       objectType: "room",
       objectId: roomId,
       targetRoomId: roomId,
-      allowHostOwnRoom: true
+      allowHostOwnRoom: true,
+      roomAdministratorFallback: "host-or-owner"
     });
     if (!actor) return;
     const room = await storage.getRoom(roomId);
@@ -3653,7 +3663,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       objectType: "waiting-room-request",
       objectId: waitingRequestId,
       targetRoomId: roomId,
-      allowHostOwnRoom: true
+      allowHostOwnRoom: true,
+      roomAdministratorFallback: "host-or-owner"
     });
     if (!actor) return;
     const room = await storage.getRoom(roomId);
@@ -3737,6 +3748,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       objectId: roomId,
       targetRoomId: roomId,
       allowHostOwnRoom: true,
+      roomAdministratorFallback: action === "end" ? "owner" : "host-or-owner",
       currentHostParticipantId: defaultSessionControlState(room.sessionControl).hostParticipantId
     };
     const actor = await requireControlPlanePermission(request, response, control);
@@ -3792,6 +3804,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       objectId: targetParticipantId,
       targetRoomId: roomId,
       allowHostOwnRoom: true,
+      roomAdministratorFallback: "host-or-owner",
       currentHostParticipantId: defaultSessionControlState(room.sessionControl).hostParticipantId
     };
     const actor = await requireControlPlanePermission(request, response, control);
@@ -3852,6 +3865,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       objectId: targetParticipantId,
       targetRoomId: roomId,
       allowHostOwnRoom: true,
+      roomAdministratorFallback: "host-or-owner",
       currentHostParticipantId: defaultSessionControlState(room.sessionControl).hostParticipantId
     };
     const actor = await requireControlPlanePermission(request, response, control);
@@ -3974,6 +3988,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       objectId: roomId,
       targetRoomId: roomId,
       allowHostOwnRoom: true,
+      roomAdministratorFallback: "host-or-owner",
       currentHostParticipantId: defaultSessionControlState(room.sessionControl).hostParticipantId
     };
     const actor = await requireControlPlanePermission(request, response, control);

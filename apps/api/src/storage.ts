@@ -74,7 +74,7 @@ import { assertRoomTemplatePatch, materializeStoredRoomInput } from "./room-temp
 import { roomSupportsRemoteBrowserUrlPolicy } from "./room-browser-url-policy.js";
 import { transitionPostgresReferenceCatalog } from "./storage-template-catalog.js";
 import { createMemoryRoomIdentities } from "./identity/memory.js";
-import { createPostgresRoomIdentities, assertPostgresEffect, loadPostgresPersonalOwner } from "./identity/postgres.js";
+import { createPostgresRoomIdentities, assertPostgresEffect, loadPostgresPersonalOwner, loadPostgresRoomAdministratorAssignments } from "./identity/postgres.js";
 import { assertPersonalOwnerResponse } from "./identity/personal-owner-response.js";
 import type { RoomIdentityCredential } from "@vrata/shared-types/identity-credential";
 import { createMemoryAdmissionBudget, createPostgresAdmissionBudget } from "./identity/admission-budget.js";
@@ -98,6 +98,7 @@ import { roomFenceTransaction, confirmedRoomWriteRejection, RoomFenceCommitUncer
 import { IdentityBoundaryError } from "./identity/legacy-boundary.js";
 import { installRoomIdentitySchema } from "./identity/postgres-schema.js";
 import { createPostgresRoomAdministrators } from "./identity/room-administrators-postgres.js";
+import { assertRoomAdministratorPin } from "./identity/room-administrators.js";
 import { identityLifecycleChanged, IDENTITY_LIFECYCLE_REQUIRES_V2 } from "./identity/lifecycle.js";
 import { identityLifecycle } from "./identity/authority.js";
 import { assertV2InviteInput } from "./identity/invite-policy.js";
@@ -2105,7 +2106,7 @@ export class PostgresStorage implements Storage {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
-      const room = (await client.query(`select tenant_id,room_id,status,disabled_at from rooms where room_id=$1 for update`, [input.roomId])).rows[0];
+      const room = (await client.query(`select tenant_id,room_id,room_type,status,disabled_at from rooms where room_id=$1 for update`, [input.roomId])).rows[0];
       if (!room || room.status === "disabled" || room.disabled_at) throw new IdentityStorageError("room_blocked");
       const floor = (await client.query("select minimum_protocol from room_identity_protocol_policy where singleton=true for share")).rows[0];
       if (!floor || floor.minimum_protocol < 2) throw new IdentityStorageError("identity_forbidden");
@@ -2113,18 +2114,24 @@ export class PostgresStorage implements Storage {
         where tenant_id=$1 and room_id=$2`, [room.tenant_id, input.roomId])).rows[0];
       if (authority?.lifecycle?.endedAt) throw new IdentityStorageError("room_blocked");
       let authorized = input.actor.actorType === "admin-token" && input.actor.role === "admin" && Boolean(input.actor.actorId);
+      let currentAssignmentId: string | undefined;
       if (input.actor.actorType === "room-session") {
         const proof = input.actor.proof;
         const identity = (await client.query(`select identity_id,participant_id,auth_epoch,revoked_at from room_identities_v2
           where tenant_id=$1 and room_id=$2 and identity_id=$3`, [room.tenant_id, input.roomId, proof.identityId])).rows[0];
-        authorized = proof.tenantId === room.tenant_id && proof.roomId === room.room_id && Boolean(identity) && !identity.revoked_at
-          && identity.participant_id === proof.participantId && identity.auth_epoch === proof.authEpoch
-          && [authority?.host_identity_id, authority?.owner_identity_id].includes(proof.identityId);
+        const active = proof.tenantId === room.tenant_id && proof.roomId === room.room_id && Boolean(identity) && !identity.revoked_at
+          && identity.participant_id === proof.participantId && identity.auth_epoch === proof.authEpoch;
+        if (active && input.actor.roomAdministratorAssignmentId !== undefined && room.room_type === "personal") {
+          currentAssignmentId = (await loadPostgresRoomAdministratorAssignments(client, proof, [proof.identityId])).get(proof.identityId);
+        }
+        authorized = active && (input.actor.roomAdministratorAssignmentId !== undefined
+          || [authority?.host_identity_id, authority?.owner_identity_id].includes(proof.identityId));
       }
       // All waits and authority reads precede the one mutation-time clock sample.
       const at = this.identityNow();
       assertActorSession(input.actor, at);
       if (!authorized) throw new IdentityStorageError("identity_forbidden");
+      if (input.actor.actorType === "room-session") assertRoomAdministratorPin(input.actor.roomAdministratorAssignmentId, currentAssignmentId);
       assertV2InviteInput(input, () => at);
       const invite: RoomInviteRecord = {
         inviteId: crypto.randomUUID(), roomId: input.roomId, tokenHash: input.tokenHash, role: input.role,

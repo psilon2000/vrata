@@ -85,6 +85,7 @@ export async function admitV2RoomSession(input: {
       identityProtocolVersion: 2, participantId: issued.identity.participantId,
       identityCredential: issued.credential, token: session.sessionToken, sessionId: session.sessionId,
       expiresInSeconds: session.expiresInSeconds, role: session.role, isOwner: session.isOwner,
+      ...(session.roomAdministratorAssignmentId ? { isRoomAdministrator: true } : {}),
       authorityRevision: session.authority.revision,
       ...participantAccessProjection(session.role, session.permissions, isPrivateGuestIdentity(input.room, issued.identity.provenance))
     } };

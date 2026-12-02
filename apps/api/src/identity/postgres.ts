@@ -13,9 +13,19 @@ export function loadPostgresPersonalOwner(client: PoolClient, proof: RoomIdentit
   return load(client, proof, { identityIds: [proof.identityId], participantId }, false, new Date().toISOString());
 }
 
+/** Caller uses a consistent read snapshot or already holds the room fence. */
+export async function loadPostgresRoomAdministratorAssignments(client: PoolClient, scope: RoomIdentityScope, identityIds: readonly string[]): Promise<Map<string, string>> {
+  const { rows } = await client.query<{ identity_id: string; assignment_id: string }>(`select identity_id,assignment_id
+    from room_administrator_assignments_v2 where tenant_id=$1 and room_id=$2 and identity_id=any($3::text[])
+    and revoked_at is null and not exists (select 1 from integration_rooms where room_id=$2)`,
+  [scope.tenantId, scope.roomId, identityIds]);
+  return new Map(rows.map(row => [row.identity_id, row.assignment_id]));
+}
+
 /** Caller already holds the room fence on this same connection. The clock is read after the awaited load. */
 export async function assertPostgresEffect(client: PoolClient, guard: RoomEffectGuard, now: () => number = Date.now): Promise<RoomEffectActor> {
-  const state = await load(client, guard, { identityIds: [guard.identityId] }, false, new Date().toISOString());
+  const state = await load(client, guard, { identityIds: [guard.identityId],
+    roomAdministrators: guard.roomAdministratorAssignmentId !== undefined }, false, new Date().toISOString());
   if (!state || state.minimumProtocol < 2) throw new IdentityStorageError("room_not_found");
   return assertMemoryEffect(state, guard, now());
 }
@@ -70,6 +80,8 @@ async function load(client: PoolClient, scope: RoomIdentityScope, selection: Ide
     authEpoch: row.auth_epoch, baseRole: row.base_role, provenance: row.provenance, displayName: row.display_name,
     createdAt: iso(row.created_at), revokedAt: nullableIso(row.revoked_at)
   }]));
+  const roomAdministratorAssignments = selection.roomAdministrators && protocol.minimum_protocol >= 2 && room.room_type === "personal" && identities.size
+    ? await loadPostgresRoomAdministratorAssignments(client, scope, [...identities.keys()]) : undefined;
   const identityCount = selection.admissionCount ? (await client.query(`select count(*)::integer as total from room_identities_v2
     where tenant_id=$1 and room_id=$2`, [scope.tenantId, scope.roomId])).rows[0]?.total as number : null;
   return {
@@ -81,7 +93,7 @@ async function load(client: PoolClient, scope: RoomIdentityScope, selection: Ide
       status: room.status, disabledAt: nullableIso(room.disabled_at), sessionControl: room.session_control },
     authority: authority ? { tenantId: authority.tenant_id, roomId: authority.room_id, revision: authority.revision, lifecycle: authority.lifecycle,
       hostIdentityId: authority.host_identity_id, ownerIdentityId: authority.owner_identity_id, presenterIdentityId: authority.presenter_identity_id } : emptyIdentityAuthority(scope, room.session_control),
-    identities, identityCount, recovery, invite: rawInvite ? mapRoomInviteRow(rawInvite) : null,
+    identities, roomAdministratorAssignments, identityCount, recovery, invite: rawInvite ? mapRoomInviteRow(rawInvite) : null,
     pending, waitingRequest: rawWaiting ? mapWaitingRoomRequestRow(rawWaiting) : null, waitingRequestNew: false,
     pendingCapacity: open ? { room: open.room, invite: open.invite, lifetimeRoom: open.lifetime_room } : null
   };

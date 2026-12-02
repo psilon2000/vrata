@@ -16,4 +16,6 @@ export interface ControlPlaneActor {
   authEpoch?: number;
   isOwner?: boolean;
   expiresAtSeconds?: number;
+  /** Set only for a command admitted through the current administrator assignment. */
+  roomAdministratorAssignmentId?: string;
 }

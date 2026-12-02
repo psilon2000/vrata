@@ -45,6 +45,7 @@ export interface RoomIdentityView {
   role: RoomRole;
   permissions: RoomPermission[];
   isOwner: boolean;
+  roomAdministratorAssignmentId?: string;
   slots: { host: RoomAuthorityParticipant | null; presenter: RoomAuthorityParticipant | null; owner: RoomAuthorityParticipant | null };
 }
 
@@ -79,7 +80,7 @@ export interface RoomScreenSourceAuthority {
 export type RoomIdentityLifecycle = Required<Omit<RoomSessionControlState, "hostParticipantId" | "presenterParticipantId">>;
 
 export type RoomIdentityActor =
-  | { actorType: "room-session"; proof: RoomIdentityProof; expiresAtSeconds: number }
+  | { actorType: "room-session"; proof: RoomIdentityProof; expiresAtSeconds: number; roomAdministratorAssignmentId?: string }
   | { actorType: "admin-token"; actorId: string; role: "admin" };
 
 export type RoomIdentityCommand =
@@ -135,7 +136,7 @@ export interface RoomIdentityStorage {
   /** Selected participants are read in the same snapshot as the room authority (at most 4096). */
   screenSourceAuthority(scope: RoomIdentityScope, participantIds?: readonly string[]): Promise<RoomScreenSourceAuthority | null>;
   mediaIncarnation(scope: RoomIdentityScope): Promise<string | null>;
-  resolve(proof: RoomIdentityProof): Promise<{ identity: RoomIdentityRecord; authority: RoomIdentityAuthority; role: RoomRole; permissions: RoomPermission[]; isOwner: boolean } | null>;
+  resolve(proof: RoomIdentityProof): Promise<Omit<RoomIdentityView, "slots"> | null>;
   resolveView(proof: RoomIdentityProof): Promise<RoomIdentityView | null>;
   claimHost(proof: RoomIdentityMutationProof, expectedRevision: number): Promise<RoomIdentityAuthority>;
   transferHost(proof: RoomIdentityMutationProof, toIdentityId: string, expectedRevision: number): Promise<RoomIdentityAuthority>;
@@ -148,7 +149,7 @@ export interface RoomIdentityStorage {
   redeemRecovery(scope: RoomIdentityScope, recoveryId: string, secretHash: string): Promise<RoomIdentityRecord>;
 }
 
-export interface IdentitySelection { identityIds?: string[]; participantId?: string; participantIds?: readonly string[]; accountSubject?: string; recoveryId?: string; inviteTokenHash?: string; pendingId?: string; admissionCount?: boolean; screenPublishers?: boolean; authoritySlots?: boolean }
+export interface IdentitySelection { identityIds?: string[]; participantId?: string; participantIds?: readonly string[]; accountSubject?: string; recoveryId?: string; inviteTokenHash?: string; pendingId?: string; admissionCount?: boolean; screenPublishers?: boolean; authoritySlots?: boolean; roomAdministrators?: boolean }
 export interface IdentityTransaction {
   room: IdentityRoomBinding;
   /** Volatile row/object observation token, not a credential or durable room incarnation. */
@@ -158,6 +159,8 @@ export interface IdentityTransaction {
   minimumProtocol: number;
   authority: RoomIdentityAuthority;
   identities: Map<string, RoomIdentityRecord>;
+  /** Active personal-room assignments for the selected identities, from the same snapshot. */
+  roomAdministratorAssignments?: ReadonlyMap<string, string>;
   identityCount: number | null;
   recovery: RoomIdentityRecovery | null;
   invite: RoomInviteRecord | null;

@@ -35,6 +35,7 @@ export async function readParticipantSessionViewV2(storage: Pick<Storage, "roomI
     slots: view.slots,
     participant: { participantId: view.identity.participantId, role: view.role,
       isOwner: view.isOwner, status: "active" as const, reason: null,
+      ...(view.roomAdministratorAssignmentId ? { isRoomAdministrator: true } : {}),
       ...participantAccessProjection(view.role, view.permissions, verified.privateGuest === true) }
   };
 }

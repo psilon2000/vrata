@@ -1,6 +1,7 @@
 import { getRoomPermissions, hasRoomPermission, isRoomPermission, isRoomRole, type RoomPermission, type RoomRole } from "@vrata/shared-types";
 import { activeIdentity, assertActorSession, assertRoomActive } from "./authority.js";
 import { IdentityStorageError, type IdentityTransaction, type RoomIdentityProof } from "./contracts.js";
+import { assertRoomAdministratorPin } from "./room-administrators.js";
 
 export interface RoomEffectGuard extends RoomIdentityProof {
   permission: RoomPermission;
@@ -9,6 +10,7 @@ export interface RoomEffectGuard extends RoomIdentityProof {
   expiresAtSeconds: number;
   ownerOnly?: boolean;
   hostOrOwner?: boolean;
+  roomAdministratorAssignmentId?: string;
   roomWrite?: boolean;
   /** Exact current role and ownership of the original proof, when set; false is enforced, never treated as unset. */
   expectedRole?: RoomRole;
@@ -45,7 +47,7 @@ export function assertMediaGrantPin(pin: MediaGrantPin | undefined,
 }
 
 /** Valid only while the callback holds its room fence; never cache this actor. */
-export type RoomEffectActor = { identity: RoomIdentityProof; role: RoomRole; permissions: RoomPermission[]; isOwner: boolean };
+export type RoomEffectActor = { identity: RoomIdentityProof; role: RoomRole; permissions: RoomPermission[]; isOwner: boolean; roomAdministratorAssignmentId?: string };
 
 export function assertCurrentEffect(guard: RoomEffectGuard, current: RoomEffectActor | null,
   nowMs = Date.now()): RoomEffectActor {
@@ -67,9 +69,10 @@ export function assertCurrentEffect(guard: RoomEffectGuard, current: RoomEffectA
     || guard.expectedIsOwner !== undefined && current.isOwner !== guard.expectedIsOwner) {
     throw new IdentityStorageError("identity_role_changed");
   }
+  const delegated = assertRoomAdministratorPin(guard.roomAdministratorAssignmentId, current.roomAdministratorAssignmentId);
   if (!hasRoomPermission(current.permissions, guard.permission) || guard.ownerOnly && !current.isOwner
     || guard.alsoRequired?.some(permission => !hasRoomPermission(current.permissions, permission))
-    || guard.hostOrOwner && current.role !== "host" && !current.isOwner) {
+    || guard.hostOrOwner && current.role !== "host" && !current.isOwner && !delegated) {
     throw new IdentityStorageError("identity_forbidden");
   }
   return current;
@@ -83,5 +86,6 @@ export function assertMemoryEffect(state: IdentityTransaction, guard: RoomEffect
   const role = state.authority.hostIdentityId === identity.identityId ? "host"
     : state.authority.presenterIdentityId === identity.identityId ? "presenter" : identity.baseRole;
   return assertCurrentEffect(guard, { identity, role,
-    permissions: getRoomPermissions(role), isOwner: state.authority.ownerIdentityId === identity.identityId }, nowMs);
+    permissions: getRoomPermissions(role), isOwner: state.authority.ownerIdentityId === identity.identityId,
+    roomAdministratorAssignmentId: state.roomAdministratorAssignments?.get(identity.identityId) }, nowMs);
 }
