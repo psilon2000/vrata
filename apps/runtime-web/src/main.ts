@@ -813,7 +813,8 @@ let syntheticXrState: {
 let activeSceneBundleRoot: THREE.Object3D | null = null;
 let activeSceneEffects: import("./scene-effects.js").SceneEffects | undefined;
 const sceneSwitches = createSceneSwitchRuntime({
-  canActivate: () => !sessionControlBlocked && roomStateConnected && debugState.access.role === "host",
+  canActivate: () => !sessionControlBlocked && roomStateConnected,
+  role: () => debugState.access.role,
   send: command => { if (roomStateClient) sendSceneEffectSwitch(roomStateClient, command); }
 });
 let sceneSoundsRequested = false;
@@ -5804,6 +5805,7 @@ function connectRoomStateWithRetry(roomStateUrl: string): void {
   }
 
   const connectionGeneration = ++roomStateConnectionGeneration;
+  sceneSwitches.updateGuestAccess();
   surfaceStopRevisionSupported = false;
   whiteboardResumeSupported = false;
   roomMediaPolicy = undefined;
@@ -5868,6 +5870,9 @@ function connectRoomStateWithRetry(roomStateUrl: string): void {
       debugState.roomStateConnected = true;
       debugState.roomStateMode = "colyseus";
       handleRoomSnapshot(snapshot);
+    },
+    onGuestSceneSwitchAccess: access => {
+      if (isCurrentConnection()) sceneSwitches.updateGuestAccess(access);
     },
     onAvatarReliableState: (state) => {
       if (!isCurrentConnection()) return;
@@ -5961,6 +5966,7 @@ function connectRoomStateWithRetry(roomStateUrl: string): void {
       }
       const issue = getRuntimeIssue("room_state_failed");
       roomStateConnected = false;
+      sceneSwitches.updateGuestAccess();
       roomStateRenewal.clear();
       resetCommandPresence();
       debugState.roomStateConnected = false;

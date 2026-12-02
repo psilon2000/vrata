@@ -198,12 +198,15 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
         ttl: Number.isSafeInteger(view.expiresInSeconds) ? view.expiresInSeconds : undefined });
       if (rejoinedViews.length > 12) rejoinedViews.shift();
     });
-    const readmission = first.page.waitForResponse(response => new URL(response.url()).pathname === "/api/tokens/state" && response.status() === 200);
-    void readmission.catch(() => undefined);
     try { await first.page.reload(); } catch { throw new Error("presenter_meeting_reload_failed"); }
     await expect(first.page.locator("#guest-onboarding")).toBeVisible();
-    await first.page.locator("#guest-name-input").fill(names[1]); await first.page.locator("#guest-enter-without-audio").click({ noWaitAfter: true });
-    const rejoined = await (await readmission).json(); rejoinedToken = rejoined.token; expect(rejoined.access.role).toBe("member");
+    await first.page.locator("#guest-name-input").fill(names[1]);
+    // A renewal from the old document can complete just before the reload.
+    const readmission = first.page.waitForResponse(response => response.request().method() === "POST"
+      && new URL(response.url()).pathname === "/api/tokens/state" && response.status() === 200).then(response => response.json());
+    void readmission.catch(() => undefined);
+    await first.page.locator("#guest-enter-without-audio").click({ noWaitAfter: true });
+    const rejoined = await readmission; rejoinedToken = rejoined.token; expect(rejoined.access.role).toBe("member");
     await expect.poll(() => first.page.evaluate(() => (window as any).__VRATA_DEBUG__?.roomStateConnected), { timeout: 30_000 }).toBe(true);
     expect(await first.page.evaluate(() => (window as any).__VRATA_DEBUG__.participantId)).toBe(first.participantId);
     // WS can connect before the reloaded scene finishes synchronous material

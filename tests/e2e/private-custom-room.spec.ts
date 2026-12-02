@@ -29,8 +29,8 @@ test("private custom room: same owner can reopen, update and roll back a protect
   ]);
   const zip: Buffer = archive ?? pack(manifest);
   const digest = createHash("sha256").update(zip).digest("hex");
-  const approval = (version: string, archiveSha256: string, guestAccessRoomId?: string) =>
-    JSON.stringify({ tenantId: tenant, ownerSubject: subject, bundleId: "mine", version, archiveSha256, guestAccessRoomId });
+  const approval = (version: string, archiveSha256: string, guestAccessRoomId?: string, guestSwitchEffectId?: string) =>
+    JSON.stringify({ tenantId: tenant, ownerSubject: subject, bundleId: "mine", version, archiveSha256, guestAccessRoomId, guestSwitchEffectId });
   const files = new Map<string, Buffer>();
   const s3 = createServer(async (req, res) => {
     if (!req.headers.authorization?.startsWith("AWS4-HMAC-SHA256 Credential=fixture/")) {
@@ -112,6 +112,19 @@ test("private custom room: same owner can reopen, update and roll back a protect
     expect([403, 404, 409]).toContain(anonManifest.status());
     expect((await anonManifest.text()).includes(v.contentHash)).toBe(false);
     expect((await request.get(s3Url + [...files.keys()][0])).status()).toBe(403);
+    const lightIsOn = (page: Page) => page.evaluate(() => (window as any).__VRATA_DEBUG__.sceneEffects
+      .find((effect: { id: string }) => effect.id === "light")?.playing);
+    const toggleLight = async (page: Page, initiallyOn: boolean) => {
+      await expect.poll(() => lightIsOn(page)).toBe(initiallyOn);
+      const canvas = await page.locator("#scene canvas").boundingBox();
+      expect(canvas).not.toBeNull();
+      const { x, y, width, height } = canvas!;
+      const center = [x + width / 2, y + height / 2] as const;
+      await page.mouse.move(...center);
+      await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__.interactionRay.targetKind)).toBe("effect-switch");
+      await page.mouse.click(...center);
+      await expect.poll(() => lightIsOn(page)).toBe(!initiallyOn);
+    };
     const visit = async (label: string, effectVisit?: number, clockOffsetMs = 0, options: {
       guest?: { revision: number; purpose: "invite" | "visit" };
       inRoom?(page: Page): Promise<void>;
@@ -175,17 +188,7 @@ test("private custom room: same owner can reopen, update and roll back a protect
           await assertPrivateClip({ page, request, roomId: id, origin, artifact, first: effectVisit === 0, adminToken, sound: !!sound });
         }
         if (!archive && effectVisit !== undefined) {
-          const isOn = () => page.evaluate(() => (window as any).__VRATA_DEBUG__.sceneEffects
-            .find((effect: { id: string }) => effect.id === "light")?.playing);
-          await expect.poll(isOn).toBe(effectVisit === 0);
-          const canvas = await page.locator("#scene canvas").boundingBox();
-          expect(canvas).not.toBeNull();
-          const { x, y, width, height } = canvas!;
-          const center = [x + width / 2, y + height / 2] as const;
-          await page.mouse.move(...center);
-          await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__.interactionRay.targetKind)).toBe("effect-switch");
-          await page.mouse.click(...center);
-          await expect.poll(isOn).toBe(effectVisit !== 0);
+          await toggleLight(page, effectVisit === 0);
         }
         expect(await page.evaluate(() => JSON.stringify((window as any).__VRATA_DEBUG__.sceneDebug).includes("/c/"))).toBe(false);
         expect(asset).not.toBe("");
@@ -250,8 +253,8 @@ test("private custom room: same owner can reopen, update and roll back a protect
       expect(header.headers()["cache-control"]).toBe("private, no-store");
       expect((await request.get(new URL(`/${sound.path}`, original.audio).href)).status()).toBe(404);
     }
-    if (!archive) await test.step("invited and public guests load the protected model and draw on the owner's existing board", async () => {
-      await fixture.restartApi({ VRATA_PRIVATE_SCENE_APPROVAL: approval("v1", digest, id) });
+    if (!archive) await test.step("invited and public guests draw and use the approved shared switch", async () => {
+      await fixture.restartApi({ VRATA_PRIVATE_SCENE_APPROVAL: approval("v1", digest, id, "light") });
       const currentRoom = await request.get(prefix + path, { headers: headers() });
       expect(currentRoom.status()).toBe(200);
       const current = await currentRoom.json();
@@ -285,7 +288,11 @@ test("private custom room: same owner can reopen, update and roll back a protect
           await expect.poll(() => boardStrokes(ownerPage)).toBe(count);
         };
         const invited = await visit(authored.label, undefined, 0, {
-          guest: { revision: inviteRevision, purpose: "invite" }, inRoom: page => draw(page, 1)
+          guest: { revision: inviteRevision, purpose: "invite" }, inRoom: async page => {
+            await toggleLight(page, true);
+            await expect.poll(() => lightIsOn(ownerPage)).toBe(false);
+            await draw(page, 1);
+          }
         });
         expect(invited.person).not.toBe(original.person);
         expect((await request.head(invited.asset)).status()).toBe(200);
@@ -296,6 +303,8 @@ test("private custom room: same owner can reopen, update and roll back a protect
         const publicRevision = (await shared.json()).revision;
         const publicGuest = await visit(authored.label, undefined, 0, {
           guest: { revision: publicRevision, purpose: "visit" }, inRoom: async page => {
+            await toggleLight(page, false);
+            await expect.poll(() => lightIsOn(ownerPage)).toBe(true);
             await draw(page, 2);
             expect((await update("owner", publicRevision)).status()).toBe(200);
             await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__.roomStateConnected)).toBe(false);

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
-import { privateDescriptor, servePrivateAsset } from "./private-scene-delivery.js";
-import type { PrivateSceneVersion } from "./private-scene-release.js";
+import { privateDescriptor, privateGuestSceneSwitchAccess, servePrivateAsset } from "./private-scene-delivery.js";
+import type { PrivateSceneApproval, PrivateSceneVersion } from "./private-scene-release.js";
 import { MemoryStorage } from "./storage.js";
 
 test("private asset access stops at the expiry advertised in the server descriptor", async (t) => {
@@ -67,4 +67,48 @@ test("private asset access stops at the expiry advertised in the server descript
   assert.equal((await fetch(descriptor.manifestUrl, { method: "HEAD" })).status, 200);
   t.mock.timers.setTime(exp);
   assert.equal((await fetch(descriptor.manifestUrl, { method: "HEAD" })).status, 403);
+});
+
+test("guest switch approval is scoped to the exact room and published archive", async (t) => {
+  const storage = new MemoryStorage();
+  const roomId = "9a7f757b-6e17-4b79-a460-f75f0f3e5b24";
+  const storedApproval: PrivateSceneApproval = {
+    tenantId: "pt_01JBQ7Z8K3M4N5P6Q7R8S9T0VW", ownerSubject: "acct_01JBQ7Z8K3M4N5P6Q7R8S9T0VW",
+    bundleId: "mine", version: "v1", archiveSha256: "a".repeat(64), guestAccessRoomId: roomId, guestSwitchEffectId: "hearth"
+  };
+  const now = new Date();
+  const version: PrivateSceneVersion = {
+    tenantId: storedApproval.tenantId, bundleId: storedApproval.bundleId, version: storedApproval.version,
+    archiveSha256: storedApproval.archiveSha256, bundleVersionId: "version-1", contentHash: "content1",
+    state: "candidate", files: [], effectSwitches: [{ id: "hearth", enabled: false }], sizeBytes: 0,
+    createdAt: now.toISOString(), validation: { issues: [] }
+  };
+  const room = {
+    ...(await storage.getRoom("demo-room"))!, roomId, tenantId: storedApproval.tenantId, roomType: "personal" as const,
+    managed: {
+      kind: "custom" as const, status: "active" as const, ownerSubject: storedApproval.ownerSubject, managedBy: "portal",
+      publishedVersionId: version.bundleVersionId, bundleContentHash: version.contentHash,
+      accessUntil: new Date(+now + 60_000).toISOString(), graceSeconds: 0,
+      revision: 1, createdAt: now.toISOString(), updatedAt: now.toISOString(), accessEpoch: "epoch"
+    }
+  };
+  t.mock.method(storage, "getPrivateSceneVersion", async () => version);
+  const oldApproval = process.env.VRATA_PRIVATE_SCENE_APPROVAL;
+  t.after(() => {
+    if (oldApproval === undefined) delete process.env.VRATA_PRIVATE_SCENE_APPROVAL;
+    else process.env.VRATA_PRIVATE_SCENE_APPROVAL = oldApproval;
+  });
+  const approve = (patch: Partial<PrivateSceneApproval> = {}) => {
+    process.env.VRATA_PRIVATE_SCENE_APPROVAL = JSON.stringify({ ...storedApproval, ...patch });
+  };
+  approve();
+  assert.deepEqual(await privateGuestSceneSwitchAccess(storage, room), { versionId: "version-1", effectId: "hearth" });
+  assert.equal(await privateGuestSceneSwitchAccess(storage, { ...room, roomId: "another-room" }), undefined);
+  assert.equal(await privateGuestSceneSwitchAccess(storage, { ...room, managed: { ...room.managed, publishedVersionId: "version-2" } }), undefined);
+  assert.equal(await privateGuestSceneSwitchAccess(storage, { ...room, managed: { ...room.managed, bundleContentHash: "content2" } }), undefined);
+  for (const change of [{ guestSwitchEffectId: undefined }, { guestSwitchEffectId: "undeclared" }, { guestSwitchEffectId: "?" },
+    { guestAccessRoomId: undefined }, { version: "v2" }, { archiveSha256: "b".repeat(64) }]) {
+    approve(change);
+    assert.equal(await privateGuestSceneSwitchAccess(storage, room), undefined);
+  }
 });

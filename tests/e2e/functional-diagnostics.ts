@@ -253,6 +253,8 @@ export function observeGuestSubscriptionPoll(presenter: number, sink?: (event: o
   const root = process.env.VRATA_FUNCTIONAL_DIAGNOSTICS_DIR;
   const file = root && resolve(root, `guest-subscription-poll-${randomUUID()}.jsonl`);
   let attempts = 0, outcome = "pending", lifecycleEvents = 0;
+  const defaultTimeoutMs = 20_000;
+  let configuredTimeoutMs = defaultTimeoutMs;
   let configuredStartAtMs: number | null = null, predicateFinishedAtMs: number | null = null;
   const queue: object[] = [], maxPending = 146; // 64 sample pairs + 16 lifecycle + start/finish
   let enabled = false, draining: Promise<void> | null = null, diagnosticFailure: Error | null = null;
@@ -283,18 +285,19 @@ export function observeGuestSubscriptionPoll(presenter: number, sink?: (event: o
   const record = (event: object) => {
     if (diagnosticFailure) return;
     if (queue.length >= maxPending) { fail(); return; }
-    const atMs = now(), configuredDeadlineAtMs = configuredStartAtMs === null ? null : configuredStartAtMs + 20_000;
+    const atMs = now(), configuredDeadlineAtMs = configuredStartAtMs === null ? null : configuredStartAtMs + configuredTimeoutMs;
     queue.push({ actor: "guest", presenter: presenter === 1 || presenter === 2 ? presenter : null, clockDomain: "node:Date.now",
-      configuredStartAtMs, configuredDeadlineAtMs, timeoutMs: 20_000, clockBasis: "node-before-expect-poll-call",
+      configuredStartAtMs, configuredDeadlineAtMs, timeoutMs: configuredTimeoutMs, clockBasis: "node-before-expect-poll-call",
       atMs, afterConfiguredDeadline: configuredDeadlineAtMs === null ? null : atMs > configuredDeadlineAtMs,
       predicateFinishedAtMs, afterPredicateFinished: predicateFinishedAtMs !== null, outcome, ...event });
     drain();
   };
   return {
-    start<T>(predicate: () => T): T {
+    start<T>(predicate: (timeoutMs: number) => T, timeoutMs = defaultTimeoutMs): T {
+      configuredTimeoutMs = timeoutMs;
       configuredStartAtMs = now();
       record({ event: "poll-start" });
-      return predicate();
+      return predicate(timeoutMs);
     },
     sample<T>(action: () => Promise<T>): Promise<T> {
       const attempt = ++attempts, sampleStartedAtMs = now(), retained = attempt <= 64;
@@ -307,7 +310,7 @@ export function observeGuestSubscriptionPoll(presenter: number, sink?: (event: o
       if (retained) {
         record({ event: "sample-start", attempt, sampleStartedAtMs });
         void original.then(value => {
-          const sampleResolvedAtMs = now(), deadline = configuredStartAtMs === null ? null : configuredStartAtMs + 20_000;
+          const sampleResolvedAtMs = now(), deadline = configuredStartAtMs === null ? null : configuredStartAtMs + configuredTimeoutMs;
           record({ event: "sample-resolve", attempt, sampleStartedAtMs, sampleResolvedAtMs,
             sampleWindowVsConfiguredDeadline: deadline === null || sampleStartedAtMs < configuredStartAtMs! || sampleResolvedAtMs < sampleStartedAtMs ? "unknown"
               : sampleResolvedAtMs <= deadline ? "before-or-at-configured-deadline" : sampleStartedAtMs > deadline ? "after-configured-deadline" : "unknown",

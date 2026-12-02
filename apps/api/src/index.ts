@@ -2557,16 +2557,17 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       return json(response, 400, { error: "invalid_identity_session_request" });
     }
     if (await legacyIdentityBoundary.minimum() < 2) return json(response, 409, { error: "identity_required", reason: "identity_upgrade_required" });
-    const room = await storage.getRoom(payload.roomId);
-    if (!room) return json(response, 401, { error: "identity_required", reason: "identity_recovery_required" });
+    const admissionRoom = await storage.getRoom(payload.roomId);
+    if (!admissionRoom) return json(response, 401, { error: "identity_required", reason: "identity_recovery_required" });
     // Room-state re-verifies every socket each second, so a withdrawn managed room drops its sockets within that.
-    const managedVerifyBlock = getManagedAccessBlockReason(room);
+    const managedVerifyBlock = getManagedAccessBlockReason(admissionRoom);
     if (managedVerifyBlock) return json(response, 403, { error: "room_access_denied", reason: managedVerifyBlock });
     const session = await resolveRoomRequestV2({ storage, secret: getStateTokenSecret(), token: payload.sessionToken,
       expectedRoomId: payload.roomId, participantId: payload.participantId });
     if (!session || session.identity.participantId !== payload.participantId) {
       return json(response, 401, { error: "identity_required", reason: "identity_recovery_required" });
     }
+    const { room } = session;
     managedRoomEnforcer.observe(room, session.identity.identityId);
     const context = payload.includeSceneContext === true ? roomTemplateSessionContext(room) : null;
     const mediaPolicy = effectiveRoomMediaPolicy(room);
@@ -2576,7 +2577,10 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       authEpoch: session.identity.authEpoch, sessionId: session.sessionId,
       expiresAtSeconds: session.expiresAtSeconds, authorityRevision: session.authority.revision,
       role: session.role, permissions: session.permissions,
-      ...(session.role === "guest" && session.privateGuest ? { guestWhiteboardDraw: true } : {}),
+      ...(session.role === "guest" && session.privateGuest ? {
+        guestWhiteboardDraw: true,
+        guestSceneSwitchAccess: await privateGuestSceneSwitchAccess(storage, room)
+      } : {}),
       ...(mediaPolicy ? { mediaPolicy } : {}),
       ...(room.managed?.kind === "custom" ? { sceneEffectVersionId: room.managed.publishedVersionId } : {}),
       ...(payload.includeSceneContext === true ? {
@@ -4685,4 +4689,4 @@ if (process.env.NODE_ENV !== "test" && process.env.VRATA_DISABLE_AUTOSTART !== "
   validateProductionApiEnv();
   startApiServer();
 }
-import { privateDescriptor, privateSceneSwitchDefaults, privateSceneViewAllowed, servePrivateAsset } from "./private-scene-delivery.js";
+import { privateDescriptor, privateGuestSceneSwitchAccess, privateSceneSwitchDefaults, privateSceneViewAllowed, servePrivateAsset } from "./private-scene-delivery.js";
