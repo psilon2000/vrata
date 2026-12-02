@@ -308,7 +308,7 @@ export function createRoomIdentityStorage(persistence: IdentityPersistence, now 
       const proof = { tenantId, roomId, identityId, participantId, authEpoch };
       assertIdentityScope(proof);
       if (!validId(identityId) || !validId(participantId) || !validCounter(authEpoch) || authEpoch < 1) return null;
-      const state = await persistence.read(proof, { identityIds: [identityId], authoritySlots: true, roomAdministrators: true });
+      const state = await persistence.read(proof, { identityIds: [identityId], authoritySlots: true, roomAdministrators: true, roomAdministratorRevision: true });
       return state ? projectParticipantView(state, proof) : null;
     },
     async claimHost(input, expectedRevision) {

@@ -1,8 +1,9 @@
 import { expect, type Page } from "@playwright/test";
 import { observeMeetingPanelPoll } from "./functional-diagnostics";
+import type { ParticipantAction } from "../../apps/runtime-web/src/meeting/meeting-people";
 
 export type MeetingSection = "audio" | "present" | "board" | "notes" | "people" | "room";
-export type ParticipantAction = "grant-presenter" | "revoke-presenter" | "remove-participant" | "transfer-host" | "transfer-owner";
+export type { ParticipantAction };
 
 export function personCard(page: Page, participantId: string) {
   return page.locator(`#meeting-people-list [data-participant-id=${JSON.stringify(participantId)}]`);

@@ -45,7 +45,7 @@ import {
 } from "@vrata/shared-types";
 
 import { appendBrandingSuffix, applyRoomShellBootState, renderSceneAttributions } from "./boot-session.js";
-import { RuntimeAccessError, bootRuntime, deleteRoomDocument, downloadRoomDocument, exportRoomNote, exportRoomNotesArchive, fetchRoomDocumentMediaContent, fetchRoomDocumentPresentation, fetchRoomNote, fetchRoomSessionControl, fetchRuntimeSpaces, fetchStateToken, grantRoomPresenter, listPresence, listRoomDocuments, listRoomNoteVersions, openPersonalRoom, planVoiceSession, removePresence, removeRoomParticipant, resolveCurrentSpace, resolveJoinMode, restoreRoomNoteVersion, revokeRoomPresenter, runRoomSessionControlAction, savePersonalRoomState, saveRoomNote, transferRoomHost, transferRoomOwner, uploadRoomDocument, upsertPresence, type PresenceState, type RuntimeDocumentRecord, type RuntimePersonalState, type RuntimeSessionControlResponse, type RuntimeSpaceOption } from "./index.js";
+import { RuntimeAccessError, bootRuntime, deleteRoomDocument, downloadRoomDocument, editRoomAdministrators, exportRoomNote, exportRoomNotesArchive, fetchRoomAdministrators, fetchRoomDocumentMediaContent, fetchRoomDocumentPresentation, fetchRoomNote, fetchRoomSessionControl, fetchRuntimeSpaces, fetchStateToken, grantRoomPresenter, listPresence, listRoomDocuments, listRoomNoteVersions, openPersonalRoom, planVoiceSession, removePresence, removeRoomParticipant, resolveCurrentSpace, resolveJoinMode, restoreRoomNoteVersion, revokeRoomPresenter, runRoomSessionControlAction, savePersonalRoomState, saveRoomNote, transferRoomHost, transferRoomOwner, uploadRoomDocument, upsertPresence, type PresenceState, type RuntimeDocumentRecord, type RuntimePersonalState, type RuntimeSessionControlResponse, type RuntimeSpaceOption } from "./index.js";
 import { createSessionControlPoller } from "./session-control-poller.js";
 import { RoomPluginController } from "./plugins/controller.js";
 import { RoomPluginTokenBound } from "./plugins/token-bound.js";
@@ -1546,7 +1546,8 @@ let roomPluginAuthorReady = false;
 let hostBindings: ReturnType<typeof bindHostControls> | undefined;
 const { renderHostControls, refreshSessionControl, runHostControlAction, canManageHostControls, authorityRevision,
   observeAdmissionRevision, acceptRenewedAuthority, peopleAuthority, participantLabel, refreshDiagnostics,
-  commandSnapshot, participantCommands, offlinePresenter, beginFallbackPresence, observeRealtimePresence, resetCommandPresence } = createHostControlsRuntime({
+  isRoomAdministrator, roomAdministratorAuthorityKey, roomAdministrators, commandSnapshot, participantCommands,
+  offlinePresenter, beginFallbackPresence, observeRealtimePresence, resetCommandPresence } = createHostControlsRuntime({
   apiBaseUrl, roomId,
   get participantId() { return participantId; },
   get debugState() { return debugState; },
@@ -1559,7 +1560,7 @@ const { renderHostControls, refreshSessionControl, runHostControlAction, canMana
   get activeIdentityProtocolVersion() { return activeIdentityProtocolVersion; },
   hostControlsEl, hostControlsStatusEl, presenterLineEl, lockRoomButton, unlockRoomButton, endSessionButton,
   hostPeopleStatusEl: mustElement("#host-people-status"),
-  fetchRoomSessionControl, applyAccessDebug, disableRuntimeForSessionBlock,
+  fetchRoomSessionControl, fetchRoomAdministrators, applyAccessDebug, disableRuntimeForSessionBlock,
   applyAuthorityAccess: access => applyAccessDebug(access, roomStateAccessToken),
   onAuthorityChanged: () => {
     hostBindings?.sync();
@@ -1599,7 +1600,7 @@ let roomStateRefreshOnRestore: RoomStateClient | null = null;
 function roomStateAuthorityKey(): string | null {
   const revision = authorityRevision();
   return revision === null ? null : JSON.stringify([revision, debugState.access.role,
-    [...debugState.access.permissions].sort(), debugState.personalRoom.isOwner]);
+    [...debugState.access.permissions].sort(), debugState.personalRoom.isOwner, roomAdministratorAuthorityKey()]);
 }
 let surfaceStopRevisionSupported = false;
 let whiteboardResumeSupported = false;
@@ -4622,7 +4623,7 @@ const roomPluginAuthorPanel = createRoomPluginAuthorPanel({ document,
 const roomPluginAuthor = new RoomPluginAuthorSession({
   http: createRoomPluginAuthorHttp({ apiBaseUrl, roomId, token: () => roomStateAccessToken || null }),
   context: () => ({ eligible: activeIdentityProtocolVersion === 2 && runtimeBootReady && !sessionControlBlocked && !runtimeSessionGate.reason
-    && (debugState.access.role === "host" || debugState.personalRoom.isOwner === true), online: navigator.onLine }),
+    && (debugState.access.role === "host" || debugState.personalRoom.isOwner || isRoomAdministrator()), online: navigator.onLine }),
   render: state => roomPluginAuthorPanel.render(state),
   changed: () => roomPluginRuntime.kick()
 });
@@ -4958,7 +4959,7 @@ meetingActiveShows = createMeetingActiveShows({
 
 function initializeMeetingTools(): void {
   meetingToolsCurrent = () => ({ leaseKey: JSON.stringify([roomId, participantId, roomStateConnectionGeneration,
-    sessionControlBlocked, roomStateConnected, authorityRevision(), roomMediaPolicy?.revision, [...debugState.access.permissions].sort()]),
+    sessionControlBlocked, roomStateConnected, authorityRevision(), roomAdministratorAuthorityKey(), roomMediaPolicy?.revision, [...debugState.access.permissions].sort()]),
     blocked: spaceLeaving || sessionControlBlocked || Boolean(runtimeSessionGate.reason) || roomPageSuspended || roomStateRenewal.expired(),
     connected: roomStateConnected && roomStateOccupancySeen,
     participantId, permissions: debugState.access.permissions, screenSupported: shareMockEnabled || browserMediaCapabilities.screenShare.supported,
@@ -7861,7 +7862,7 @@ hostBindings = bindHostControls({
   announceInvalidation: () => { mustElement("#meeting-announcement").textContent = t("people.actionInvalidated"); },
   syncRoomStateRenewal: roomStateRenewal.sync,
   runHostControlAction, participantLabel, runRoomSessionControlAction,
-  removeRoomParticipant, transferRoomHost, transferRoomOwner, grantRoomPresenter, revokeRoomPresenter
+  removeRoomParticipant, transferRoomHost, transferRoomOwner, grantRoomPresenter, revokeRoomPresenter, editRoomAdministrators
 });
 
 joinAudioButton.addEventListener("click", () => {
@@ -8660,8 +8661,10 @@ async function main(): Promise<void> {
     lastDeniedPermission: null,
     lastSurfaceCommandAccepted: null
   };
-  observeAdmissionRevision(boot.authorityRevision, { participantId: boot.participantId, access: boot.access,
-    isOwner: boot.isOwner, guestWhiteboardDraw: boot.guestWhiteboardDraw });
+  const verifiedAccess = observeAdmissionRevision(boot.authorityRevision, { participantId: boot.participantId, access: boot.access,
+    isOwner: boot.isOwner, guestWhiteboardDraw: boot.guestWhiteboardDraw,
+    isRoomAdministrator: boot.isRoomAdministrator, roomAdministratorRevision: boot.roomAdministratorRevision });
+  if (verifiedAccess) Object.assign(debugState.access, verifiedAccess);
   initializeMeetingTools();
   meetingNavigation?.configureTemplate(boot.templateSurfaces ?? [], boot.templateSettings?.presentation.surfaceId);
   debugState.avatarPresenceMode = runtimeFlags.avatarLegIkEnabled ? "experimental-leg-ik" : "baseline";
@@ -9016,7 +9019,7 @@ const sessionUpgradeUi = mountSessionUpgradeUi({
 onLocaleChange(() => { syncNotesAccessUi(); renderHostControls(); syncRemoteMicStatus(); });
 
 meetingNavigation = createMeetingNavigationRuntime({
-  document, selectSurface: selectMediaSurface, authority: peopleAuthority, participantCommands, offlinePresenter,
+  document, selectSurface: selectMediaSurface, authority: peopleAuthority, participantCommands, offlinePresenter, roomAdministrators,
   requestHostAction: (action, target, button) => hostBindings?.request(action, target, button),
   handOffSceneInput(destination) {
     clearRuntimeKeyboardState(keyState);

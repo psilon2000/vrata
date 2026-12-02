@@ -18,6 +18,7 @@ export function projectParticipantView(state: IdentityTransaction, proof: RoomId
   const roomAdministratorAssignmentId = state.roomAdministratorAssignments?.get(identity.identityId);
   return { identity, authority: state.authority, role, permissions: getRoomPermissions(role),
     isOwner: state.authority.ownerIdentityId === identity.identityId,
+    ...(state.roomAdministratorRevision === undefined ? {} : { roomAdministratorRevision: state.roomAdministratorRevision }),
     ...(roomAdministratorAssignmentId ? { roomAdministratorAssignmentId } : {}),
     slots: { host: slot(state.authority.hostIdentityId), presenter: slot(state.authority.presenterIdentityId), owner: slot(state.authority.ownerIdentityId) } };
 }
