@@ -1,14 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { IdentityStorageError, type IdentityPersistence, type IdentityRoomBinding, type IdentitySelection, type IdentityTransaction, type RoomIdentityActor, type RoomIdentityAuthority, type RoomIdentityPending, type RoomIdentityRecord, type RoomIdentityRecovery, type RoomIdentityScope } from "./contracts.js";
-import type { RoomInviteRecord, WaitingRoomRequestRecord } from "../storage-contracts.js";
+import type { RoomInviteRecord, RoomRecord, WaitingRoomRequestRecord } from "../storage-contracts.js";
 import { createRoomIdentityStorage, emptyIdentityAuthority } from "./store.js";
 import { admissionWindows, assertAdmissionLimitInput, type AdmissionLimitInput } from "./admission-limits.js";
 import { assertMemoryEffect, type RoomEffectGuard } from "./effect-write-guard.js";
-import { assertActorSession } from "./authority.js";
+import { assertActorSession, fail } from "./authority.js";
 import { assertPersonalOwnerResponse } from "./personal-owner-response.js";
 import type { RoomIdentityCredential } from "@vrata/shared-types/identity-credential";
+import {
+  assertRoomAdministratorOwner, assignRoomAdministrator, checkRosterRevision, revokeRoomAdministrator,
+  roomAdministratorItem, roomAdministratorTarget, validRoomAdministratorAssignmentId,
+  type RoomAdministratorAssignment, type RoomAdministratorStorage
+} from "./room-administrators.js";
 
-export function createMemoryRoomIdentities(getRoom: (roomId: string) => IdentityRoomBinding | undefined, now = Date.now,
+export function createMemoryRoomIdentities(getRoom: (roomId: string) => (IdentityRoomBinding & Pick<RoomRecord, "managed">) | undefined, now = Date.now,
   getInviteByHash: (hash: string) => RoomInviteRecord | undefined = () => undefined, getMinimumProtocol = () => 1,
   getInviteById: (id: string) => RoomInviteRecord | undefined = () => undefined,
   getWaitingRequest: (id: string) => WaitingRoomRequestRecord | undefined = () => undefined,
@@ -18,6 +23,7 @@ export function createMemoryRoomIdentities(getRoom: (roomId: string) => Identity
   const authorities = new Map<string, RoomIdentityAuthority>();
   const recoveries = new Map<string, Map<string, RoomIdentityRecovery>>();
   const pendingByRoom = new Map<string, Map<string, RoomIdentityPending>>();
+  const administratorRosters = new Map<string, { revision: number; assignments: Map<string, RoomAdministratorAssignment> }>();
   const observationVersions = new WeakMap<IdentityRoomBinding, string>();
   const snapshot = (scope: RoomIdentityScope, selection: IdentitySelection): IdentityTransaction | null => {
     const room = getRoom(scope.roomId);
@@ -82,8 +88,44 @@ export function createMemoryRoomIdentities(getRoom: (roomId: string) => Identity
       return result;
     }
   };
+  const administrators: RoomAdministratorStorage = {
+    async execute(owner, command) {
+      // No awaits: the identity snapshot and roster mutation are atomic here.
+      const { roomId, identityId } = owner.proof;
+      const roster = administratorRosters.get(roomId) ?? { revision: 0, assignments: new Map<string, RoomAdministratorAssignment>() };
+      const state = snapshot(owner.proof, {
+        identityIds: [identityId], participantId: command.type === "assign" ? command.participantId : undefined
+      });
+      const at = now();
+      assertRoomAdministratorOwner(state, owner, Boolean(getRoom(roomId)?.managed), at);
+      if (command.type === "list") {
+        const items = [...roster.assignments.values()].filter(assignment => assignment.revokedAt === null)
+          .sort((a, b) => a.assignedAt.localeCompare(b.assignedAt) || a.assignmentId.localeCompare(b.assignmentId))
+          .map(assignment => roomAdministratorItem(assignment, identities.get(roomId)!.get(assignment.identityId)!));
+        return { type: "list", revision: roster.revision, items };
+      }
+      checkRosterRevision(roster.revision, command.expectedRevision);
+      let mutation;
+      if (command.type === "assign") {
+        const target = roomAdministratorTarget(state, command.participantId);
+        const current = [...roster.assignments.values()].find(item => item.identityId === target.identityId && item.revokedAt === null);
+        mutation = assignRoomAdministrator(current, target, roster.revision, at);
+      } else {
+        if (!validRoomAdministratorAssignmentId(command.assignmentId)) fail("invalid_identity_input");
+        mutation = revokeRoomAdministrator(roster.assignments.get(command.assignmentId), roster.revision, at);
+      }
+      const { record, result } = mutation;
+      if (result.changed) {
+        roster.assignments.set(record.assignmentId, record);
+        roster.revision = result.revision;
+        administratorRosters.set(roomId, roster);
+      }
+      return result;
+    }
+  };
   return {
     storage: createRoomIdentityStorage(persistence, now),
+    administrators,
     assertPersonalOwnerResponse(proof: RoomIdentityCredential) {
       return assertPersonalOwnerResponse(snapshot(proof, { identityIds: [proof.identityId] }), proof, now());
     },
@@ -125,6 +167,9 @@ export function createMemoryRoomIdentities(getRoom: (roomId: string) => Identity
       return structuredClone(identity);
     },
     hasRoomBindings(roomId: string) { return authorities.has(roomId); },
-    deleteRoom(roomId: string) { identities.delete(roomId); authorities.delete(roomId); recoveries.delete(roomId); pendingByRoom.delete(roomId); }
+    deleteRoom(roomId: string) {
+      identities.delete(roomId); authorities.delete(roomId); recoveries.delete(roomId); pendingByRoom.delete(roomId);
+      administratorRosters.delete(roomId);
+    }
   };
 }

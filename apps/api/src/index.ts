@@ -63,12 +63,13 @@ import { effectiveRoomMediaPolicy, roomAllowsDocument } from "./room-media-polic
 import { isRemoteBrowserUrlPolicy, readRemoteBrowserRoomPolicy } from "./room-browser-url-policy.js";
 import { createLegacyIdentityBoundary, IdentityBoundaryError, legacyBoundaryApplies, legacyBoundaryAllowsAdministrator } from "./identity/legacy-boundary.js";
 import { assertVirtualRoomId, InvalidVirtualRoomId } from "./identity/virtual-effect-facade.js";
-import { validId } from "./identity/authority.js";
+import { validCounter, validId } from "./identity/authority.js";
 import { createRoomIdentityService } from "./identity/service.js";
 import { createRoomIdentityCodec } from "@vrata/shared-types/identity-credential";
 import { admitV2RoomSession, type V2AdmissionRequest } from "./identity/http-admission.js";
 import { currentSessionControlV2, ManagedRoomAccessBlocked, resolveRoomRequestV2, untrustedSessionRoom, type VerifiedRoomRequestV2 } from "./identity/http-authority.js";
 import { applyRoomLifecycleV2, lifecycleV2Error, roomIdentityActorFromHttp } from "./identity/http-lifecycle.js";
+import { RoomAdministratorNotFound, validRoomAdministratorAssignmentId, type RoomAdministratorCommand } from "./identity/room-administrators.js";
 import { createMediaScreenService } from "./media-screen-service.js";
 import { IdentityStorageError } from "./identity/contracts.js";
 import { PersonalOwnerRoomBlocked } from "./identity/personal-owner-response.js";
@@ -3887,6 +3888,44 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     incrementPresenterChangeMetric(action, "allowed");
     json(response, 200, { state: sanitizeSessionControlState(applied.state), presenterParticipantId: action === "grant" ? targetParticipantId : null });
     return;
+  }
+
+  const administratorsMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/administrators(?:\/([^/]+)\/revoke)?$/);
+  if (administratorsMatch && (method === "POST" || (method === "GET" && !administratorsMatch[2]))) {
+    const session = v2SessionsByRequest.get(request);
+    if (!session?.isOwner || session.room.roomType !== "personal" || session.room.managed) {
+      return json(response, 403, { error: "identity_forbidden" });
+    }
+    let command: RoomAdministratorCommand = { type: "list" };
+    if (method === "POST") {
+      const payload = await parseBody<{ participantId?: unknown; expectedRevision?: unknown }>(request);
+      if (!validCounter(payload?.expectedRevision)) return json(response, 400, { error: "invalid_identity_input" });
+      const assignmentId = administratorsMatch[2];
+      if (assignmentId) {
+        if (!validRoomAdministratorAssignmentId(assignmentId)) return json(response, 400, { error: "invalid_identity_input" });
+        command = { type: "revoke", assignmentId, expectedRevision: payload.expectedRevision };
+      } else {
+        if (!validId(payload.participantId)) return json(response, 400, { error: "invalid_identity_input" });
+        command = { type: "assign", participantId: payload.participantId, expectedRevision: payload.expectedRevision };
+      }
+    }
+    try {
+      const { tenantId, roomId, identityId, participantId, authEpoch } = session.identity;
+      const result = await storage.roomAdministrators.execute({ actorType: "room-session",
+        proof: { tenantId, roomId, identityId, participantId, authEpoch }, expiresAtSeconds: session.expiresAtSeconds }, command);
+      if (result.type === "list") return json(response, 200, { revision: result.revision, items: result.items });
+      const assignmentId = result.type === "assign" ? result.assignment.assignmentId : result.assignmentId;
+      if (result.changed) logEvent({ service: "api", event: "room_administrator_changed", action: result.type,
+        roomId, assignmentId, revision: result.revision });
+      if (result.type === "assign") return json(response, result.changed ? 201 : 200, { assignment: result.assignment, revision: result.revision });
+      return json(response, 200, { assignmentId, revokedAt: result.revokedAt, revision: result.revision });
+    } catch (error) {
+      if (error instanceof RoomAdministratorNotFound) return json(response, 404, { error: error.code });
+      const failure = lifecycleV2Error(error);
+      if (failure) return json(response, failure.status, { error: failure.error });
+      if (identityFenceUnavailable(error)) throw new IdentityBoundaryError(503, "identity_authority_unavailable", error);
+      throw error;
+    }
   }
 
   const ownerTransferMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/owner\/transfer$/);

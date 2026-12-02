@@ -59,6 +59,10 @@ const ROUTES: Route[] = [
   { pattern: String.raw`^\/api\/rooms\/([^/]+)\/bind-scene-bundle$`, probes: [{ method: "POST", path: room("/bind-scene-bundle"), body: () => ({ bundleId: "x" }), policy: "closed" }] },
   { pattern: String.raw`^\/api\/rooms\/([^/]+)\/diagnostics$`, probes: [{ method: "POST", path: room("/diagnostics"), body: () => ({ kind: "probe" }), policy: "telemetry" }] },
   { pattern: String.raw`^\/api\/rooms\/([^/]+)\/(disable|enable)$`, probes: [{ method: "POST", path: room("/disable"), body: () => ({}), policy: "closed" }] },
+  { pattern: String.raw`^\/api\/rooms\/([^/]+)\/administrators(?:\/([^/]+)\/revoke)?$`, probes: [
+    { method: "GET", path: room("/administrators"), policy: "closed" },
+    { method: "POST", path: room("/administrators"), body: f => ({ participantId: f.memberId, expectedRevision: 0 }), policy: "closed" },
+    { method: "POST", path: room(`/administrators/${randomUUID()}/revoke`), body: () => ({ expectedRevision: 0 }), policy: "closed" }] },
   { pattern: String.raw`^\/api\/rooms\/([^/]+)\/documents$`, probes: [
     { method: "GET", path: room("/documents"), policy: "room" }] },
   { pattern: String.raw`^\/api\/rooms\/([^/]+)\/documents\/([^/]+)(?:\/(download|presentation|content|surface|surface-guard))?$`, probes: [

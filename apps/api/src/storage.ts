@@ -97,6 +97,7 @@ import { assertVirtualRoomDeadline, captureVirtualRoomGuard, runVirtualRoomEffec
 import { roomFenceTransaction, confirmedRoomWriteRejection, RoomFenceCommitUncertain } from "./identity/fence-transaction.js";
 import { IdentityBoundaryError } from "./identity/legacy-boundary.js";
 import { installRoomIdentitySchema } from "./identity/postgres-schema.js";
+import { createPostgresRoomAdministrators } from "./identity/room-administrators-postgres.js";
 import { identityLifecycleChanged, IDENTITY_LIFECYCLE_REQUIRES_V2 } from "./identity/lifecycle.js";
 import { identityLifecycle } from "./identity/authority.js";
 import { assertV2InviteInput } from "./identity/invite-policy.js";
@@ -275,6 +276,7 @@ export class MemoryStorage implements Storage {
   private readonly identityPolicy = createMemoryIdentityProtocol();
   readonly identityProtocol: Storage["identityProtocol"] = this.identityPolicy;
   readonly roomIdentities: Storage["roomIdentities"];
+  readonly roomAdministrators: Storage["roomAdministrators"];
   readonly reserveIdentityAdmission: Storage["reserveIdentityAdmission"];
   private readonly pluginAdapter: ReturnType<typeof createMemoryRoomPlugins>;
   readonly roomPlugins: Storage["roomPlugins"];
@@ -286,6 +288,7 @@ export class MemoryStorage implements Storage {
       id => this.roomInvites.get(id), id => this.waitingRoomRequests.get(id), request => { this.waitingRoomRequests.set(request.requestId, request); },
       roomId => this.mediaIncarnation(roomId));
     this.roomIdentities = this.identityAdapter.storage;
+    this.roomAdministrators = this.identityAdapter.administrators;
     this.pluginAdapter = createMemoryRoomPlugins(roomId => this.rooms.get(roomId), {
       minimum: () => this.identityPolicy.current(), now: identityNow,
       check: (actor, author) => {
@@ -1251,6 +1254,7 @@ export class PostgresStorage implements Storage {
   readonly roomPlugins: Storage["roomPlugins"];
   readonly roomPluginAccess: Storage["roomPluginAccess"];
   readonly roomIdentities: Storage["roomIdentities"];
+  readonly roomAdministrators: Storage["roomAdministrators"];
   readonly identityProtocol: Storage["identityProtocol"];
   readonly reserveIdentityAdmission: Storage["reserveIdentityAdmission"];
   private readonly integrationOperations: PostgresIntegrationOperations;
@@ -1261,6 +1265,7 @@ export class PostgresStorage implements Storage {
     this.integrationOperations = new PostgresIntegrationOperations(pool);
     this.managedRooms = new PostgresManagedRooms(pool, roomId => this.getRoom(roomId));
     this.roomIdentities = createPostgresRoomIdentities(pool, identityNow);
+    this.roomAdministrators = createPostgresRoomAdministrators(pool, identityNow);
     this.identityProtocol = createPostgresIdentityProtocol(pool);
     const plugins = createPostgresRoomPluginAdapter(pool, identityNow);
     this.roomPlugins = plugins.storage;

@@ -517,6 +517,7 @@ export interface Storage extends IntegrationStore {
   readonly roomPlugins: import("./plugins/contracts.js").RoomPluginStorage;
   readonly roomPluginAccess: import("./plugins/access-contracts.js").RoomPluginAccessFactory;
   readonly roomIdentities: import("./identity/contracts.js").RoomIdentityStorage;
+  readonly roomAdministrators: import("./identity/room-administrators.js").RoomAdministratorStorage;
   readonly identityProtocol: import("./identity/protocol.js").IdentityProtocolPolicy;
   /** Synchronous response release only: no arbitrary DB/network callback or retained facade. */
   releasePersonalRoomOwnerResponse(proof: import("@vrata/shared-types/identity-credential").RoomIdentityCredential,
