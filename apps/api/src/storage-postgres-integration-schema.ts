@@ -155,6 +155,7 @@ export async function ensureIntegrationStorageSchema(client: PoolClient): Promis
   await client.query(`alter table integration_grants add column if not exists revocation_completed_at timestamptz`);
   // The portal account of a member, presenter or host grant (T12); guest grants have none. Older builds ignore it.
   await client.query(`alter table integration_grants add column if not exists subject text`);
+  await client.query(`alter table integration_grants add column if not exists administrator_assignment_id uuid`);
   await client.query(`create index if not exists integration_grants_subject_idx on integration_grants (room_id, subject) where subject is not null`);
   await client.query(`
       create table if not exists integration_grant_identities (

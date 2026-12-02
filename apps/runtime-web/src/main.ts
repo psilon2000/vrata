@@ -815,6 +815,7 @@ let activeSceneEffects: import("./scene-effects.js").SceneEffects | undefined;
 const sceneSwitches = createSceneSwitchRuntime({
   canActivate: () => !sessionControlBlocked && roomStateConnected,
   role: () => debugState.access.role,
+  isRoomAdministrator: () => isRoomAdministrator(),
   send: command => { if (roomStateClient) sendSceneEffectSwitch(roomStateClient, command); }
 });
 let sceneSoundsRequested = false;

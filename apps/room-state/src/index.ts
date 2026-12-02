@@ -1482,28 +1482,56 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
         if (handleSeatCommand(authority, roomId, participantId, payload, message => sendToSocket(socket, message))) {
           return;
         }
+        const verified = lastVerified;
+        // A session admitted solely by an assignment is itself bound to that
+        // generation, including messages queued during initial admission.
+        const assignmentId = receivedAssignmentId ?? (verified?.roomAdministratorAdmission ? verified.roomAdministratorAssignmentId : undefined);
+        const pin = assignmentId && verified?.roomAdministratorAssignmentId === assignmentId
+          ? { tenantId: verified.tenantId, identityId: verified.identityId, authEpoch: verified.authEpoch,
+              expiresAtSeconds: verified.expiresAtSeconds, roomAdministratorAssignmentId: assignmentId }
+          : undefined;
         if (payload.type === "scene_effect_set") {
-          const room = authority.rooms.get(roomId);
-          const liveAccess = authority.socketParticipants.get(socket)?.access;
-          if (!room || !v2 || !liveAccess || !lastVerified || lastVerified.expiresAtSeconds <= Date.now() / 1000) return;
-          const after = setSceneEffectSwitch(room.sceneEffectSwitches,
-            { role: liveAccess.role, sceneEffectVersionId: lastVerified.sceneEffectVersionId,
-              guestSceneSwitchAccess: lastVerified.guestSceneSwitchAccess }, payload);
-          if (after !== room.sceneEffectSwitches) {
-            authority.rooms.set(roomId, { ...room, sceneEffectSwitches: after });
+          if (!verified?.sceneEffectVersionId) return;
+          let delegated: DelegatedSurfaceEffect | undefined;
+          const reduce = (room: RoomState | undefined, roomAdministrator: boolean) => {
+            const liveAccess = authority.socketParticipants.get(socket)?.access;
+            if (!room || !liveAccess || verified.expiresAtSeconds <= Date.now() / 1000) return room;
+            const access = { role: liveAccess.role, sceneEffectVersionId: verified.sceneEffectVersionId,
+              guestSceneSwitchAccess: verified.guestSceneSwitchAccess, roomAdministrator };
+            const after = setSceneEffectSwitch(room.sceneEffectSwitches, access, payload);
+            return after === room.sceneEffectSwitches ? room : { ...room, sceneEffectSwitches: after };
+          };
+          await guardedMutation(roomId, room => {
+            const independent = reduce(room, false);
+            if (verified.roomAdministratorAdmission && independent !== room && pin) {
+              delegated = { actorId: participantId, permission: "room.join", authority: pin };
+              return independent;
+            }
+            if (!pin || independent !== room) return independent;
+            const next = reduce(room, true);
+            if (next !== room) delegated = { actorId: participantId, permission: "room.join", authority: pin };
+            return next;
+          }, () => {
+            const room = authority.rooms.get(roomId);
+            const next = reduce(room, !!delegated);
+            if (!next || next === room) return;
+            authority.rooms.set(roomId, next);
             broadcastRoom(authority, roomId);
-          }
+          }, { alive, delegatedEffect: pin ? () => delegated : undefined }).catch(error => {
+            if (!(error instanceof SurfaceAdministratorDenied)) throw error;
+          });
           return;
         }
-        const verified = lastVerified;
-        const pin = receivedAssignmentId && verified?.roomAdministratorAssignmentId === receivedAssignmentId
-          ? { tenantId: verified.tenantId, identityId: verified.identityId, authEpoch: verified.authEpoch,
-              expiresAtSeconds: verified.expiresAtSeconds, roomAdministratorAssignmentId: receivedAssignmentId }
-          : undefined;
         let delegated: DelegatedSurfaceEffect | undefined;
         let commandPermissions: RoomPermission[] | undefined;
         const project = (room: RoomState, reduce: (permissions?: RoomPermission[]) => MediaObjectMutationResult) => {
           const independent = reduce();
+          if (pin && verified?.roomAdministratorAdmission && independent.result.accepted
+            && hasRoomPermission(roomAdministratorResourcePermissions, independent.result.permission)) {
+            // Even a baseline permission needs the admission pin when the
+            // participant has no independent way to stay in this room.
+            delegated = { actorId: participantId, permission: independent.result.permission, authority: pin };
+          }
           if (!pin || independent.result.blockedReason !== "missing-permission"
             || !hasRoomPermission(roomAdministratorResourcePermissions, independent.result.permission)) return independent;
           const base = room.participants.find(participant => participant.participantId === participantId)?.permissions ?? [];

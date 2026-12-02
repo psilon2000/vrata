@@ -26,6 +26,12 @@ export function identityWasRemoved(state: IdentityTransaction, participantId: st
   return Object.hasOwn(state.authority.lifecycle.removedParticipants, participantId);
 }
 
+export function identityIsActive(state: IdentityTransaction, identity: RoomIdentityRecord): boolean {
+  const provenance = identity.provenance;
+  return !identity.revokedAt && !identityWasRemoved(state, identity.participantId)
+    && (provenance.kind !== "managed-room-administrator" || state.roomAdministratorAssignments?.get(identity.identityId) === provenance.assignmentId);
+}
+
 export function assertRoomActive(state: IdentityTransaction): void {
   if (state.room.status === "disabled" || state.room.disabledAt || state.authority.lifecycle.endedAt) fail("room_blocked");
 }
@@ -51,8 +57,8 @@ export function assertIdentityProofDeadline(expiresAtSeconds: number, nowMs: num
 export function activeIdentity(state: IdentityTransaction, proof: RoomIdentityProof): RoomIdentityRecord {
   const identity = state.identities.get(proof.identityId);
   if (!identity || identity.tenantId !== proof.tenantId || identity.roomId !== proof.roomId
-    || identity.participantId !== proof.participantId || identity.authEpoch !== proof.authEpoch || identity.revokedAt
-    || identityWasRemoved(state, identity.participantId)) fail("identity_not_active");
+    || identity.participantId !== proof.participantId || identity.authEpoch !== proof.authEpoch
+    || !identityIsActive(state, identity)) fail("identity_not_active");
   return identity;
 }
 

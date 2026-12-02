@@ -2,7 +2,8 @@ import { IdentityStorageError } from "./identity/contracts.js";
 import { v2RoomSessionLifetimeSeconds } from "./identity/http-admission.js";
 import { completeGrantRevocation } from "./grant-revocation.js";
 import { createRoomIdentityService } from "./identity/service.js";
-import { managedRoomCutoffMs } from "./room-session-control.js";
+import { getManagedAccessBlockReason, managedRoomCutoffMs } from "./room-session-control.js";
+import { managedRoomAdministratorKey } from "./managed-room-administrator-key.js";
 import { privateRoomGuestGrantActive } from "./private-room-guest-access.js";
 import { resolveReturnUrls, type ReturnTargets } from "./return-targets.js";
 import { grantCodeHash, isGrantCode } from "./room-grants.js";
@@ -65,7 +66,9 @@ export async function exchangeRoomGrant(input: {
   if (!room?.managed) return failure("room_not_found", "Room not found", requestId);
   if (!await input.reserveAdmission()) return failure("rate_limited", "Too many entries from this network", requestId, 60);
 
-  const consumed = await storage.consumeManagedRoomGrant(roomId, grantCodeHash(input.secret, code));
+  const administratorKey = room.managed.kind === "custom" ? managedRoomAdministratorKey(input.secret) : undefined;
+  const consumed = await storage.consumeManagedRoomGrant(roomId, grantCodeHash(input.secret, code),
+    administratorKey && grantCodeHash(administratorKey, code));
   if (!consumed.ok) {
     const messages: Record<typeof consumed.code, string> = {
       grant_invalid: "The invitation is used up or not valid for this room",
@@ -78,6 +81,7 @@ export async function exchangeRoomGrant(input: {
     return failure(consumed.code, messages[consumed.code], requestId, consumed.code === "capacity_full" ? 60 : undefined);
   }
   const { grant } = consumed;
+  const assignmentId = grant.administratorAssignmentId;
   const privateGuest = consumed.room.managed?.kind === "custom" && grant.role === "guest";
   if (privateGuest && !privateRoomGuestGrantActive(consumed.room, grant)) {
     await storage.releaseManagedRoomGrantUse(grant.grantId);
@@ -89,7 +93,7 @@ export async function exchangeRoomGrant(input: {
     return failure("access_expired", "Room access has expired", requestId);
   }
   const scope = { tenantId: consumed.room.tenantId, roomId };
-  const service = createRoomIdentityService(storage.roomIdentities, input.secret, now,
+  const service = createRoomIdentityService(storage.roomIdentities, assignmentId ? administratorKey! : input.secret, now,
     { identityLifetimeSeconds: IDENTITY_LIFETIME_SECONDS, sessionLifetimeSeconds: 900, sessionDeadlineSeconds: Math.floor(cutoffMs / 1000) });
   const account = grant.subject && grant.role !== "guest" ? { subject: grant.subject, role: grant.role } : null;
   // A revoke of this account that has not reached its identities yet is finished first, so this entry never resumes
@@ -103,11 +107,18 @@ export async function exchangeRoomGrant(input: {
     // device) or starts the next one; a guest grant always creates a new guest.
     issued = account
       ? await service.admitAccountGrant({ ...scope, displayName: displayName || grant.displayName || "Participant", grantId: grant.grantId, role: account.role, subject: account.subject,
-        owner: consumed.room.roomType === "personal" && consumed.room.managed?.ownerSubject === account.subject })
+        owner: !assignmentId && consumed.room.roomType === "personal" && consumed.room.managed?.ownerSubject === account.subject,
+        administratorAssignmentId: assignmentId })
       : await service.admitGrant({ ...scope, displayName: displayName || grant.displayName || "Guest", grantId: grant.grantId });
   } catch (error) {
     await storage.releaseManagedRoomGrantUse(grant.grantId).catch(() => undefined);
     if (error instanceof IdentityStorageError && error.code === "room_blocked") return failure("room_closed", "The room does not admit new participants", requestId);
+    if (error instanceof IdentityStorageError && error.code === "identity_capacity_reached") return failure("capacity_full", "The room is full", requestId, 60);
+    if (assignmentId && error instanceof IdentityStorageError && error.code === "identity_forbidden") {
+      const block = getManagedAccessBlockReason(await storage.getRoom(roomId), now());
+      return block ? failure(block, "The room does not admit new participants", requestId)
+        : failure("grant_revoked", "The invitation was withdrawn", requestId);
+    }
     throw error;
   }
   const withdraw = () => storage.roomIdentities.revoke(scope, issued.identity.identityId, issued.identity.authEpoch).catch(() => undefined);
@@ -133,7 +144,13 @@ export async function exchangeRoomGrant(input: {
     session = await service.issueSession(issued.credential, scope);
   } catch (error) {
     if (error instanceof IdentityStorageError && error.code === "identity_session_expired") return failure("access_expired", "Room access has expired", requestId);
+    if (assignmentId && error instanceof IdentityStorageError && error.code === "identity_not_active") {
+      return failure("grant_revoked", "The invitation was withdrawn", requestId);
+    }
     throw error;
+  }
+  if (assignmentId && session.roomAdministratorAssignmentId !== assignmentId) {
+    return failure("grant_revoked", "The invitation was withdrawn", requestId);
   }
   const returnUrls = input.returnTargets ? resolveReturnUrls(input.returnTargets, grant.returnContext) : null;
   return {

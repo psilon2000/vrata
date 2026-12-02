@@ -42,7 +42,7 @@ export function parseSurfaceGuardInternal(value: unknown): { action: "observe" }
   const { action, generation, observedGeneration, instanceId, roomId, ordinal, changes, selectionAuthority, delegatedEffect } = record(value);
   if (action === "observe") return { action };
   if (action === "authorize-administrator" && identifier(roomId)) {
-    const guard = parseDelegatedSurfaceEffect(roomId, delegatedEffect);
+    const guard = parseDelegatedSurfaceEffect(roomId, delegatedEffect, true);
     return guard ? { action, guard } : null;
   }
   if (action === "activate" && (observedGeneration === "0" || counter(observedGeneration)) && uuid(instanceId)) {
@@ -98,10 +98,11 @@ export function parseSurfaceGuardInternal(value: unknown): { action: "observe" }
   return { ...mark, effect: { guard } };
 }
 
-function parseDelegatedSurfaceEffect(roomId: string, value: unknown): RoomEffectGuard | null {
+function parseDelegatedSurfaceEffect(roomId: string, value: unknown, allowJoin = false): RoomEffectGuard | null {
   const { actorId, permission, authority } = record(value);
   const { tenantId, identityId, authEpoch, expiresAtSeconds, roomAdministratorAssignmentId } = record(authority);
-  if (!identifier(actorId) || !isRoomPermission(permission) || !hasRoomPermission(roomAdministratorResourcePermissions, permission)
+  if (!identifier(actorId) || !isRoomPermission(permission)
+    || !(hasRoomPermission(roomAdministratorResourcePermissions, permission) || allowJoin && permission === "room.join")
     || !identifier(tenantId) || !identifier(identityId) || !revision(authEpoch) || authEpoch === 0
     || !revision(expiresAtSeconds) || expiresAtSeconds === 0 || !isRoomAdministratorAssignmentId(roomAdministratorAssignmentId)) return null;
   return { tenantId, roomId, identityId, participantId: actorId, authEpoch, expiresAtSeconds, permission, roomAdministratorAssignmentId };

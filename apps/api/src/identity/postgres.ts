@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { IdentityStorageError, type IdentityPersistence, type IdentitySelection, type IdentityTransaction, type RoomIdentityPending, type RoomIdentityRecord, type RoomIdentityRecovery, type RoomIdentityScope } from "./contracts.js";
-import { createRoomIdentityStorage, emptyIdentityAuthority } from "./store.js";
+import { createRoomIdentityStorage, emptyIdentityAuthority, revokeIdentityInTransaction } from "./store.js";
 import { defaultSessionControl } from "../storage-room-records.js";
 import { mapRoomInviteRow, mapWaitingRoomRequestRow } from "../storage-row-mappers.js";
 import { assertMemoryEffect, type RoomEffectGuard, type RoomEffectActor } from "./effect-write-guard.js";
@@ -22,6 +22,35 @@ export async function loadPostgresRoomAdministratorAssignments(client: PoolClien
   return new Map(rows.map(row => [row.identity_id, row.assignment_id]));
 }
 
+async function loadManagedRoomAdministratorAssignments(client: PoolClient, scope: RoomIdentityScope,
+  identityIds: readonly string[] | null): Promise<Map<string, string>> {
+  const { rows } = await client.query<{ identity_id: string; assignment_id: string }>(`
+    select i.identity_id, a.assignment_id from room_identities_v2 i
+    join integration_room_administrators a on a.room_id = i.room_id and a.subject = i.provenance->>'subject' and a.revoked_at is null
+    join integration_grants g on g.room_id = i.room_id and g.tenant_id = i.tenant_id
+      and g.grant_id::text = i.provenance->>'grantId' and g.subject = a.subject
+    where i.tenant_id = $1 and i.room_id = $2 and i.revoked_at is null and ($3::text[] is null or i.identity_id = any($3))
+      and ((i.provenance->>'kind' = 'grant' and g.administrator_assignment_id is null)
+        or (i.provenance->>'kind' = 'managed-room-administrator' and g.revoked_at is null and g.administrator_assignment_id = a.assignment_id
+          and i.provenance->>'assignmentId' = a.assignment_id::text))`,
+  [scope.tenantId, scope.roomId, identityIds]);
+  return new Map(rows.map(row => [row.identity_id, row.assignment_id]));
+}
+
+/** Revoke assignment-only identities in the roster transaction. Ordinary account
+ * identities and their authority slots do not depend on the assignment. */
+export async function revokeManagedAdministratorIdentities(client: PoolClient, scope: RoomIdentityScope, assignmentId: string, revokedAt: string) {
+  const { rows } = await client.query<{ identity_id: string }>(`select identity_id from room_identities_v2
+    where tenant_id=$1 and room_id=$2 and revoked_at is null and provenance->>'kind'='managed-room-administrator'
+      and provenance->>'assignmentId'=$3`, [scope.tenantId, scope.roomId, assignmentId]);
+  if (!rows.length) return false;
+  const state = await load(client, scope, { identityIds: rows.map(row => row.identity_id) }, false, revokedAt);
+  if (!state) throw new IdentityStorageError("room_not_found");
+  for (const identity of state.identities.values()) revokeIdentityInTransaction(state, identity, identity.authEpoch, revokedAt);
+  await save(client, state);
+  return true;
+}
+
 /** Caller already holds the room fence on this same connection. The clock is read after the awaited load. */
 export async function assertPostgresEffect(client: PoolClient, guard: RoomEffectGuard, now: () => number = Date.now): Promise<RoomEffectActor> {
   const state = await load(client, guard, { identityIds: [guard.identityId],
@@ -31,9 +60,11 @@ export async function assertPostgresEffect(client: PoolClient, guard: RoomEffect
 }
 
 async function load(client: PoolClient, scope: RoomIdentityScope, selection: IdentitySelection, lock: boolean, currentAt: string): Promise<IdentityTransaction | null> {
-  const binding = await client.query(`select tenant_id, room_id, room_type, owner_participant_id, visibility, guest_allowed, status, disabled_at, session_control,
-    xmin::text as media_observation_version, media_incarnation
-    from rooms where tenant_id = $1 and room_id = $2 ${lock ? "for update" : ""}`, [scope.tenantId, scope.roomId]);
+  const binding = await client.query(`select r.tenant_id, r.room_id, room_type, owner_participant_id, visibility, guest_allowed, r.status, disabled_at, session_control,
+    r.xmin::text as media_observation_version, media_incarnation,
+    exists (select 1 from integration_rooms m where m.room_id=r.room_id and m.tenant_id=r.tenant_id and m.kind='custom'
+      and m.owner_subject is not null) as managed_custom
+    from rooms r where r.tenant_id = $1 and r.room_id = $2 ${lock ? "for update of r" : ""}`, [scope.tenantId, scope.roomId]);
   const room = binding.rows[0];
   if (!room) return null;
   const protocol = (await client.query(`select minimum_protocol from room_identity_protocol_policy where singleton=true ${lock ? "for share" : ""}`)).rows[0];
@@ -66,8 +97,10 @@ async function load(client: PoolClient, scope: RoomIdentityScope, selection: Ide
     secretHash: raw.secret_hash, issuedBy: raw.issued_by, createdAt: iso(raw.created_at), expiresAt: iso(raw.expires_at), consumedAt: nullableIso(raw.consumed_at)
   } : null;
   const personalV2 = protocol.minimum_protocol >= 2 && room.room_type === "personal";
+  const managedCustom = personalV2 && room.managed_custom;
+  const loadAssignments = managedCustom ? loadManagedRoomAdministratorAssignments : loadPostgresRoomAdministratorAssignments;
   const screenAdministrators = selection.screenPublishers && personalV2
-    ? await loadPostgresRoomAdministratorAssignments(client, scope, null) : undefined;
+    ? await loadAssignments(client, scope, null) : undefined;
   const ids = [...(selection.identityIds ?? []), ...(recovery?.targetIdentityId ? [recovery.targetIdentityId] : []),
     ...(screenAdministrators?.keys() ?? []),
     ...(selection.screenPublishers || selection.authoritySlots ? [authority?.host_identity_id, authority?.presenter_identity_id].filter((id): id is string => typeof id === "string") : []),
@@ -77,19 +110,29 @@ async function load(client: PoolClient, scope: RoomIdentityScope, selection: Ide
   const accountSubject = selection.accountSubject ?? null;
   const rows = ids.length || participantId !== null || participantIds.length || accountSubject !== null ? (await client.query(`select * from room_identities_v2
     where tenant_id=$1 and room_id=$2 and (identity_id=any($3::text[]) or participant_id=$4 or participant_id=any($5::text[])
-      or (provenance->>'kind' = 'grant' and provenance->>'subject' = $6))`,
-  [scope.tenantId, scope.roomId, ids, participantId, participantIds, accountSubject])).rows : [];
+      or (provenance->>'subject' = $6 and (provenance->>'kind' = 'grant'
+        or (provenance->>'kind' = 'managed-room-administrator' and provenance->>'assignmentId' = $7))))`,
+  [scope.tenantId, scope.roomId, ids, participantId, participantIds, accountSubject, selection.managedAdministratorAssignmentId ?? null])).rows : [];
   const identities = new Map<string, RoomIdentityRecord>(rows.map(row => [row.identity_id, {
     tenantId: row.tenant_id, roomId: row.room_id, identityId: row.identity_id, participantId: row.participant_id,
     authEpoch: row.auth_epoch, baseRole: row.base_role, provenance: row.provenance, displayName: row.display_name,
     createdAt: iso(row.created_at), revokedAt: nullableIso(row.revoked_at)
   }]));
-  const roomAdministratorAssignments = screenAdministrators ?? (selection.roomAdministrators && personalV2 && identities.size
-    ? await loadPostgresRoomAdministratorAssignments(client, scope, [...identities.keys()]) : undefined);
+  const assignmentOnly = managedCustom && [...identities.values()].some(identity => identity.provenance.kind === "managed-room-administrator");
+  const roomAdministratorAssignments = screenAdministrators ?? ((selection.roomAdministrators && personalV2 || assignmentOnly) && identities.size
+    ? await loadAssignments(client, scope, [...identities.keys()]) : undefined);
   const roomAdministratorRevision = selection.roomAdministratorRevision && personalV2
-    ? (await client.query<{ revision: number }>(`select coalesce(max(revision),0) as revision
-      from room_administrator_assignments_v2 where tenant_id=$1 and room_id=$2`, [scope.tenantId, scope.roomId])).rows[0].revision
+    ? (managedCustom
+      ? await client.query<{ revision: number }>("select coalesce(max(revision),0) as revision from integration_room_administrators where room_id=$1", [scope.roomId])
+      : await client.query<{ revision: number }>("select coalesce(max(revision),0) as revision from room_administrator_assignments_v2 where tenant_id=$1 and room_id=$2",
+        [scope.tenantId, scope.roomId])).rows[0].revision
     : undefined;
+  const managedAdministratorAdmission = managedCustom && selection.managedAdministratorAssignmentId !== undefined
+    && Boolean((await client.query(`select 1 from integration_room_administrators a
+      join integration_rooms m using (room_id) join integration_private_room_versions v using (room_id)
+      where a.room_id=$1 and a.subject=$2 and a.assignment_id=$3 and a.revoked_at is null
+        and m.status='active' and m.access_until + m.grace_seconds * interval '1 second' > clock_timestamp() and v.published`,
+    [scope.roomId, accountSubject, selection.managedAdministratorAssignmentId])).rowCount);
   const identityCount = selection.admissionCount ? (await client.query(`select count(*)::integer as total from room_identities_v2
     where tenant_id=$1 and room_id=$2`, [scope.tenantId, scope.roomId])).rows[0]?.total as number : null;
   return {
@@ -101,7 +144,8 @@ async function load(client: PoolClient, scope: RoomIdentityScope, selection: Ide
       status: room.status, disabledAt: nullableIso(room.disabled_at), sessionControl: room.session_control },
     authority: authority ? { tenantId: authority.tenant_id, roomId: authority.room_id, revision: authority.revision, lifecycle: authority.lifecycle,
       hostIdentityId: authority.host_identity_id, ownerIdentityId: authority.owner_identity_id, presenterIdentityId: authority.presenter_identity_id } : emptyIdentityAuthority(scope, room.session_control),
-    identities, roomAdministratorAssignments, roomAdministratorRevision, identityCount, recovery, invite: rawInvite ? mapRoomInviteRow(rawInvite) : null,
+    identities, roomAdministratorAssignments, roomAdministratorRevision, managedAdministratorAdmission,
+    identityCount, recovery, invite: rawInvite ? mapRoomInviteRow(rawInvite) : null,
     pending, waitingRequest: rawWaiting ? mapWaitingRoomRequestRow(rawWaiting) : null, waitingRequestNew: false,
     pendingCapacity: open ? { room: open.room, invite: open.invite, lifetimeRoom: open.lifetime_room } : null
   };

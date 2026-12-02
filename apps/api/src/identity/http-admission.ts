@@ -1,3 +1,5 @@
+import { createRoomIdentityCodec } from "@vrata/shared-types/identity-credential";
+import { managedRoomAdministratorKey } from "../managed-room-administrator-key.js";
 import { capTokenTtlSeconds, managedRoomCutoffMs } from "../room-session-control.js";
 import { identityMayUsePrivateRoom, isPrivateGuestIdentity, participantAccessProjection } from "../private-room-guest-access.js";
 import type { RoomRecord, Storage } from "../storage-contracts.js";
@@ -47,7 +49,12 @@ export async function admitV2RoomSession(input: {
   const sessionLifetimeSeconds = v2RoomSessionLifetimeSeconds(input.room, (input.now ?? Date.now)());
   if (sessionLifetimeSeconds <= 0) return { status: 410, body: { error: "room_access_denied", reason: "access_expired" } };
   const cutoffMs = managedRoomCutoffMs(input.room);
-  const service = createRoomIdentityService(input.storage.roomIdentities, input.secret, input.now ?? Date.now,
+  const now = input.now ?? Date.now;
+  const alternateKey = input.room.managed?.kind === "custom" && payload.identityCredential !== undefined
+    ? managedRoomAdministratorKey(input.secret) : undefined;
+  const secret = alternateKey && createRoomIdentityCodec(alternateKey).verify(payload.identityCredential, scope, Math.floor(now() / 1000))
+    ? alternateKey : input.secret;
+  const service = createRoomIdentityService(input.storage.roomIdentities, secret, now,
     { identityLifetimeSeconds: 86_400, sessionLifetimeSeconds: V2_ROOM_SESSION_LIFETIME_SECONDS,
       ...(cutoffMs === null ? {} : { sessionDeadlineSeconds: Math.floor(cutoffMs / 1000) }) });
   try {

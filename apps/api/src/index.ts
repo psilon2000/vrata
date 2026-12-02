@@ -339,7 +339,7 @@ const managedRoomEnforcer = createManagedRoomEnforcer({ storage: storagePromise,
   mediaPrefix: () => process.env.LIVEKIT_ROOM_PREFIX ?? "vrata-", logEvent,
   intervalMs: Number.parseInt(process.env.VRATA_MANAGED_ENFORCER_INTERVAL_MS ?? "", 10) || undefined });
 const routeIntegrationRequest = createIntegrationRoutes({ getRequestId, logEvent, stateSecret: () => getStateTokenSecret(),
-  accessChanged: () => managedRoomEnforcer.kick() });
+  accessChanged: roomId => { mediaScreenService.invalidate(roomId); managedRoomEnforcer.kick(); } });
 
 function resolveAccessRole(requestedRole: unknown, env: NodeJS.ProcessEnv = process.env): { role: RoomRole; roleSource: RoomSessionRoleSource } {
   if (!isDevRoleQueryAllowed(env)) {
@@ -2519,6 +2519,9 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     if (input.action === "authorize-administrator") {
       try {
         await storage.withRoomIdentityEffect(input.guard, async scoped => {
+          if (input.guard.permission === "room.join" && getManagedAccessBlockReason(await scoped.getRoom(input.guard.roomId))) {
+            throw new IdentityStorageError("room_blocked");
+          }
           scoped.releaseResponse(() => { json(response, 200, { status: "authorized" }); });
         });
       } catch (error) {
@@ -2601,7 +2604,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     managedRoomEnforcer.observe(room, session.identity.identityId);
     const context = payload.includeSceneContext === true ? roomTemplateSessionContext(room) : null;
     const mediaPolicy = effectiveRoomMediaPolicy(room);
-    return json(response, 200, {
+    const body = {
       tenantId: room.tenantId, roomId: room.roomId, identityId: session.identity.identityId,
       participantId: session.identity.participantId, displayName: session.identity.displayName,
       authEpoch: session.identity.authEpoch, sessionId: session.sessionId,
@@ -2609,6 +2612,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       role: session.role, permissions: session.permissions,
       ...(session.roomAdministratorRevision === undefined ? {} : { roomAdministratorRevision: session.roomAdministratorRevision }),
       ...(session.roomAdministratorAssignmentId ? { roomAdministratorAssignmentId: session.roomAdministratorAssignmentId } : {}),
+      ...(session.identity.provenance.kind === "managed-room-administrator" ? { roomAdministratorAdmission: true } : {}),
       ...(session.role === "guest" && session.privateGuest ? {
         guestWhiteboardDraw: true,
         guestSceneSwitchAccess: await privateGuestSceneSwitchAccess(storage, room)
@@ -2621,7 +2625,19 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         sceneEffectSwitches: await privateSceneSwitchDefaults(storage, room),
         ...(context ? { roomTemplate: context } : {})
       } : {})
-    });
+    };
+    if (session.identity.provenance.kind !== "managed-room-administrator") return json(response, 200, body);
+    try {
+      await storage.withRoomIdentityEffect({ ...session.identity, permission: "room.join", expiresAtSeconds: session.expiresAtSeconds },
+        async scoped => {
+          if (getManagedAccessBlockReason(await scoped.getRoom(room.roomId))) throw new IdentityStorageError("room_blocked");
+          scoped.releaseResponse(() => json(response, 200, body));
+        });
+    } catch (error) {
+      if (!(error instanceof IdentityStorageError)) throw error;
+      return json(response, 401, { error: "identity_required", reason: "identity_recovery_required" });
+    }
+    return;
   }
 
   // A portal-managed deployment answers room-scoped routes only for rooms that exist.
@@ -2713,7 +2729,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     const items = await listRuntimeSpaces(storage, roomId, request);
     const session = v2SessionsByRequest.get(request);
     const send = () => { json(response, 200, { items }); };
-    if (session?.room.roomType === "personal" && !session.room.managed) {
+    if (session?.room.roomType === "personal" && (!session.room.managed || session.identity.provenance.kind === "managed-room-administrator")) {
       await releaseRoomRead(request, storage, roomId, session.room, send);
     } else send();
     return;
@@ -3750,7 +3766,12 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       // A change hint for the plugin runtime refresh, not plugin authority: omitted on a plugin storage failure or a slow read.
       const pluginBindingsRevision = await readPluginBindingsRevisionHint(storage, { tenantId: room.tenantId, roomId });
       assertParticipantViewDeadline(expiresAtSeconds);
-      return json(response, 200, { ...view, mediaScreenReconciliation, ...(pluginBindingsRevision === undefined ? {} : { pluginBindingsRevision }) });
+      const send = () => json(response, 200, { ...view, mediaScreenReconciliation, ...(pluginBindingsRevision === undefined ? {} : { pluginBindingsRevision }) });
+      if (verified.identity.provenance.kind === "managed-room-administrator") {
+        await runGuardedRoomEffect(storage, actorResult.actor, room, "room.join", async scoped => { scoped.releaseResponse(send); });
+        return;
+      }
+      return send();
     }
 
     // Platform administrators have no participant identity. Keep their existing
@@ -4139,15 +4160,18 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     if (!session || !actor.ok || actor.actor.actorType!=="room-session") return json(response,403,{error:"forbidden"});
     const {room,identity}=session, m=room.managed, provenance=identity.provenance;
     if (room.roomId!==descriptorMatch[1] || m?.kind!=="custom" || !m.publishedVersionId) return json(response,404,{error:"room_not_found"});
-    if (provenance.kind !== "grant" || (!session.isOwner && provenance.role !== "guest")) return json(response,403,{error:"forbidden"});
+    if (provenance.kind !== "grant" && provenance.kind !== "managed-room-administrator") return json(response,403,{error:"forbidden"});
+    const guest = provenance.kind === "grant" && provenance.role === "guest";
+    const assignmentId = !session.isOwner && !guest ? session.roomAdministratorAssignmentId : undefined;
+    if (!session.isOwner && !guest && !assignmentId) return json(response,403,{error:"forbidden"});
     const version=await storage.getPrivateSceneVersion(room.tenantId,m.publishedVersionId);
     const grant=await storage.getManagedRoomGrant(provenance.grantId);
-    if (!version || !grant || !privateSceneViewAllowed(room, grant)) return json(response,403,{error:"forbidden"});
-    await runGuardedRoomEffect(storage,actor.actor,room,"room.join",async scoped=>{
+    if (!version || !grant || !privateSceneViewAllowed(room, grant, !!assignmentId)) return json(response,403,{error:"forbidden"});
+    await runGuardedRoomEffect(storage,{ ...actor.actor, roomAdministratorAssignmentId: assignmentId },room,"room.join",async scoped=>{
       const current=await scoped.getRoom(room.roomId);
-      const result=current && privateSceneViewAllowed(current, grant) &&
+      const result=current && privateSceneViewAllowed(current, grant, !!assignmentId) &&
         privateDescriptor(current,version,grant.grantId,session.expiresAtSeconds,getStateTokenSecret(),
-          grant.role === "guest" ? identity : undefined);
+          { guest: guest ? identity : undefined, administrator: assignmentId ? true : undefined });
       scoped.releaseResponse(()=>result ? json(response,200,result) : json(response,403,{error:"forbidden"}));
     },{ownerOnly:session.isOwner});
     return;
@@ -4159,7 +4183,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     if (room?.managed?.kind === "custom") {
       const session = v2SessionsByRequest.get(request);
       if (!session || session.room.roomId !== roomId) return json(response,404,{error:"room_not_found"});
-      if (!session.isOwner) {
+      if (!session.isOwner && !session.roomAdministratorAssignmentId) {
         const provenance = session.identity.provenance;
         if (provenance.kind !== "grant" || provenance.role !== "guest" ||
             !privateSceneViewAllowed(room, await storage.getManagedRoomGrant(provenance.grantId))) {
@@ -4170,6 +4194,14 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     if (room && isRoomDisabled(room) && !canManageDisabledRoom(request)) return json(response, 403, { error: "room_access_denied", reason: "room_disabled" });
     if (room && !(await canReadRoomDetails(request, room))) return json(response, 404, { error: "room_not_found" });
     const manifest = await buildManifest(roomId, request, room);
+    const session = v2SessionsByRequest.get(request);
+    const actor = resolveControlPlaneActor(request);
+    if (room?.managed?.kind === "custom" && session?.roomAdministratorAssignmentId && !session.isOwner
+      && actor.ok && actor.actor.actorType === "room-session") {
+      await runGuardedRoomEffect(storage, { ...actor.actor, roomAdministratorAssignmentId: session.roomAdministratorAssignmentId },
+        room, "room.join", async scoped => { scoped.releaseResponse(() => json(response, 200, manifest)); });
+      return;
+    }
     await releaseRoomRead(request, storage, roomId, room, () => { json(response, 200, manifest); });
     return;
   }

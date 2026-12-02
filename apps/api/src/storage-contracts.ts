@@ -248,6 +248,7 @@ export interface ManagedRoomGrantRecord {
   role: ManagedRoomGrantRole;
   /** The portal account (acct_<ULID>) of a member, presenter or host grant; null for a guest. */
   subject: string | null;
+  administratorAssignmentId?: string;
   purpose: ManagedRoomGrantPurpose;
   maxUses: number;
   usedCount: number;
@@ -267,6 +268,7 @@ export interface ManagedRoomGrantInput {
   roomId: string;
   role: ManagedRoomGrantRole;
   subject?: string | null;
+  administratorAssignmentId?: string;
   purpose: ManagedRoomGrantPurpose;
   maxUses: number;
   expiresAt: string;
@@ -397,7 +399,7 @@ export interface IntegrationStore extends IntegrationOperationWriter {
   issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantIssueResult>;
   getManagedRoomGrant(grantId: string): Promise<ManagedRoomGrantRecord | null>;
   revokeManagedRoomGrant(grantId: string, reason: string | null, operationId: string): Promise<ManagedRoomGrantRecord | null>;
-  consumeManagedRoomGrant(roomId: string, codeHash: string): Promise<ManagedRoomGrantConsumeResult>;
+  consumeManagedRoomGrant(roomId: string, codeHash: string, administratorCodeHash?: string): Promise<ManagedRoomGrantConsumeResult>;
   releaseManagedRoomGrantUse(grantId: string): Promise<void>;
   recordManagedRoomGrantIdentity(grantId: string, identityId: string): Promise<void>;
   listManagedRoomGrantIdentities(grantId: string): Promise<string[]>;

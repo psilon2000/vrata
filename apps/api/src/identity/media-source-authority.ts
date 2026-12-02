@@ -1,5 +1,5 @@
 import { getRoomPermissions } from "@vrata/shared-types";
-import { activeIdentity, assertRoomActive, identityWasRemoved } from "./authority.js";
+import { activeIdentity, assertRoomActive, identityIsActive } from "./authority.js";
 import { IdentityStorageError, type IdentityTransaction, type RoomMediaParticipantState, type RoomScreenSourceAuthority } from "./contracts.js";
 
 export function projectScreenSourceAuthority(state: IdentityTransaction, participantIds?: readonly string[]): RoomScreenSourceAuthority | null {
@@ -27,7 +27,7 @@ export function projectScreenSourceAuthority(state: IdentityTransaction, partici
     }
     for (const [identityId, assignmentId] of state.roomAdministratorAssignments ?? []) {
       const identity = state.identities.get(identityId);
-      if (identity && !identity.revokedAt && !identityWasRemoved(state, identity.participantId)) {
+      if (identity && identityIsActive(state, identity)) {
         administrators.push([identity.participantId, assignmentId]);
       }
     }
@@ -39,7 +39,7 @@ export function projectScreenSourceAuthority(state: IdentityTransaction, partici
     participants = Object.fromEntries([...new Set(participantIds)].sort().flatMap(participantId => {
       const identity = byParticipant.get(participantId);
       return identity ? [[participantId, Object.freeze({ epoch: identity.authEpoch,
-        active: !identity.revokedAt && !identityWasRemoved(state, participantId) })]] : [];
+        active: identityIsActive(state, identity) })]] : [];
     }));
   }
   return Object.freeze({ revision: state.authority.revision, roomActive, roomEnded: state.authority.lifecycle.endedAt != null,

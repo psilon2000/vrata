@@ -6,6 +6,7 @@ import { privateRoomGuestGrantActive } from "./private-room-guest-access.js";
 import type { RoomIdentityRecord } from "./identity/contracts.js";
 import { getManagedAccessBlockReason, managedRoomCutoffMs } from "./room-session-control.js";
 import { privateSceneApproval, privateSceneStore, readPrivateSceneFile, type PrivateSceneVersion } from "./private-scene-release.js";
+import { managedRoomAdministratorKey } from "./managed-room-administrator-key.js";
 
 interface View {
   tenant: string;
@@ -14,6 +15,7 @@ interface View {
   hash: string;
   grant: string;
   guest?: Pick<RoomIdentityRecord, "identityId" | "authEpoch">;
+  administrator?: true;
   exp: number;
   purpose: "view";
 }
@@ -66,12 +68,12 @@ export function servesPrivateVersion(room: RoomRecord | null, version: PrivateSc
   );
 }
 
-export function privateSceneViewAllowed(room: RoomRecord, grant: ManagedRoomGrantRecord | null): boolean {
+export function privateSceneViewAllowed(room: RoomRecord, grant: ManagedRoomGrantRecord | null, administrator = false): boolean {
   if (!grant || grant.revokedAt || grant.roomId !== room.roomId || grant.tenantId !== room.tenantId) return false;
   if (grant.role === "guest") {
     return privateRoomGuestGrantActive(room, grant);
   }
-  return grant.subject !== null && grant.subject === room.managed?.ownerSubject;
+  return grant.subject !== null && (administrator || !grant.administratorAssignmentId && grant.subject === room.managed?.ownerSubject);
 }
 
 export async function privateSceneSwitchDefaults(storage: Storage, room: RoomRecord) {
@@ -104,7 +106,7 @@ export function privateDescriptor(
   grantId: string,
   expiresAtSeconds: number,
   secret: string,
-  guest?: View["guest"]
+  access: Pick<View, "guest" | "administrator"> = {}
 ) {
   const origin = privateAssetOrigin(),
     now = Date.now();
@@ -115,13 +117,14 @@ export function privateDescriptor(
       tenant: room.tenantId,
       room: room.roomId,
       grant: grantId,
-      ...(guest && { guest: { identityId: guest.identityId, authEpoch: guest.authEpoch } }),
+      ...(access.guest && { guest: { identityId: access.guest.identityId, authEpoch: access.guest.authEpoch } }),
+      ...(access.administrator && { administrator: true }),
       version: version.bundleVersionId,
       hash: version.contentHash,
       exp,
       purpose: "view"
     },
-    secret
+    access.administrator ? managedRoomAdministratorKey(secret) : secret
   );
   const baseUrl = `${origin.origin}/c/${cap}/`;
   return {
@@ -163,13 +166,13 @@ export async function servePrivateAsset(req: IncomingMessage, res: ServerRespons
     const match = /^\/c\/([A-Za-z0-9_-]{43,2048})\/(.{1,74})$/.exec(req.url ?? "");
     const path = match?.[2];
     if (path !== "scene.json" && path !== "scene.glb" && !isSceneAudioPath(path)) return deny(403);
-    const scope = match && decode(match[1]!, secret);
+    const scope = match && (decode(match[1]!, secret) ?? decode(match[1]!, managedRoomAdministratorKey(secret)));
     if (!scope) return deny(403);
     const v = await storage.getPrivateSceneVersion(scope.tenant, scope.version);
     if (!v || v.contentHash !== scope.hash) return deny(403);
     const mayRead = async () => {
       const [room, grant] = await Promise.all([storage.getRoom(scope.room), storage.getManagedRoomGrant(scope.grant)]);
-      return !!room && servesPrivateVersion(room, v) && privateSceneViewAllowed(room, grant) &&
+      return !!room && servesPrivateVersion(room, v) && privateSceneViewAllowed(room, grant, scope.administrator) &&
         (grant?.role !== "guest" || await guestIdentityActive(storage, scope));
     };
     if (!await mayRead()) return deny(403);
