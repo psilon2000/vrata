@@ -111,6 +111,7 @@ import { installRoomPluginSchema } from "./plugins/postgres-schema.js";
 import { assertPluginAuthor, pluginSessionGuard } from "./plugins/access-policy.js";
 import { MemoryIntegrationOperations, PostgresIntegrationOperations } from "./storage-integration-operations.js";
 import { MemoryManagedRooms, PostgresManagedRooms } from "./storage-managed-rooms.js";
+import { createPostgresManagedRoomAdministrators } from "./storage-managed-room-administrators.js";
 
 export { initPostgresStorageWithRetry } from "./storage-init-retry.js";
 
@@ -1256,6 +1257,7 @@ export class PostgresStorage implements Storage {
   readonly roomPluginAccess: Storage["roomPluginAccess"];
   readonly roomIdentities: Storage["roomIdentities"];
   readonly roomAdministrators: Storage["roomAdministrators"];
+  readonly managedRoomAdministrators: NonNullable<Storage["managedRoomAdministrators"]>;
   readonly identityProtocol: Storage["identityProtocol"];
   readonly reserveIdentityAdmission: Storage["reserveIdentityAdmission"];
   private readonly integrationOperations: PostgresIntegrationOperations;
@@ -1267,6 +1269,7 @@ export class PostgresStorage implements Storage {
     this.managedRooms = new PostgresManagedRooms(pool, roomId => this.getRoom(roomId));
     this.roomIdentities = createPostgresRoomIdentities(pool, identityNow);
     this.roomAdministrators = createPostgresRoomAdministrators(pool, identityNow);
+    this.managedRoomAdministrators = createPostgresManagedRoomAdministrators(pool);
     this.identityProtocol = createPostgresIdentityProtocol(pool);
     const plugins = createPostgresRoomPluginAdapter(pool, identityNow);
     this.roomPlugins = plugins.storage;

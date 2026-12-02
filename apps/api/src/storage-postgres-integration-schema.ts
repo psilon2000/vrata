@@ -30,6 +30,20 @@ export async function ensureIntegrationStorageSchema(client: PoolClient): Promis
       )
     `);
   await client.query(`
+      create table if not exists integration_room_administrators (
+        room_id text not null references integration_rooms(room_id),
+        assignment_id uuid not null,
+        subject text not null,
+        assigned_at timestamptz not null default clock_timestamp(),
+        revoked_at timestamptz,
+        revision integer not null check (revision > 0),
+        primary key (room_id, assignment_id),
+        unique (room_id, revision)
+      )
+    `);
+  await client.query(`create unique index if not exists integration_room_admin_active_idx
+    on integration_room_administrators (room_id, subject) where revoked_at is null`);
+  await client.query(`
       create table if not exists integration_operations (
         operation_id text primary key,
         principal text not null,

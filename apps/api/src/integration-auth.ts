@@ -2,8 +2,13 @@ import { createPublicKey, verify, type KeyObject } from "node:crypto";
 
 export const INTEGRATION_CONTRACT = "platform-integration-v1";
 export const INTEGRATION_AUDIENCE = "platform-integration-v1";
-export const INTEGRATION_SCOPES = ["upsertTenant", "createRoom", "getRoom", "updateRoomAccess", "closeRoom", "issueGrant", "revokeGrant", "getUsage", "getOperation", "findOperation", "importBundleVersion", "publishVersion"] as const;
+export const INTEGRATION_SCOPES = [
+  "upsertTenant", "createRoom", "getRoom", "updateRoomAccess", "closeRoom", "issueGrant", "revokeGrant",
+  "getUsage", "getOperation", "findOperation", "importBundleVersion", "publishVersion",
+  "listRoomAdministrators", "assignRoomAdministrator", "revokeRoomAdministrator"
+] as const;
 export type IntegrationScope = typeof INTEGRATION_SCOPES[number];
+export const SUBJECT_PATTERN = /^acct_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 export const INTEGRATION_ASSERTION_MAX_LIFETIME_SECONDS = 60;
 export const INTEGRATION_CLOCK_SKEW_SECONDS = 15;
@@ -24,6 +29,7 @@ export type IntegrationKeyring = ReadonlyMap<string, IntegrationKey>;
 
 export interface IntegrationPrincipal {
   principal: string;
+  accountSubject: string | null;
   kid: string;
   scopes: ReadonlySet<IntegrationScope>;
   jti: string;
@@ -126,5 +132,6 @@ export function verifyIntegrationAssertion(token: string | null, keyring: Integr
   const requested = parseScopeClaim(claims.scope);
   if (!requested) return { ok: false, reason: "invalid_scope" };
   const scopes = new Set(requested.filter((scope): scope is IntegrationScope => isScope(scope) && key.scopes.has(scope)));
-  return { ok: true, value: { principal: key.issuer, kid: key.kid, scopes, jti, replayUntilSeconds: exp + INTEGRATION_CLOCK_SKEW_SECONDS } };
+  const accountSubject = typeof claims.sub === "string" && SUBJECT_PATTERN.test(claims.sub) ? claims.sub : null;
+  return { ok: true, value: { principal: key.issuer, accountSubject, kid: key.kid, scopes, jti, replayUntilSeconds: exp + INTEGRATION_CLOCK_SKEW_SECONDS } };
 }

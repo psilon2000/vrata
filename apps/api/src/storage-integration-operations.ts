@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 import type {
   IntegrationErrorObject,
@@ -141,7 +141,7 @@ export function mapIntegrationOperationRow(row: IntegrationOperationRow): Integr
 export class PostgresIntegrationOperations {
   private lastAssertionCleanupAt = 0;
 
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool | PoolClient) {}
 
   async begin(input: IntegrationOperationStart): Promise<{ created: boolean; operation: IntegrationOperationRecord }> {
     const inserted = await this.pool.query(
