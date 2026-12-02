@@ -670,12 +670,21 @@ test("Guest lifecycle projection deep-copies strict allowlists with finite bound
   }
 });
 
-test("actual F1 callsite serializes the standalone evaluator in its SAME original count1/20s poll promise", async () => {
+test("actual F1 callsite polls for one subscription and records the same 45s deadline", async () => {
   const spec = fs.readFileSync(resolve("tests/e2e/media-source-grants.spec.ts"), "utf8");
   const ast = ts.createSourceFile("spec.ts", spec, ts.ScriptTarget.ES2022, true);
   const calls: ts.CallExpression[] = [];
-  const visit = (node: ts.Node) => { if (ts.isCallExpression(node) && node.expression.getText(ast) === "guestPoll.start") calls.push(node); ts.forEachChild(node, visit); };
+  let guestSubscriptionReadyTimeoutMs: number | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node) && node.expression.getText(ast) === "guestPoll.start") calls.push(node);
+    if (ts.isVariableDeclaration(node) && node.name.getText(ast) === "guestSubscriptionReadyTimeoutMs"
+      && node.initializer && ts.isNumericLiteral(node.initializer)) {
+      guestSubscriptionReadyTimeoutMs = Number(node.initializer.text);
+    }
+    ts.forEachChild(node, visit);
+  };
   visit(ast); assert.equal(calls.length, 1);
+  assert.equal(guestSubscriptionReadyTimeoutMs, 45_000);
   const source = calls[0].getText(ast);
   assert.equal((source.match(/\.evaluate\(/g) ?? []).length, 1); assert.doesNotMatch(source, /intervals|flush|mediaLifecycle|await/);
   const evaluator = compiledGuestEvaluator(), lifecycle = lifecycleFixture();
@@ -683,10 +692,10 @@ test("actual F1 callsite serializes the standalone evaluator in its SAME origina
   const rows: any[] = [], gate = deferred<void>();
   const guestPoll = observeGuestSubscriptionPoll(1, async row => { sinkCalls++; assert.equal(protectedDone, true); await gate.promise; rows.push(row); });
   const debug = { screenShare: { remoteSubscribedTrackCount: 1 }, get mediaLifecycle() { reads++; return lifecycle; } };
-  const invocation = runInNewContext(source, { guestPoll, readGuestSubscriptionSample,
+  const invocation = runInNewContext(source, { guestPoll, readGuestSubscriptionSample, guestSubscriptionReadyTimeoutMs,
     guest: { page: { evaluate: (fn: unknown) => { assert.equal(fn, readGuestSubscriptionSample); evaluations++; original = Promise.resolve(evaluateGuest(debug, 100, evaluator)); return original; } } },
     expect: { poll: (predicate: () => Promise<number>, options: any) => {
-      assert.deepEqual(JSON.parse(JSON.stringify(options)), { timeout: 20_000 });
+      assert.deepEqual(JSON.parse(JSON.stringify(options)), { timeout: 45_000 });
       return { toBe: async (expected: number) => { assert.equal(expected, 1); assert.equal(await predicate(), 1); assert.equal(sinkCalls, 0); } };
     } } });
   await invocation; guestPoll.finish(true);
@@ -694,6 +703,9 @@ test("actual F1 callsite serializes the standalone evaluator in its SAME origina
   assert.equal(sinkCalls, 0); assert.equal(evaluations, 1); assert.equal(reads, 1); assert.ok(original);
   protectedDone = true;
   const flushed = guestPoll.flush(); await Promise.resolve(); assert.equal(sinkCalls, 1); gate.resolve(); await flushed;
+  const start = rows.find(row => row.event === "poll-start");
+  assert.equal(start.timeoutMs, 45_000);
+  assert.equal(start.configuredDeadlineAtMs - start.configuredStartAtMs, 45_000);
   assert.equal(rows.find(row => row.event === "sample-resolve").facts.mediaLifecycle.summaryGeneration, 1);
   assert.equal(rows.at(-1).outcome, "passed");
 });

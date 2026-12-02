@@ -442,6 +442,8 @@ test("v2 normal UI hands off two Presenters: own PDFs, native RTC and microphone
   // publication and device enumeration take about 35 s, not the one-client 20 s.
   const microphoneReadyTimeoutMs = 60_000;
   const screenPublishReadyTimeoutMs = 60_000;
+  // Under software rendering, a guest reported a working video track just after the old 20 s limit.
+  const guestSubscriptionReadyTimeoutMs = 45_000;
   const browserDiagnostic = await browser.newBrowserCDPSession();
   try {
     const command = await browserDiagnostic.send("Browser.getBrowserCommandLine");
@@ -557,8 +559,8 @@ test("v2 normal UI hands off two Presenters: own PDFs, native RTC and microphone
         await expect.poll(() => receiver.evaluate(() => (window as any).__sourceObserver.frames), { timeout: 20_000 }).toBeGreaterThan(framesBefore + 2);
         const guestPoll = diagnostics.get(guest.page)!.observeGuestSubscription(index + 1);
         try {
-          await guestPoll.start(() => expect.poll(() => guestPoll.sample(() => guest.page.evaluate(readGuestSubscriptionSample))
-            .then(value => value.subscribed), { timeout: 20_000 }).toBe(1));
+          await guestPoll.start(timeout => expect.poll(() => guestPoll.sample(() => guest.page.evaluate(readGuestSubscriptionSample))
+            .then(value => value.subscribed), { timeout }).toBe(1), guestSubscriptionReadyTimeoutMs);
           guestPoll.finish(true);
         } catch (error) { guestPoll.finish(false); throw error; }
         await expect.poll(async () => (await h.service.listParticipants(mediaRoom)).flatMap((person: any) => person.tracks.filter((track: any) => track.source === 2)).length, { timeout: 20_000 }).toBe(index + 1);
