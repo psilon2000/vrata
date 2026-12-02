@@ -1269,7 +1269,11 @@ export class PostgresStorage implements Storage {
     this.managedRooms = new PostgresManagedRooms(pool, roomId => this.getRoom(roomId));
     this.roomIdentities = createPostgresRoomIdentities(pool, identityNow);
     this.roomAdministrators = createPostgresRoomAdministrators(pool, identityNow);
-    this.managedRoomAdministrators = createPostgresManagedRoomAdministrators(pool);
+    this.managedRoomAdministrators = createPostgresManagedRoomAdministrators(pool, {
+      getRoom: (client, roomId) => new PostgresStorage(pool, identityNow, client).getRoom(roomId),
+      updateGuestAccess: (client, roomId, revision, guestAccess, operationId) =>
+        this.applyManagedRoomAccess(client, roomId, revision, { guestAccess }, operationId)
+    });
     this.identityProtocol = createPostgresIdentityProtocol(pool);
     const plugins = createPostgresRoomPluginAdapter(pool, identityNow);
     this.roomPlugins = plugins.storage;
@@ -2745,8 +2749,14 @@ export class PostgresStorage implements Storage {
         // Serialize with document effects and keep visibility stable through a browser policy update.
         await client.query("select 1 from rooms where room_id=$1 for update", [roomId]);
       }
-      const result = await client.query(
-        `update integration_rooms
+      return this.applyManagedRoomAccess(client, roomId, expectedRevision, patch, operationId);
+    });
+  }
+
+  private async applyManagedRoomAccess(client: PoolClient, roomId: string, expectedRevision: number, patch: ManagedRoomAccessPatch,
+    operationId: string): Promise<RoomRecord | "revision_mismatch" | "room_closed" | null> {
+    const result = await client.query(
+      `update integration_rooms
             set access_until = coalesce($3::timestamptz, access_until), grace_seconds = coalesce($4::integer, grace_seconds),
                 status = coalesce($5::text, status), media_modes = coalesce($7::jsonb, media_modes),
                 guest_access = coalesce($8::text, guest_access),
@@ -2757,37 +2767,36 @@ export class PostgresStorage implements Storage {
                     and (coalesce($5::text, status) = 'paused' or access_until + grace_seconds * interval '1 second' <= now())
                   then now() else rotate_requested_at end
           where room_id = $1 and revision = $2 and status <> 'closed'`,
-        [roomId, expectedRevision, patch.accessUntil ?? null, patch.graceSeconds ?? null, patch.status ?? null, operationId,
-          patch.mediaModes ? JSON.stringify(patch.mediaModes) : null, patch.guestAccess ?? null]
-      );
-      if ((result.rowCount ?? 0) === 0) {
-        const existing = await client.query<{ status: string }>("select status from integration_rooms where room_id = $1", [roomId]);
-        if (!existing.rows[0]) return null;
-        return existing.rows[0].status === "closed" ? "room_closed" : "revision_mismatch";
-      }
-      const scoped = new PostgresStorage(this.pool, this.identityNow, client);
-      const room = await scoped.getRoom(roomId);
-      if (patch.guestAccess !== undefined) {
-        if (room?.managed?.kind !== "custom") throw new Error("room_guest_access_not_supported");
-        // The same integration room lock is held by issue and exchange. The durable enforcer finishes
-        // revoking the guest identities and retiring their media access after the transaction commits.
-        await client.query(
-          `update integration_grants
+      [roomId, expectedRevision, patch.accessUntil ?? null, patch.graceSeconds ?? null, patch.status ?? null, operationId,
+        patch.mediaModes ? JSON.stringify(patch.mediaModes) : null, patch.guestAccess ?? null]
+    );
+    if ((result.rowCount ?? 0) === 0) {
+      const existing = await client.query<{ status: string }>("select status from integration_rooms where room_id = $1", [roomId]);
+      if (!existing.rows[0]) return null;
+      return existing.rows[0].status === "closed" ? "room_closed" : "revision_mismatch";
+    }
+    const scoped = new PostgresStorage(this.pool, this.identityNow, client);
+    const room = await scoped.getRoom(roomId);
+    if (patch.guestAccess !== undefined) {
+      if (room?.managed?.kind !== "custom") throw new Error("room_guest_access_not_supported");
+      // The same integration room lock is held by issue and exchange. The durable enforcer finishes
+      // revoking the guest identities and retiring their media access after the transaction commits.
+      await client.query(
+        `update integration_grants
               set revoked_at = now(), revoke_reason = 'guest_access_changed', revision = revision + 1,
                   last_operation_id = $3, updated_at = now()
             where room_id = $1 and role = 'guest' and revoked_at is null
               and not (($2 in ('invite', 'public') and purpose = 'invite') or ($2 = 'public' and purpose = 'visit'))`,
-          [roomId, patch.guestAccess, operationId]
-        );
-      }
-      if (patch.remoteBrowserUrlPolicy === undefined) return room;
-      if (!room || !roomSupportsRemoteBrowserUrlPolicy(room)) throw new Error("room_remote_browser_url_policy_not_supported");
-      const policy = patch.remoteBrowserUrlPolicy === "public-https" ? patch.remoteBrowserUrlPolicy : null;
-      await client.query("update rooms set remote_browser_url_policy = $2 where room_id = $1", [roomId, policy]);
-      if (policy) room.remoteBrowserUrlPolicy = policy;
-      else delete room.remoteBrowserUrlPolicy;
-      return room;
-    });
+        [roomId, patch.guestAccess, operationId]
+      );
+    }
+    if (patch.remoteBrowserUrlPolicy === undefined) return room;
+    if (!room || !roomSupportsRemoteBrowserUrlPolicy(room)) throw new Error("room_remote_browser_url_policy_not_supported");
+    const policy = patch.remoteBrowserUrlPolicy === "public-https" ? patch.remoteBrowserUrlPolicy : null;
+    await client.query("update rooms set remote_browser_url_policy = $2 where room_id = $1", [roomId, policy]);
+    if (policy) room.remoteBrowserUrlPolicy = policy;
+    else delete room.remoteBrowserUrlPolicy;
+    return room;
   }
   beginIntegrationOperation(input: IntegrationOperationStart): Promise<{ created: boolean; operation: IntegrationOperationRecord }> { return this.integrationOperations.begin(input); }
   claimIntegrationOperation(operationId: string, leaseSeconds: number): Promise<IntegrationOperationRecord | null> { return this.integrationOperations.claim(operationId, leaseSeconds); }

@@ -349,3 +349,129 @@ test("room admin revocation: assignment-only visits, sessions and private delive
   }
   assert.equal((await verify(owner.body)).status, 200);
 });
+
+test("room admin revocation: custom settings authorize the signed actor before writing or replaying", postgres, async t => {
+  const { pool, roomId, roomPath, otherRoomPath, call, asOwner, assign, revoke, logs } = await fixture(t);
+  const administration = `${roomPath}/administration`;
+  const asAdministrator = () => signIntegrationAssertion(portal, { sub: firstSubject });
+  const assertError = (result: { status: number; body: { error: { code: string } } }, status: number, code: string) =>
+    assert.deepEqual([result.status, result.body.error.code], [status, code], logs());
+
+  const capability = await call("GET", `${roomPath}/room-administrator-capability`, {
+    token: signIntegrationAssertion(portal, { scope: "getRoom" })
+  });
+  assert.deepEqual([capability.status, capability.body], [200, { contract: "room-administrator-v1" }]);
+  assert.deepEqual((await call("GET", administration, { token: asOwner() })).body,
+    { roomId, access: "owner", assignmentId: null, settings: { revision: 0, guestAccess: "owner" } });
+  const assignmentId = (await assign(firstSubject, 0)).body.assignment.assignmentId;
+  const getSettings = () => call("GET", administration, { token: asAdministrator() });
+  assert.deepEqual((await getSettings()).body,
+    { roomId, access: "administrator", assignmentId, settings: { revision: 0, guestAccess: "owner" } });
+  assertError(await call("GET", administration, { token: signIntegrationAssertion(portal, { sub: firstSubject, scope: "getRoom" }) }),
+    403, "forbidden_scope");
+  assertError(await call("GET", administration.replace(tenantId, otherTenantId), { token: asAdministrator() }), 404, "room_not_found");
+
+  const body = { expectedAssignmentId: assignmentId, expectedRevision: 0, guestAccess: "invite" };
+  const key = newKey();
+  const patch = (change: Record<string, unknown>, idempotencyKey = newKey(), token = asAdministrator(), path = administration) =>
+    call("PATCH", `${path}/settings`, { token, key: idempotencyKey, body: change });
+  assertError(await patch(body, key, asAdministrator(), `${otherRoomPath}/administration`), 403, "room_administrator_forbidden");
+  assertError(await patch({ ...body, actorSubject: firstSubject }, key, signIntegrationAssertion(portal)), 401, "unauthenticated");
+  assertError(await patch({ ...body, expectedAssignmentId: undefined }), 403, "room_administrator_forbidden");
+  assertError(await patch({ ...body, status: "paused" }), 400, "invalid_request");
+
+  await pool.query(`create function reject_settings_result() returns trigger language plpgsql as $$
+    begin raise exception 'test: settings result persistence failed'; end $$;
+    create trigger reject_settings_result before update on integration_operations
+    for each row when (new.kind = 'room.administration.settings' and new.state = 'succeeded')
+    execute function reject_settings_result()`);
+  assertError(await patch(body, key), 503, "dependency_unavailable");
+  assert.deepEqual((await getSettings()).body.settings, { revision: 0, guestAccess: "owner" });
+  await pool.query("drop trigger reject_settings_result on integration_operations");
+
+  const replies = await Promise.all([patch(body, key), patch(body, key)]);
+  assert.equal(replies.filter(reply => reply.headers.get("idempotency-replayed") === "true").length, 1);
+  for (const reply of replies) {
+    assert.deepEqual([reply.status, reply.body], [200, { revision: 1, guestAccess: "invite" }]);
+  }
+  assertError(await patch({ ...body, expectedAssignmentId: undefined }, key, asOwner()), 409, "idempotency_key_reused");
+  const stale = await patch(body);
+  assertError(stale, 409, "revision_mismatch");
+  assert.equal(stale.body.error.details.currentRevision, 1);
+  assertError(await patch({ ...body, expectedRevision: Number.MAX_SAFE_INTEGER }), 409, "revision_mismatch");
+
+  const queued = { ...body, expectedRevision: 1, guestAccess: "public" };
+  assert.equal((await revoke(assignmentId, 1)).status, 200);
+  assertError(await getSettings(), 403, "room_administrator_forbidden");
+  assertError(await patch(queued), 403, "room_administrator_forbidden");
+  assertError(await patch(body, key), 403, "room_administrator_forbidden");
+
+  const replacementId = (await assign(firstSubject, 2)).body.assignment.assignmentId;
+  assert.notEqual(replacementId, assignmentId);
+  assert.deepEqual((await getSettings()).body, {
+    roomId, access: "administrator", assignmentId: replacementId, settings: { revision: 1, guestAccess: "invite" }
+  });
+  assertError(await patch(queued), 403, "room_administrator_forbidden");
+  assertError(await patch(body, key), 403, "room_administrator_forbidden");
+  assert.deepEqual((await patch({ expectedRevision: 1, guestAccess: "owner" }, newKey(), asOwner())).body,
+    { revision: 2, guestAccess: "owner" });
+  assert.equal((await call("GET", roomPath)).body.ownerSubject, ownerSubject);
+});
+
+test("room admin revocation: custom guest invites enforce mode, revision and assignment without replaying the link", postgres, async t => {
+  const { roomId, roomPath, otherRoomPath, call, asOwner, assign, revoke, accessUntil, logs } = await fixture(t);
+  const assignmentId = (await assign(firstSubject, 0)).body.assignment.assignmentId;
+  const body = { expectedAssignmentId: assignmentId, expectedRoomRevision: 1 };
+  const asAdministrator = () => signIntegrationAssertion(portal, { sub: firstSubject });
+  const invite = (change: Record<string, unknown>, key = newKey(), token = asAdministrator(), path = roomPath) =>
+    call("POST", `${path}/administration/guest-invites`, { token, key, body: change });
+  const assertError = (result: { status: number; body: { error: { code: string } } }, status: number, code: string) =>
+    assert.deepEqual([result.status, result.body.error.code], [status, code], logs());
+  const guestMode = (guestAccess: string, expectedRevision: number) => call("PATCH", `${roomPath}/administration/settings`, {
+    token: asOwner(), key: newKey(), body: { guestAccess, expectedRevision }
+  });
+  const exchange = (entryUrl: string) => call("POST", "/api/room-grants/exchange", {
+    body: { roomId, code: new URL(entryUrl).hash.slice("#grant=".length), displayName: "Guest" }
+  });
+
+  assertError(await invite({ ...body, expectedRoomRevision: 0 }), 403, "guest_access_denied");
+  assertError(await invite(body, newKey(), asAdministrator(), otherRoomPath), 403, "room_administrator_forbidden");
+  assert.equal((await guestMode("invite", 0)).status, 200);
+  assertError(await invite({ ...body, expectedRoomRevision: 0 }), 409, "revision_mismatch");
+  assertError(await invite({ ...body, subject: firstSubject }), 400, "invalid_request");
+
+  const key = newKey();
+  const link = await invite(body, key);
+  assert.equal(link.status, 201, logs());
+  const { entryUrl, ...metadata } = link.body;
+  assert.deepEqual([metadata.role, metadata.purpose, metadata.maxUses, metadata.expiresAt, metadata.subject],
+    ["guest", "invite", 1, accessUntil, undefined]);
+  const replay = await invite(body, key);
+  assert.equal(replay.headers.get("idempotency-replayed"), "true");
+  assert.deepEqual(replay.body, metadata);
+  const admission = await exchange(entryUrl);
+  assert.deepEqual([admission.status, admission.body.role], [200, "guest"]);
+  assert.equal((await exchange(entryUrl)).status, 409);
+
+  const pending = await invite({ expectedRoomRevision: 1 }, newKey(), asOwner());
+  assert.equal(pending.status, 201, logs());
+  assert.equal((await guestMode("owner", 1)).status, 200);
+  const revokedInvite = await exchange(pending.body.entryUrl);
+  assert.equal(revokedInvite.status, 410);
+  assert.equal(revokedInvite.body.error.code ?? revokedInvite.body.error, "grant_revoked");
+  assert.equal((await guestMode("public", 2)).status, 200);
+
+  assert.equal((await revoke(assignmentId, 1)).status, 200);
+  assertError(await invite(body, key), 403, "room_administrator_forbidden");
+  const replacementId = (await assign(firstSubject, 2)).body.assignment.assignmentId;
+  assertError(await invite(body, key), 403, "room_administrator_forbidden");
+  assertError(await invite({ ...body, expectedRoomRevision: 3 }), 403, "room_administrator_forbidden");
+
+  const extendedAccess = new Date(Date.now() + 3 * 3_600_000).toISOString();
+  assert.equal((await call("PATCH", `${roomPath}/access`, { key: newKey(), body: { expectedRevision: 3, accessUntil: extendedAccess } })).status, 200);
+  const before = Date.now();
+  const replacementLink = await invite({ expectedRoomRevision: 4, expectedAssignmentId: replacementId, expiresAt: extendedAccess });
+  assert.equal(replacementLink.status, 201, logs());
+  const expiresAt = Date.parse(replacementLink.body.expiresAt);
+  assert.ok(expiresAt >= before + 3_600_000 && expiresAt <= Date.now() + 3_600_000, replacementLink.body.expiresAt);
+});

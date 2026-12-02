@@ -5,7 +5,8 @@ export const INTEGRATION_AUDIENCE = "platform-integration-v1";
 export const INTEGRATION_SCOPES = [
   "upsertTenant", "createRoom", "getRoom", "updateRoomAccess", "closeRoom", "issueGrant", "revokeGrant",
   "getUsage", "getOperation", "findOperation", "importBundleVersion", "publishVersion",
-  "listRoomAdministrators", "assignRoomAdministrator", "revokeRoomAdministrator", "issueRoomAdministratorEntry"
+  "listRoomAdministrators", "assignRoomAdministrator", "revokeRoomAdministrator", "issueRoomAdministratorEntry",
+  "getRoomAdministration", "updateRoomAdministrationSettings", "issueRoomAdministrationGuestInvite"
 ] as const;
 export type IntegrationScope = typeof INTEGRATION_SCOPES[number];
 export const SUBJECT_PATTERN = /^acct_[0-9A-HJKMNP-TV-Z]{26}$/;
