@@ -46,6 +46,7 @@ export interface RoomIdentityView {
   permissions: RoomPermission[];
   isOwner: boolean;
   roomAdministratorAssignmentId?: string;
+  roomAdministratorRevision?: number;
   slots: { host: RoomAuthorityParticipant | null; presenter: RoomAuthorityParticipant | null; owner: RoomAuthorityParticipant | null };
 }
 
@@ -63,6 +64,7 @@ export interface RoomMediaParticipantState {
 }
 
 export interface RoomScreenSourceAuthority {
+  readonly screenAdministratorAssignments?: Readonly<Record<string, string>>;
   readonly revision: number;
   readonly roomActive: boolean;
   /** Ended is terminal within a room generation; disabled is reversible and stays false here. */
@@ -149,7 +151,7 @@ export interface RoomIdentityStorage {
   redeemRecovery(scope: RoomIdentityScope, recoveryId: string, secretHash: string): Promise<RoomIdentityRecord>;
 }
 
-export interface IdentitySelection { identityIds?: string[]; participantId?: string; participantIds?: readonly string[]; accountSubject?: string; recoveryId?: string; inviteTokenHash?: string; pendingId?: string; admissionCount?: boolean; screenPublishers?: boolean; authoritySlots?: boolean; roomAdministrators?: boolean }
+export interface IdentitySelection { identityIds?: string[]; participantId?: string; participantIds?: readonly string[]; accountSubject?: string; recoveryId?: string; inviteTokenHash?: string; pendingId?: string; admissionCount?: boolean; screenPublishers?: boolean; authoritySlots?: boolean; roomAdministrators?: boolean; roomAdministratorRevision?: boolean }
 export interface IdentityTransaction {
   room: IdentityRoomBinding;
   /** Volatile row/object observation token, not a credential or durable room incarnation. */
@@ -161,6 +163,7 @@ export interface IdentityTransaction {
   identities: Map<string, RoomIdentityRecord>;
   /** Active personal-room assignments for the selected identities, from the same snapshot. */
   roomAdministratorAssignments?: ReadonlyMap<string, string>;
+  roomAdministratorRevision?: number;
   identityCount: number | null;
   recovery: RoomIdentityRecovery | null;
   invite: RoomInviteRecord | null;

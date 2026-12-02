@@ -20,6 +20,7 @@ import {
   isRemoteBrowserPublicHttpsBinding,
   parseRoomRole,
   registerSceneMediaSurfaces,
+  roomAdministratorResourcePermissions,
   sameRemoteBrowserPublicHttpsBinding,
   type MediaObjectCommandResult,
   type MediaObjectInstance,
@@ -35,7 +36,7 @@ import { createIdentityProtocolReader, guardLegacySocket, SocketAuthorityError, 
 import { createRoomSessionV2Verifier, latestVerifiedRoomSession, latestVerifiedParticipantAuthority,
   type VerifiedParticipantAuthority, type VerifiedRoomSessionV2 } from "./identity-v2-session.js";
 import { createDocumentSurfaceGuard, guardedSelectAssignment, guardedStopBinding, SurfaceGuardUnavailable, SurfaceHandlerReplaced,
-  SurfaceSelectionChanged, surfaceGuardInternalPath } from "./document-surface-guard.js";
+  SurfaceAdministratorDenied, SurfaceSelectionChanged, surfaceGuardInternalPath, type DelegatedSurfaceEffect } from "./document-surface-guard.js";
 
 import type { PresenceState } from "./schema.js";
 import {
@@ -53,6 +54,7 @@ import {
   setSurfaceMediaAudioEnabled,
   stopMediaObject,
   updateParticipantState,
+  type MediaObjectMutationResult,
   type ParticipantAccessState,
   type RoomState
 } from "./state.js";
@@ -88,7 +90,8 @@ export interface RoomStateServer {
   pendingDisconnects: Map<string, Map<string, ReturnType<typeof setTimeout>>>;
   participantAuthorities: Map<string, Map<string, VerifiedParticipantAuthority>>;
   v2Connections: Map<WebSocket, { roomId: string; participantId: string }>;
-  publicHttpsOpens: Map<string, { binding: RemoteBrowserPublicHttpsBinding; participantId: string; phase: "pending" | "claimed" | "revoked"; url?: string }>;
+  publicHttpsOpens: Map<string, { binding: RemoteBrowserPublicHttpsBinding; participantId: string; phase: "pending" | "claimed" | "revoked"; url?: string;
+    authorizeStart?: () => Promise<boolean> }>;
   surfaceGuard?: ReturnType<typeof createDocumentSurfaceGuard>;
 }
 
@@ -597,11 +600,12 @@ export function applyVerifiedParticipantAccess(server: RoomStateServer, current:
   records.set(current.participantId, effective);
   server.participantAuthorities.set(current.roomId, records);
   const access: ParticipantAccessState = { role: effective.role, permissions: [...effective.permissions],
+    canKeepScreenShare: !!effective.roomAdministratorAssignmentId,
     sceneMediaSurfaces: current.sceneMediaSurfaces, roomTemplate: current.roomTemplate,
     sceneEffectVersionId: current.sceneEffectVersionId, sceneEffectSwitches: current.sceneEffectSwitches };
   for (const metadata of server.socketParticipants.values()) {
     if (metadata.roomId === current.roomId && metadata.participantId === current.participantId) {
-      metadata.access = { ...metadata.access, role: access.role, permissions: [...effective.permissions] };
+      metadata.access = { ...metadata.access, role: access.role, permissions: [...effective.permissions], canKeepScreenShare: access.canKeepScreenShare };
     }
   }
   const previousRoom = current.mediaPolicy ? ensureRoom(server, current.roomId) : server.rooms.get(current.roomId);
@@ -617,7 +621,9 @@ export function applyVerifiedParticipantAccess(server: RoomStateServer, current:
     updatedRoom.sceneEffectSwitches.versionId !== current.sceneEffectVersionId
     ? { ...updatedRoom, sceneEffectSwitches: undefined } : updatedRoom;
   const previous = room?.participants.find(participant => participant.participantId === current.participantId);
-  if (room && previous && (previous.role !== access.role || JSON.stringify(previous.permissions) !== JSON.stringify(access.permissions))) {
+  if (room && previous && (previous.role !== access.role || JSON.stringify(previous.permissions) !== JSON.stringify(access.permissions)
+    || !access.canKeepScreenShare && !hasRoomPermission(effective.permissions, "screen-share.start")
+      && Object.values(room.mediaObjects.objects).some(object => object.type === SCREEN_SHARE_OBJECT_TYPE && object.ownerParticipantId === current.participantId))) {
     server.rooms.set(current.roomId, joinWithAccess(room, current.participantId, access));
     broadcastRoom(server, current.roomId);
   } else if (room && room !== previousRoom) {
@@ -636,7 +642,8 @@ function participantTemplateRoom(room: RoomState, roomId: string, access: Partic
 
 export function connectParticipant(server: RoomStateServer, roomId: string, participantId: string, socket: WebSocket, access: ParticipantAccessState = defaultAccess()): void {
   const latest = server.participantAuthorities.get(roomId)?.get(participantId);
-  if (latest) access = { ...access, role: latest.role, permissions: [...latest.permissions] };
+  if (latest) access = { ...access, role: latest.role, permissions: [...latest.permissions],
+    canKeepScreenShare: !!latest.roomAdministratorAssignmentId };
   const room = ensureRoom(server, roomId);
   const configured = participantTemplateRoom(room, roomId, access);
   cancelPendingDisconnect(server, roomId, participantId);
@@ -695,7 +702,7 @@ interface MediaCreateCommand {
   objectId?: string;
 }
 
-function projectMediaCreate(room: RoomState, participantId: string, input: MediaCreateCommand, featureEnv: NodeJS.ProcessEnv) {
+function projectMediaCreate(room: RoomState, participantId: string, input: MediaCreateCommand, featureEnv: NodeJS.ProcessEnv, permissions?: RoomPermission[]) {
   if (input.objectType?.trim() === REMOTE_BROWSER_OBJECT_TYPE && !isRemoteBrowserFeatureEnabled(featureEnv)) {
     const participant = room.participants.find((item) => item.participantId === participantId);
     return { room, result: {
@@ -716,12 +723,12 @@ function projectMediaCreate(room: RoomState, participantId: string, input: Media
     objectType: input.objectType?.trim() || "surface-test-card",
     objectId: input.objectId ?? randomUUID(),
     nowMs: Date.now()
-  });
+  }, permissions);
 }
 
 export function applyMediaObjectCreateCommand(server: RoomStateServer, roomId: string, participantId: string, input: MediaCreateCommand,
-  featureEnv: NodeJS.ProcessEnv = process.env): MediaObjectCommandResultPayload {
-  const result = projectMediaCreate(ensureRoom(server, roomId), participantId, input, featureEnv);
+  featureEnv: NodeJS.ProcessEnv = process.env, permissions?: RoomPermission[]): MediaObjectCommandResultPayload {
+  const result = projectMediaCreate(ensureRoom(server, roomId), participantId, input, featureEnv, permissions);
   if (result.result.blockedReason === "feature-disabled") {
     metrics.remoteBrowserDeniedTotal.set("disabled", (metrics.remoteBrowserDeniedTotal.get("disabled") ?? 0) + 1);
   }
@@ -751,7 +758,7 @@ export function applyMediaObjectStopCommand(server: RoomStateServer, roomId: str
   surfaceId?: string;
   objectId?: string;
   expectedRevision?: unknown;
-}): MediaObjectCommandResultPayload {
+}, permissions?: RoomPermission[]): MediaObjectCommandResultPayload {
   const room = ensureRoom(server, roomId);
   const objectId = input.objectId?.trim() || "";
   const remoteBrowser = getRemoteBrowserObject(server, roomId, objectId);
@@ -760,7 +767,7 @@ export function applyMediaObjectStopCommand(server: RoomStateServer, roomId: str
     surfaceId: input.surfaceId?.trim() || "debug-main",
     objectId,
     expectedRevision: input.expectedRevision
-  });
+  }, permissions);
   server.rooms.set(roomId, result.room);
   if (result.result.accepted) {
     if (remoteBrowser) stopRemoteBrowserSession(server, remoteBrowser);
@@ -778,7 +785,7 @@ interface MediaPatchCommand {
   guestWhiteboardDraw?: boolean;
 }
 
-function projectMediaPatch(room: RoomState, participantId: string, input: MediaPatchCommand, featureEnv: NodeJS.ProcessEnv) {
+function projectMediaPatch(room: RoomState, participantId: string, input: MediaPatchCommand, featureEnv: NodeJS.ProcessEnv, permissions?: RoomPermission[]) {
   const objectType = room.mediaObjects.objects[input.objectId?.trim() || ""]?.type;
   if (objectType === REMOTE_BROWSER_OBJECT_TYPE && !isRemoteBrowserFeatureEnabled(featureEnv)) {
     const participant = room.participants.find((item) => item.participantId === participantId);
@@ -803,14 +810,14 @@ function projectMediaPatch(room: RoomState, participantId: string, input: MediaP
     patch: input.patch,
     guestWhiteboardDraw: input.guestWhiteboardDraw,
     nowMs: Date.now()
-  });
+  }, permissions);
 }
 
 export function applyMediaObjectPatchCommand(server: RoomStateServer, roomId: string, participantId: string, input: MediaPatchCommand,
-  featureEnv: NodeJS.ProcessEnv = process.env): MediaObjectCommandResultPayload {
+  featureEnv: NodeJS.ProcessEnv = process.env, permissions?: RoomPermission[], authorizeBrowserStart?: () => Promise<boolean>): MediaObjectCommandResultPayload {
   const room = ensureRoom(server, roomId);
   const objectType = room.mediaObjects.objects[input.objectId?.trim() || ""]?.type;
-  const result = projectMediaPatch(room, participantId, input, featureEnv);
+  const result = projectMediaPatch(room, participantId, input, featureEnv, permissions);
   if (result.result.blockedReason === "feature-disabled") {
     metrics.remoteBrowserDeniedTotal.set("disabled", (metrics.remoteBrowserDeniedTotal.get("disabled") ?? 0) + 1);
   }
@@ -834,7 +841,7 @@ export function applyMediaObjectPatchCommand(server: RoomStateServer, roomId: st
   }
   if (result.result.accepted) {
     if (result.result.objectType === REMOTE_BROWSER_OBJECT_TYPE) {
-      forwardRemoteBrowserPatch(server, roomId, participantId, result.result.objectId, input.patch, featureEnv);
+      forwardRemoteBrowserPatch(server, roomId, participantId, result.result.objectId, input.patch, featureEnv, authorizeBrowserStart);
     }
     broadcastRoom(server, roomId);
   }
@@ -1082,27 +1089,32 @@ async function authorizePublicHttps(
       || !isRemoteBrowserFeatureEnabled(env)) return null;
     const current = currentBrowserOpen(server, binding);
     if (!current || (purpose === "start" && !open.url)) return null;
-    if (purpose === "start" && !hasRoomPermission(
+    if (purpose === "start" && !open.authorizeStart && !hasRoomPermission(
       current.room.participants.find(item => item.participantId === open.participantId)?.permissions ?? [], "remote-browser.open-url"
     )) return null;
     return { open, url: open.url };
   };
   if (!claimable()) return null;
   const policy = await readBrowserRoomPolicy(binding.roomId, env);
+  const authorize = purpose === "start" ? claimable()?.open.authorizeStart : undefined;
+  const authorized = !authorize || await authorize();
   const current = claimable();
   if (!current) return null;
-  if (policy?.mode !== "public-https" || policy.tenantId !== binding.tenantId || policy.policyRevision !== binding.policyRevision) {
+  if (!authorized || policy?.mode !== "public-https" || policy.tenantId !== binding.tenantId || policy.policyRevision !== binding.policyRevision) {
     current.open.phase = "revoked";
     delete current.open.url;
+    delete current.open.authorizeStart;
     return null;
   }
   current.open.phase = "claimed";
   delete current.open.url;
+  delete current.open.authorizeStart;
   return { binding: current.open.binding, validForMs: policy.validForMs, ...(purpose === "start" ? { url: current.url } : {}) };
 }
 
 function forwardRemoteBrowserPatch(
-  server: RoomStateServer, roomId: string, participantId: string, objectId: string | null | undefined, patch: unknown, env: NodeJS.ProcessEnv
+  server: RoomStateServer, roomId: string, participantId: string, objectId: string | null | undefined, patch: unknown, env: NodeJS.ProcessEnv,
+  authorizeStart?: () => Promise<boolean>
 ): void {
   const baseUrl = getRemoteBrowserInternalUrl();
   if (!baseUrl || !patch || typeof patch !== "object") {
@@ -1124,16 +1136,17 @@ function forwardRemoteBrowserPatch(
     const stopped = stopPublicHttpsOpen(server, object.objectId, baseUrl);
     const policy = await readBrowserRoomPolicy(roomId, env);
     if (stopped) await stopped;
+    if (authorizeStart && !await authorizeStart()) throw new Error("remote_browser_not_authorized");
     const current = currentBrowserOpen(server, binding);
     if (!current) return null;
-    if (!isRemoteBrowserFeatureEnabled(env) || !hasRoomPermission(
+    if (!isRemoteBrowserFeatureEnabled(env) || !authorizeStart && !hasRoomPermission(
       current.room.participants.find(item => item.participantId === participantId)?.permissions ?? [], "remote-browser.open-url"
     )) throw new Error("remote_browser_not_authorized");
     if (!policy) throw new Error("remote_browser_not_authorized");
     const headers = getRemoteBrowserFetchHeaders();
     if (policy.mode === "public-https") {
       const expanded = { ...binding, tenantId: policy.tenantId, policyRevision: policy.policyRevision };
-      server.publicHttpsOpens.set(object.objectId, { binding: expanded, participantId, phase: "pending", url: remotePatch.url });
+      server.publicHttpsOpens.set(object.objectId, { binding: expanded, participantId, phase: "pending", url: remotePatch.url, authorizeStart });
       return fetch(`${baseUrl}${REMOTE_BROWSER_PUBLIC_HTTPS_SESSION_PATH}`, {
         method: "POST", headers, redirect: "error", signal: AbortSignal.timeout(5000), body: JSON.stringify(expanded)
       });
@@ -1429,7 +1442,7 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
       tenantId: lastVerified.tenantId, identityId: lastVerified.identityId,
       authEpoch: lastVerified.authEpoch, expiresAtSeconds: lastVerified.expiresAtSeconds
     } : { legacyRole: access?.role ?? "guest" as const };
-    const dispatch = async (raw: RawData) => {
+    const dispatch = async (raw: RawData, receivedAssignmentId?: string) => {
       try {
         const payload = JSON.parse(String(raw)) as {
           type?: string;
@@ -1482,6 +1495,39 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           }
           return;
         }
+        const verified = lastVerified;
+        const pin = receivedAssignmentId && verified?.roomAdministratorAssignmentId === receivedAssignmentId
+          ? { tenantId: verified.tenantId, identityId: verified.identityId, authEpoch: verified.authEpoch,
+              expiresAtSeconds: verified.expiresAtSeconds, roomAdministratorAssignmentId: receivedAssignmentId }
+          : undefined;
+        let delegated: DelegatedSurfaceEffect | undefined;
+        let commandPermissions: RoomPermission[] | undefined;
+        const project = (room: RoomState, reduce: (permissions?: RoomPermission[]) => MediaObjectMutationResult) => {
+          const independent = reduce();
+          if (!pin || independent.result.blockedReason !== "missing-permission"
+            || !hasRoomPermission(roomAdministratorResourcePermissions, independent.result.permission)) return independent;
+          const base = room.participants.find(participant => participant.participantId === participantId)?.permissions ?? [];
+          const permissions = [...new Set([...base, ...roomAdministratorResourcePermissions])];
+          const elevated = reduce(permissions);
+          if (elevated.result.accepted) {
+            delegated = { actorId: participantId, permission: elevated.result.permission, authority: pin };
+            commandPermissions = permissions;
+          }
+          return elevated;
+        };
+        const delegatedEffect = pin ? () => delegated : undefined;
+        const authorizeBrowserStart = () => {
+          const effect = delegated;
+          if (!effect || effect.permission !== "remote-browser.open-url") return undefined;
+          return async () => {
+            try { await surfaceGuard.authorizeAdministrator(roomId, effect); return true; }
+            catch { return false; }
+          };
+        };
+        const administratorDenial = (error: unknown, preview?: MediaObjectCommandResultPayload): MediaObjectCommandResultPayload => {
+          if (!(error instanceof SurfaceAdministratorDenied) || !preview) throw error;
+          return { ...preview, accepted: false, blockedReason: "missing-permission" };
+        };
         if (payload.type === "surface_create_object") {
           const input = {
             commandId: (typeof payload.commandId === "string" && payload.commandId.trim()) || randomUUID(),
@@ -1489,11 +1535,24 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
             objectType: typeof payload.objectType === "string" ? payload.objectType : undefined,
             objectId: randomUUID()
           };
-          const result = payload.probeOnly !== false
-            ? applyPrivilegedRoomCommand(authority, roomId, participantId, "surface.create-object")
-            : await guardedMutation(roomId, room => projectMediaCreate(roomOrDefault(room, roomId), participantId, input, process.env).room,
-              () => applyMediaObjectCreateCommand(authority, roomId, participantId, input),
-              { alive, command: { kind: "create", actorId: participantId, commandId: input.commandId } });
+          if (payload.probeOnly !== false) {
+            const result = applyPrivilegedRoomCommand(authority, roomId, participantId, "surface.create-object");
+            if (!result.accepted && pin) {
+              await surfaceGuard.authorizeAdministrator(roomId, { actorId: participantId, permission: result.permission, authority: pin })
+                .then(() => { result.accepted = true; }, error => { if (!(error instanceof SurfaceAdministratorDenied)) throw error; });
+            }
+            sendToSocket(socket, { type: result.accepted ? "surface_command_result" : "access_denied", result });
+            return;
+          }
+          let preview: MediaObjectCommandResultPayload | undefined;
+          const result = await guardedMutation(roomId, previous => {
+            const room = roomOrDefault(previous, roomId);
+            const projected = project(room, permissions => projectMediaCreate(room, participantId, input, process.env, permissions));
+            preview = projected.result;
+            return projected.room;
+          }, () => applyMediaObjectCreateCommand(authority, roomId, participantId, input, process.env, commandPermissions),
+          { alive, delegatedEffect, command: { kind: "create", actorId: participantId, commandId: input.commandId } })
+            .catch(error => administratorDenial(error, preview));
           if (!result) return;
           sendToSocket(socket, {
             type: result.accepted ? "surface_command_result" : "access_denied",
@@ -1510,17 +1569,18 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           };
           const cleanup = guardedStopBinding(input.commandId);
           let preview: MediaObjectCommandResultPayload | undefined;
-          const result = await guardedMutation(roomId, room => {
-            const projected = stopMediaObject(roomOrDefault(room, roomId), participantId, input);
+          const result = await guardedMutation(roomId, previous => {
+            const room = roomOrDefault(previous, roomId);
+            const projected = project(room, permissions => stopMediaObject(room, participantId, input, permissions));
             preview = projected.result;
             if (cleanup === null || (cleanup && !Number.isSafeInteger(input.expectedRevision))) throw new SurfaceSelectionChanged();
             return projected.room;
           },
-            () => applyMediaObjectStopCommand(authority, roomId, participantId, input),
-            { alive, command: { kind: "stop", actorId: participantId, commandId: input.commandId },
+            () => applyMediaObjectStopCommand(authority, roomId, participantId, input, commandPermissions),
+            { alive, delegatedEffect, command: { kind: "stop", actorId: participantId, commandId: input.commandId },
               guardedCleanup: cleanup ? { surfaceId: input.surfaceId, binding: cleanup, authority: surfaceEffectAuthority() } : undefined }
           ).catch(error => {
-            if (!(error instanceof SurfaceSelectionChanged) || !preview) throw error;
+            if (!(error instanceof SurfaceSelectionChanged) || !preview) return administratorDenial(error, preview);
             return { ...preview, accepted: false, blockedReason: "revision-mismatch" as const };
           });
           if (!result) return;
@@ -1552,13 +1612,14 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
             return;
           }
           let preview: MediaObjectCommandResultPayload | undefined;
-          const result = await guardedMutation(roomId, room => {
-            const projected = projectMediaPatch(roomOrDefault(room, roomId), participantId, input, process.env);
+          const result = await guardedMutation(roomId, previous => {
+            const room = roomOrDefault(previous, roomId);
+            const projected = project(room, permissions => projectMediaPatch(room, participantId, input, process.env, permissions));
             preview = projected.result;
             return projected.room;
-          }, () => applyMediaObjectPatchCommand(authority, roomId, participantId, input),
-          { alive, changedSurface, guardedSelection: assignment ? { actorId: participantId, assignment, authority: surfaceEffectAuthority() } : undefined }).catch(error => {
-            if (!(error instanceof SurfaceSelectionChanged) || !preview) throw error;
+          }, () => applyMediaObjectPatchCommand(authority, roomId, participantId, input, process.env, commandPermissions, authorizeBrowserStart()),
+          { alive, delegatedEffect, changedSurface, guardedSelection: assignment ? { actorId: participantId, assignment, authority: surfaceEffectAuthority() } : undefined }).catch(error => {
+            if (!(error instanceof SurfaceSelectionChanged) || !preview) return administratorDenial(error, preview);
             return { ...preview, accepted: false, blockedReason: "revision-mismatch", revision: input.expectedRevision ?? null };
           });
           if (!result) return;
@@ -1607,7 +1668,8 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
         await guardedMutation(roomId, previous => {
           const room = participantTemplateRoom(roomOrDefault(previous, roomId), roomId, admittedAccess);
           const latest = authority.participantAuthorities.get(roomId)?.get(participantId);
-          return joinRoom(room, participantId, latest ? { ...admittedAccess, role: latest.role, permissions: [...latest.permissions] } : admittedAccess);
+          return joinRoom(room, participantId, latest ? { ...admittedAccess, role: latest.role, permissions: [...latest.permissions],
+            canKeepScreenShare: !!latest.roomAdministratorAssignmentId } : admittedAccess);
         }, () => connectParticipant(authority, roomId, participantId, socket, admittedAccess),
         { alive: () => socket.readyState === socket.OPEN });
       } catch (error) {
@@ -1621,7 +1683,7 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
     let advertisedSwitchAccess: VerifiedRoomSessionV2["guestSceneSwitchAccess"];
     if (v2) {
       authority.v2Connections.set(socket, { roomId, participantId });
-      guardLegacySocket({ socket, roomId, onDenied, dispatch,
+      guardLegacySocket({ socket, roomId, onDenied, dispatch, captureAssignment: () => lastVerified?.roomAdministratorAssignmentId,
         // Reuse the bounded ordered socket bridge; v2 authorization is checked
         // against the real floor AND fresh API authority before every effect.
         readPolicy: async () => {
@@ -1638,7 +1700,8 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
               const room = applyRoomMediaPolicy(previous, current.mediaPolicy);
               const latest = latestVerifiedParticipantAuthority(authority.participantAuthorities.get(roomId)?.get(participantId), current);
               const member = room.participants.find(participant => participant.participantId === participantId);
-              return member ? joinRoom(room, participantId, { role: latest.role, permissions: [...latest.permissions] }) : room;
+              return member ? joinRoom(room, participantId, { role: latest.role, permissions: [...latest.permissions],
+                canKeepScreenShare: !!latest.roomAdministratorAssignmentId }) : room;
             }, () => applyVerifiedParticipantAccess(authority, accessUpdate), { alive: () => socket.readyState === socket.OPEN }) ?? null;
           } catch (error) {
             if (error instanceof SurfaceHandlerReplaced) throw new SocketAuthorityError(1012, "room_state_replaced");

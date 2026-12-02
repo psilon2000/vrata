@@ -91,6 +91,7 @@ export interface SeatReleaseResult {
 export interface ParticipantAccessState {
   role: RoomRole;
   permissions?: RoomPermission[];
+  canKeepScreenShare?: boolean;
   sceneMediaSurfaces?: SceneMediaSurfaceDefinition[];
   roomTemplate?: RoomTemplateSessionContext;
   sceneEffectVersionId?: string | null;
@@ -1363,10 +1364,11 @@ function rejectMediaObjectCommand(state: RoomState, input: {
   };
 }
 
-export function createMediaObject(state: RoomState, participantId: string, input: CreateMediaObjectInput): MediaObjectMutationResult {
+export function createMediaObject(state: RoomState, participantId: string, input: CreateMediaObjectInput,
+  permissions?: RoomPermission[]): MediaObjectMutationResult {
   const access = getParticipantAccess(state, participantId);
   const permission: RoomPermission = "surface.create-object";
-  if (!hasRoomPermission(access.permissions, permission)) {
+  if (!hasRoomPermission(permissions ?? access.permissions, permission)) {
     return rejectMediaObjectCommand(state, { commandId: input.commandId, role: access.role, permission, blockedReason: "missing-permission", surfaceId: input.surfaceId, objectType: input.objectType });
   }
   if (!roomAllowsMediaObject(state.mediaPolicy?.modes, input.objectType)) {
@@ -1390,7 +1392,7 @@ export function createMediaObject(state: RoomState, participantId: string, input
     return rejectMediaObjectCommand(state, { commandId: input.commandId, role: access.role, permission, blockedReason: "missing-extension-capability", surfaceId: input.surfaceId, objectType: input.objectType });
   }
   for (const requiredPermission of definition.requiredPermissions) {
-    if (!hasRoomPermission(access.permissions, requiredPermission)) {
+    if (!hasRoomPermission(permissions ?? access.permissions, requiredPermission)) {
       return rejectMediaObjectCommand(state, { commandId: input.commandId, role: access.role, permission: requiredPermission, blockedReason: "missing-permission", surfaceId: input.surfaceId, objectType: input.objectType });
     }
   }
@@ -1450,10 +1452,11 @@ export function createMediaObject(state: RoomState, participantId: string, input
   };
 }
 
-export function stopMediaObject(state: RoomState, participantId: string, input: StopMediaObjectInput): MediaObjectMutationResult {
+export function stopMediaObject(state: RoomState, participantId: string, input: StopMediaObjectInput,
+  permissions?: RoomPermission[]): MediaObjectMutationResult {
   const access = getParticipantAccess(state, participantId);
   const permission: RoomPermission = "surface.stop-object";
-  if (!hasRoomPermission(access.permissions, permission)) {
+  if (!hasRoomPermission(permissions ?? access.permissions, permission)) {
     return rejectMediaObjectCommand(state, { commandId: input.commandId, role: access.role, permission, blockedReason: "missing-permission", surfaceId: input.surfaceId, objectId: input.objectId });
   }
 
@@ -1523,8 +1526,10 @@ export function applyRoomMediaPolicy(state: RoomState, policy: RoomMediaPolicy |
   return room;
 }
 
-export function patchMediaObjectState(state: RoomState, participantId: string, input: PatchMediaObjectInput): MediaObjectMutationResult {
+export function patchMediaObjectState(state: RoomState, participantId: string, input: PatchMediaObjectInput,
+  permissions?: RoomPermission[]): MediaObjectMutationResult {
   const access = getParticipantAccess(state, participantId);
+  if (permissions) access.permissions = permissions;
   let permission: RoomPermission = "surface.input";
 
   const mediaObjects = ensureMediaObjectsState(state);
@@ -1963,7 +1968,7 @@ export function joinRoom(state: RoomState, participantId: string, access?: Parti
   const participant = previous ? applyParticipantAccess(previous, access) : createParticipantState(participantId, access);
   // Authority changes and reconnects share this invariant. Room content remains,
   // but a participant without capture permission cannot retain a live screen.
-  if (!hasRoomPermission(participant.permissions, "screen-share.start")) {
+  if (!access?.canKeepScreenShare && !hasRoomPermission(participant.permissions, "screen-share.start")) {
     for (const [objectId, object] of Object.entries(mediaObjects.objects)) {
       if (object.type !== SCREEN_SHARE_OBJECT_TYPE || object.ownerParticipantId !== participantId) continue;
       delete mediaObjects.objects[objectId];

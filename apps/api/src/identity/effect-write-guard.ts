@@ -1,4 +1,4 @@
-import { getRoomPermissions, hasRoomPermission, isRoomPermission, isRoomRole, type RoomPermission, type RoomRole } from "@vrata/shared-types";
+import { getRoomPermissions, hasRoomPermission, isRoomPermission, isRoomRole, roomAdministratorResourcePermissions, type RoomPermission, type RoomRole } from "@vrata/shared-types";
 import { activeIdentity, assertActorSession, assertRoomActive } from "./authority.js";
 import { IdentityStorageError, type IdentityTransaction, type RoomIdentityProof } from "./contracts.js";
 import { assertRoomAdministratorPin } from "./room-administrators.js";
@@ -70,8 +70,10 @@ export function assertCurrentEffect(guard: RoomEffectGuard, current: RoomEffectA
     throw new IdentityStorageError("identity_role_changed");
   }
   const delegated = assertRoomAdministratorPin(guard.roomAdministratorAssignmentId, current.roomAdministratorAssignmentId);
-  if (!hasRoomPermission(current.permissions, guard.permission) || guard.ownerOnly && !current.isOwner
-    || guard.alsoRequired?.some(permission => !hasRoomPermission(current.permissions, permission))
+  const allowed = (permission: RoomPermission) => hasRoomPermission(current.permissions, permission)
+    || delegated && hasRoomPermission(roomAdministratorResourcePermissions, permission);
+  if (!allowed(guard.permission) || guard.ownerOnly && !current.isOwner
+    || guard.alsoRequired?.some(permission => !allowed(permission))
     || guard.hostOrOwner && current.role !== "host" && !current.isOwner && !delegated) {
     throw new IdentityStorageError("identity_forbidden");
   }

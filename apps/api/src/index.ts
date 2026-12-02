@@ -20,7 +20,7 @@ import { PDFDocument } from "pdf-lib";
 import { extractSceneBundleZipToTemp, normalizeSceneBundleRelativePath, validateSceneBundlePath, validateSceneBundleReference } from "@vrata/asset-pipeline";
 import { createRoomAccessDebugState, createUserMediaIdentity, userMediaScope, getRoomPermissions, hasRoomPermission, parseRoomRole,
   isRemoteBrowserPublicHttpsBinding, REMOTE_BROWSER_ROOM_POLICY_PATH, type RemoteBrowserPublicHttpsBinding,
-  type RoomPermission, type RoomRole } from "@vrata/shared-types";
+  roomAdministratorResourcePermissions, type RoomPermission, type RoomRole } from "@vrata/shared-types";
 import { getRoomSessionTokenSecret, isRotatedDevelopmentSession, signRoomSessionToken, verifyRoomSessionToken, type RoomSessionRoleSource, type RoomSessionTokenPayload, type RoomSessionTokenVerificationResult } from "@vrata/shared-types/session-token";
 
 import {
@@ -679,7 +679,7 @@ function identityAdmissionOriginHash(request: IncomingMessage): string {
     proxySecret: process.env.VRATA_IDENTITY_PROXY_TOKEN ?? null, signingSecret: getStateTokenSecret() });
 }
 
-function resolveControlPlaneActor(request: IncomingMessage):
+function resolveControlPlaneActor(request: IncomingMessage, delegatedPermission?: RoomPermission):
   | { ok: true; actor: ControlPlaneActor }
   | { ok: false; statusCode: 401; reason: string } {
   const adminToken = getControlPlaneAdminToken();
@@ -703,6 +703,9 @@ function resolveControlPlaneActor(request: IncomingMessage):
   if (bearerToken) {
     const verifiedV2 = v2SessionsByRequest.get(request);
     if (verifiedV2) {
+      const assignmentId = delegatedPermission && !hasRoomPermission(verifiedV2.permissions, delegatedPermission)
+        && hasRoomPermission(roomAdministratorResourcePermissions, delegatedPermission)
+        ? verifiedV2.roomAdministratorAssignmentId : undefined;
       return { ok: true, actor: {
         actorType: "room-session", actorId: verifiedV2.identity.participantId,
         role: verifiedV2.role, roleSource: "trusted", tenantId: verifiedV2.room.tenantId,
@@ -710,7 +713,7 @@ function resolveControlPlaneActor(request: IncomingMessage):
         sessionId: verifiedV2.sessionId, permissions: verifiedV2.permissions,
         identityProtocolVersion: 2, identityId: verifiedV2.identity.identityId,
         authEpoch: verifiedV2.identity.authEpoch, isOwner: verifiedV2.isOwner,
-        expiresAtSeconds: verifiedV2.expiresAtSeconds
+        expiresAtSeconds: verifiedV2.expiresAtSeconds, roomAdministratorAssignmentId: assignmentId
       } };
     }
     const session = verifyRoomSessionToken(bearerToken, getStateTokenSecret());
@@ -836,8 +839,10 @@ async function resolveRoomPluginActor(request: IncomingMessage, roomId: string):
   if (!verified) throw new IdentityBoundaryError(409, "identity_recovery_required");
   if (verified.room.roomId !== roomId) throw new RoomPluginHttpError(403, "room_mismatch");
   const { identityId, participantId, authEpoch } = verified.identity;
+  const roomAdministratorAssignmentId = verified.role !== "host" && !verified.isOwner
+    ? verified.roomAdministratorAssignmentId : undefined;
   return { actorType: "room-session", proof: { tenantId: verified.room.tenantId, roomId: verified.room.roomId,
-    identityId, participantId, authEpoch }, expiresAtSeconds: verified.expiresAtSeconds };
+    identityId, participantId, authEpoch }, expiresAtSeconds: verified.expiresAtSeconds, roomAdministratorAssignmentId };
 }
 
 function writeSessionTokenError(response: ServerResponse, result: RoomSessionTokenVerificationResult): void {
@@ -889,10 +894,12 @@ async function resolveRoomTenantId(roomId: string): Promise<string> {
 
 class InvalidSessionTokenInput extends Error {}
 
+type VerifiedSessionPayload = RoomSessionTokenPayload & { roomAdministratorAssignmentId?: string };
+
 async function verifyRoomSessionRequest(
   request: IncomingMessage,
   input: { roomId: string; participantId?: string; sessionToken?: unknown }
-): Promise<RoomSessionTokenVerificationResult> {
+): Promise<Extract<RoomSessionTokenVerificationResult, { ok: false }> | { ok: true; payload: VerifiedSessionPayload }> {
   const suppliedToken = input.sessionToken ?? getBearerToken(request);
   if (suppliedToken != null && typeof suppliedToken !== "string") throw new InvalidSessionTokenInput();
   const token = typeof suppliedToken === "string" ? suppliedToken : null;
@@ -913,7 +920,8 @@ async function verifyRoomSessionRequest(
       displayName: current.identity.displayName, role: current.role, roleSource: "trusted", permissions: current.permissions,
       sessionId: current.sessionId, iat: 0, exp: current.expiresAtSeconds, jti: current.sessionId,
       identityProtocolVersion: 2, identityId: current.identity.identityId,
-      authEpoch: current.identity.authEpoch, isOwner: current.isOwner
+      authEpoch: current.identity.authEpoch, isOwner: current.isOwner,
+      roomAdministratorAssignmentId: current.roomAdministratorAssignmentId
     } };
   }
   await legacyIdentityBoundary.assertCompatible(input.roomId);
@@ -1233,7 +1241,7 @@ function writeMediaCredential(response: ServerResponse, plan: MediaCredentialPla
 /** RS2, as for frames: the original proof's scope, epoch, deadline, role and ownership (false included) pin one read-only identity
  * fence entered only after signing. Drift is recovery, a lost permission is the publish denial, a lapse is session expiry. */
 function captureV2MediaRelease(response: ServerResponse, storage: Storage, initialRoom: RoomRecord | null,
-  proof: RoomSessionTokenPayload): MediaCredentialCapture | null {
+  proof: RoomSessionTokenPayload, roomAdministratorAssignmentId: string | undefined): MediaCredentialCapture | null {
   if (!proof.identityId || typeof proof.authEpoch !== "number" || !Number.isSafeInteger(proof.authEpoch) || proof.authEpoch < 1
     || typeof proof.isOwner !== "boolean") throw new IdentityBoundaryError(409, "identity_recovery_required");
   // The proof was scoped by its own room read: a room created, deleted or moved between the two is refused.
@@ -1247,7 +1255,7 @@ function captureV2MediaRelease(response: ServerResponse, storage: Storage, initi
   return { role: proof.role, lapsed, release: async (plan, prepared, permissions, media) => {
     if (!media) throw new Error("media_grant_pin_required");
     const guard: RoomEffectGuard = Object.freeze({ ...pinned, permission: permissions[0], alsoRequired: Object.freeze(permissions.slice(1)),
-      media: Object.freeze({ ...media }) });
+      media: Object.freeze({ ...media }), roomAdministratorAssignmentId });
     try {
       await releaseFrameCredential(async send => {
         try {
@@ -1459,7 +1467,7 @@ function resolveRoomDocumentsActor(
   response: ServerResponse,
   input: { room: RoomRecord; permission: "surface.view" | "document.view" | "document.download" | "document.upload" | "document.present" | "document.delete"; action: Parameters<typeof writeRoomDocumentsAudit>[0]["action"]; documentId?: string }
 ): ControlPlaneActor | null {
-  const actorResult = resolveControlPlaneActor(request);
+  const actorResult = resolveControlPlaneActor(request, input.permission);
   if (!actorResult.ok) {
     metrics.documentPermissionDeniedTotal += 1;
     writeRoomDocumentsAudit({ request, action: input.action, roomId: input.room.roomId, documentId: input.documentId, result: "denied", reason: actorResult.reason });
@@ -1487,7 +1495,7 @@ function resolveRoomDocumentsActor(
     ? actor.identityProtocolVersion === 2 ? actor.role
       : resolveEffectiveRoomRole(input.room, actor.participantId ?? actor.actorId, actor.role)
     : actor.role;
-  if (!hasRoomPermission(getRoomPermissions(effectiveRole), input.permission)) {
+  if (!actor.roomAdministratorAssignmentId && !hasRoomPermission(getRoomPermissions(effectiveRole), input.permission)) {
     return deny("permission_denied");
   }
 
@@ -2505,9 +2513,21 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
 
   if (method === "POST" && url.pathname === surfaceGuardInternalPath) {
     if (!isAuthorizedInternalRequest(request)) return json(response, 403, { error: "forbidden" });
-    if (!(storage instanceof PostgresStorage) || !getInternalServiceToken()) return json(response, 200, { supported: false });
+    if (!getInternalServiceToken()) return json(response, 200, { supported: false });
     const input = parseSurfaceGuardInternal(await parseBody<unknown>(request).catch(() => null));
     if (!input) return json(response, 400, { error: "invalid_surface_guard" });
+    if (input.action === "authorize-administrator") {
+      try {
+        await storage.withRoomIdentityEffect(input.guard, async scoped => {
+          scoped.releaseResponse(() => { json(response, 200, { status: "authorized" }); });
+        });
+      } catch (error) {
+        if (!(error instanceof IdentityStorageError)) throw error;
+        return json(response, 409, { status: "administrator_denied" });
+      }
+      return;
+    }
+    if (!(storage instanceof PostgresStorage)) return json(response, 200, { supported: false });
     if (input.action === "observe") return json(response, 200, { generation: await storage.readSurfaceHandlerGeneration() });
     if (input.action === "activate") {
       const generation = await storage.activateSurfaceHandler(input.observedGeneration, input.instanceId);
@@ -2540,10 +2560,12 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     })().catch(error => {
       if ((error instanceof IdentityStorageError && ["room_not_found", "room_blocked", "identity_not_active",
         "identity_session_expired", "identity_forbidden"].includes(error.code))
-        || (error instanceof IdentityBoundaryError && error.reason === "identity_upgrade_required")) return "selection_changed";
+        || (error instanceof IdentityBoundaryError && error.reason === "identity_upgrade_required")) {
+        return "guard" in effect && effect.guard.roomAdministratorAssignmentId ? "administrator_denied" : "selection_changed";
+      }
       throw error;
     });
-    return json(response, status === "stale" || status === "selection_changed" ? 409 : 200, { status });
+    return json(response, status === "stale" || status === "selection_changed" || status === "administrator_denied" ? 409 : 200, { status });
   }
 
   if (method === "POST" && url.pathname === REMOTE_BROWSER_ROOM_POLICY_PATH) {
@@ -2585,6 +2607,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       authEpoch: session.identity.authEpoch, sessionId: session.sessionId,
       expiresAtSeconds: session.expiresAtSeconds, authorityRevision: session.authority.revision,
       role: session.role, permissions: session.permissions,
+      ...(session.roomAdministratorRevision === undefined ? {} : { roomAdministratorRevision: session.roomAdministratorRevision }),
+      ...(session.roomAdministratorAssignmentId ? { roomAdministratorAssignmentId: session.roomAdministratorAssignmentId } : {}),
       ...(session.role === "guest" && session.privateGuest ? {
         guestWhiteboardDraw: true,
         guestSceneSwitchAccess: await privateGuestSceneSwitchAccess(storage, room)
@@ -2685,7 +2709,13 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       json(response, 503, { error: "spaces_unavailable" });
       return;
     }
-    json(response, 200, { items: await listRuntimeSpaces(storage, decodeURIComponent(roomSpacesMatch[1]), request) });
+    const roomId = decodeURIComponent(roomSpacesMatch[1]);
+    const items = await listRuntimeSpaces(storage, roomId, request);
+    const session = v2SessionsByRequest.get(request);
+    const send = () => { json(response, 200, { items }); };
+    if (session?.room.roomType === "personal" && !session.room.managed) {
+      await releaseRoomRead(request, storage, roomId, session.room, send);
+    } else send();
     return;
   }
 
@@ -3434,7 +3464,11 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         if (result.kind === "changed") return json(response, 409, { error: "surface_guard_changed" });
         if (result.kind === "snapshot") {
           const { kind: _kind, ...binding } = result;
-          return json(response, 200, { version: 1, surfaceId, ...published, ...binding });
+          const send = () => { json(response, 200, { version: 1, surfaceId, ...published, ...binding }); };
+          if (actor.roomAdministratorAssignmentId) {
+            await runGuardedRoomEffect(storage, actor, room, permission, async scoped => { scoped.releaseResponse(send); });
+          } else send();
+          return;
         }
         if (result.kind !== "applied") return json(response, 503, { error: "surface_guard_unavailable" });
         metrics.documentSurfaceSelectionsTotal += 1;
@@ -3931,6 +3965,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       const assignmentId = result.type === "assign" ? result.assignment.assignmentId : result.assignmentId;
       if (result.changed) logEvent({ service: "api", event: "room_administrator_changed", action: result.type,
         roomId, assignmentId, revision: result.revision });
+      if (result.changed) mediaScreenService.invalidate(roomId);
       if (result.type === "assign") return json(response, result.changed ? 201 : 200, { assignment: result.assignment, revision: result.revision });
       return json(response, 200, { assignmentId, revokedAt: result.revokedAt, revision: result.revision });
     } catch (error) {
@@ -4040,7 +4075,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       objectType: "room",
       objectId: roomId,
       targetRoomId: roomId,
-      allowHostOwnRoom: true
+      allowHostOwnRoom: true,
+      roomAdministratorFallback: "host-or-owner"
     });
     if (!actor) return;
     const existingRoom = await storage.getRoom(roomId);
@@ -4430,7 +4466,9 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     }
     const proof = Object.freeze({ ...session.payload });
     const rawBearer = bodyToken ?? getBearerToken(request);
-    const capture = proof.identityProtocolVersion === 2 ? captureV2MediaRelease(response, storage, initialRoom, proof)
+    const roomAdministratorAssignmentId = requestedVideo && !hasRoomPermission(proof.permissions, "screen-share.start")
+      ? proof.roomAdministratorAssignmentId : undefined;
+    const capture = proof.identityProtocolVersion === 2 ? captureV2MediaRelease(response, storage, initialRoom, proof, roomAdministratorAssignmentId)
       : captureLegacyMediaRelease(response, storage, roomId, initialRoom, proof,
         { rawBearer: typeof rawBearer === "string" ? rawBearer : null, secret: stateSecret, requestId });
     if (!capture) return;
@@ -4438,7 +4476,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     // A demo policy can withdraw voice from the whole room.
     const voiceAllowed = initialRoom?.managed?.features?.voice !== false;
     const canPublishAudio = voiceAllowed && hasRoomPermission(effectivePermissions, "audio.join") && requestedAudio;
-    const canPublishVideo = requestedVideo && hasRoomPermission(effectivePermissions, "screen-share.start");
+    const canPublishVideo = requestedVideo && (hasRoomPermission(effectivePermissions, "screen-share.start") || !!roomAdministratorAssignmentId);
     if (requestedAudio && !canPublishAudio || requestedVideo && !canPublishVideo || !canPublishAudio && !canPublishVideo) return writeMediaPublishNotAllowed(response);
     const publishSources: MediaPublishSource[] = [];
     const publishPermissions: RoomPermission[] = [];
@@ -4496,6 +4534,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     }
     const mediaIdentity = boundary
       ? await createUserMediaIdentity(mediaRoom, { participantId: proof.participantId, scope: userMediaScope(publishSources)!,
+        roomAdministratorAssignmentId,
         ...(boundary.codec === 3 ? { epoch: proof.authEpoch } : {}) })
       : { identity: proof.participantId };
     const plan = captureMediaCredentialPlan({ apiKey, apiSecret, ...mediaIdentity, name: proof.displayName,

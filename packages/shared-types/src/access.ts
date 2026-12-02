@@ -152,6 +152,19 @@ export function hasRoomPermission(permissions: readonly RoomPermission[], permis
   return permissions.includes(permission);
 }
 
+/** Additive resource permissions for a verified room administrator. Session
+ * controls and owner-only operations have their own authority checks. */
+export const roomAdministratorResourcePermissions: readonly RoomPermission[] = Object.freeze([
+  "surface.select", "surface.create-object", "surface.stop-object", "surface.lock", "surface.input",
+  "screen-share.start", "screen-share.stop", "whiteboard.draw", "whiteboard.clear",
+  "remote-browser.open-url", "remote-browser.input", "remote-browser.stop", "markdown-board.edit",
+  "document.view", "document.download", "document.upload", "document.present", "document.delete", "notes.edit"
+]);
+
+export function isRoomAdministratorAssignmentId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+}
+
 export function createRoomAccessDebugState(role: RoomRole): RoomAccessDebugState {
   return createRoomAccessFromPermissions(role, getRoomPermissions(role));
 }

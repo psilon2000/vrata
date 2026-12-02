@@ -52,7 +52,7 @@ export function createPostgresRoomPluginAdapter(pool: Pool, now = Date.now) {
       }
       const actor = options?.access?.actor;
       if (actor?.actorType === "room-session") {
-        const current = await assertPostgresEffect(client, pluginSessionGuard(actor));
+        const current = await assertPostgresEffect(client, pluginSessionGuard(actor, options?.access?.author));
         if (options?.access?.author) assertPluginAuthor(current, parent.rows[0].room_type);
       } else if (actor) {
         if (actor.actorType !== "administrator" || !options?.access?.author || actor.scope.tenantId !== scope.tenantId || actor.scope.roomId !== scope.roomId) {

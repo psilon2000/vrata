@@ -41,10 +41,11 @@ function isPoseMessage(raw: RawData): boolean {
 /** Keeps a rollback server from accepting legacy writes after activation. */
 export function guardLegacySocket(input: {
   socket: WebSocket; roomId: string; readPolicy: ReadIdentityProtocolPolicy;
-  admit(): void | Promise<void>; dispatch(raw: RawData): unknown; pollIntervalMs?: number; onDenied?(event: IdentityBoundaryDenial): void;
+  admit(): void | Promise<void>; dispatch(raw: RawData, assignmentId?: string): unknown;
+  captureAssignment?(): string | undefined; pollIntervalMs?: number; onDenied?(event: IdentityBoundaryDenial): void;
 }): void {
   const { socket } = input;
-  const queue: RawData[] = [];
+  const queue: Array<{ raw: RawData; assignmentId?: string }> = [];
   let queuedBytes = 0, admitted = false, disposed = false, draining = false, checkingCommand = false;
   let poll: Promise<boolean> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -82,7 +83,7 @@ export function guardLegacySocket(input: {
     draining = true;
     try {
       while (queue.length && open()) {
-        const raw = queue.shift()!;
+        const { raw, assignmentId } = queue.shift()!;
         queuedBytes -= bytes(raw);
         // Pose traffic has a bounded session lease. Every effect-bearing command
         // performs a fresh policy read; it never reuses a cached protocol-1 result.
@@ -95,7 +96,7 @@ export function guardLegacySocket(input: {
           if (!authorized) break;
         }
         if (open()) {
-          const result = input.dispatch(raw);
+          const result = input.dispatch(raw, assignmentId);
           if (result instanceof Promise) await result;
         }
       }
@@ -109,7 +110,7 @@ export function guardLegacySocket(input: {
     if (size > maxQueuedBytes || queue.length >= maxQueuedMessages || queuedBytes + size > maxQueuedBytes) {
       close(1009, "room_state_queue_limit"); return;
     }
-    queue.push(raw); queuedBytes += size;
+    queue.push({ raw, assignmentId: input.captureAssignment?.() }); queuedBytes += size;
     void drain();
   });
   socket.once("close", dispose);

@@ -67,6 +67,7 @@ export function createMediaScreenService(storagePromise: Promise<Storage>, optio
   return {
     start: reconciler.start,
     stop: reconciler.stop,
+    invalidate: reconciler.invalidate,
     async status(roomId: string, expectedRevision: number): Promise<MediaScreenReconciliationStatus> {
       try {
         const storage = await storagePromise;

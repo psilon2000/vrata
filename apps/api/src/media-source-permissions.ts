@@ -2,6 +2,14 @@ import { TrackSource, type ParticipantInfo, type ParticipantPermission } from "l
 import { verifyUserMediaIdentity, type UserMediaBinding, type UserMediaScope } from "@vrata/shared-types";
 import type { RoomScreenSourceAuthority } from "./identity/contracts.js";
 
+export function mayPublishScreen(authority: RoomScreenSourceAuthority | null, binding: UserMediaBinding): boolean {
+  if (!authority?.roomActive) return false;
+  const assignment = binding.roomAdministratorAssignmentId;
+  const assignments = authority.screenAdministratorAssignments;
+  return assignment === undefined ? authority.publisherParticipantIds.includes(binding.participantId)
+    : !!assignments && Object.hasOwn(assignments, binding.participantId) && assignments[binding.participantId] === assignment;
+}
+
 /** Null is confirmed missing metadata, not an authority-read error. Disable is reversible.
  * A retired generation (codec 2 past the codec-3 boundary, another room incarnation) is always evicted.
  * With selected lineage, a missing or revoked identity and any other codec-3 epoch are evicted too;

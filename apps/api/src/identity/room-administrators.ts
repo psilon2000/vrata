@@ -38,9 +38,7 @@ export class RoomAdministratorNotFound extends Error {
   }
 }
 
-export function validRoomAdministratorAssignmentId(value: string): boolean {
-  return /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
-}
+export { isRoomAdministratorAssignmentId as validRoomAdministratorAssignmentId } from "@vrata/shared-types";
 
 /** A command admitted by assignment may only execute under that same generation. */
 export function assertRoomAdministratorPin(assignmentId: string | undefined, currentAssignmentId: string | undefined): boolean {

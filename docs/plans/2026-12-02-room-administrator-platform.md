@@ -75,8 +75,8 @@ python3 "$check" gate --repo . --manifest "$manifest"
 
 ### Task 4: Делегировать остальные комнатные операции
 
-- [ ] Завершить личную комнату по матрице: состояние комнаты, документы, общие поверхности, плагины и оставшиеся применимые действия. Проверять полномочия при записи или выдаче результата, включая WebSocket; не давать доступ к личным заметкам и служебной информации.
-- [ ] Расширить целевые проверки в `room-administrator.postgres.test.ts` и `apps/room-state/src/identity-socket-authority.test.ts`. Выполнить `pnpm --filter '@vrata/api...' --filter '@vrata/room-state...' build && node --test apps/api/dist/room-administrator.postgres.test.js apps/room-state/dist/identity-socket-authority.test.js`.
+- [x] Завершить личную комнату по матрице: состояние комнаты, документы, общие поверхности, плагины и оставшиеся применимые действия. Проверять полномочия при записи или выдаче результата, включая WebSocket; не давать доступ к личным заметкам и служебной информации.
+- [x] Расширить целевые проверки в `room-administrator.postgres.test.ts` и `apps/room-state/src/identity-socket-authority.test.ts`. Выполнить `pnpm --filter '@vrata/api...' --filter '@vrata/room-state...' build && VRATA_DISABLE_AUTOSTART=1 node --test apps/api/dist/room-administrator.postgres.test.js apps/room-state/dist/identity-socket-authority.test.js`.
 
 ### Task 5: Добавить управление ролью в панели «Участники»
 

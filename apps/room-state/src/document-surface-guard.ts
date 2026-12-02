@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   IMAGE_VIEWER_OBJECT_TYPE, PDF_PRESENTATION_OBJECT_TYPE, REMOTE_BROWSER_OBJECT_TYPE,
-  SCREEN_SHARE_OBJECT_TYPE, VIDEO_PLAYER_OBJECT_TYPE, type MediaObjectInstance, type RoomRole
+  SCREEN_SHARE_OBJECT_TYPE, VIDEO_PLAYER_OBJECT_TYPE, type MediaObjectInstance, type RoomPermission, type RoomRole
 } from "@vrata/shared-types";
 import type { VerifiedRoomSessionV2 } from "./identity-v2-session.js";
 import type { RoomState } from "./state.js";
@@ -14,6 +14,11 @@ interface TransitionCommand { kind: "create" | "stop"; actorId: string; commandI
 interface Transition extends TransitionCommand { objectId: string; documentId: string | null }
 interface Selection { actorId: string; objectId: string; documentId: string; checksum: string; assignment: string }
 type SelectionAuthority = { legacyRole: RoomRole } | Pick<VerifiedRoomSessionV2, "tenantId" | "identityId" | "authEpoch" | "expiresAtSeconds">;
+export interface DelegatedSurfaceEffect {
+  actorId: string;
+  permission: RoomPermission;
+  authority: Exclude<SelectionAuthority, { legacyRole: RoomRole }> & { roomAdministratorAssignmentId: string };
+}
 interface Mark {
   surfaceId: string; stamp: string; previousStamp: string; transition?: Transition; selection?: Selection; cleanupBinding?: string;
 }
@@ -21,6 +26,7 @@ interface Mark {
 export class SurfaceHandlerReplaced extends Error {}
 export class SurfaceGuardUnavailable extends Error {}
 export class SurfaceSelectionChanged extends Error {}
+export class SurfaceAdministratorDenied extends Error {}
 
 export function guardedSelectAssignment(commandId: string | undefined): string | null | undefined {
   const command = commandId?.trim();
@@ -155,22 +161,36 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
     dirty.set(roomId, pending);
   }
 
-  async function mark(roomId: string, changes: Mark[], selectionAuthority?: SelectionAuthority): Promise<boolean> {
+  async function mark(roomId: string, changes: Mark[], selectionAuthority?: SelectionAuthority, delegatedEffect?: DelegatedSurfaceEffect): Promise<boolean> {
     try {
       const current = await authority();
       if (!current) return false;
-      const result = await request({ action: "mark", generation: current, instanceId, roomId, ordinal: String(++ordinal), changes, selectionAuthority });
+      const result = await request({ action: "mark", generation: current, instanceId, roomId, ordinal: String(++ordinal), changes,
+        selectionAuthority: delegatedEffect ? undefined : selectionAuthority, delegatedEffect });
       const { status } = await result.json() as { status?: string };
       if (result.status === 409 && status === "stale") superseded();
       if (result.status === 409 && status === "selection_changed") throw new SurfaceSelectionChanged();
+      if (result.status === 409 && status === "administrator_denied") throw new SurfaceAdministratorDenied();
       if (!result.ok) throw new Error("surface_guard_mark_unavailable");
       if (status === "virtual") return false;
       if (status !== "marked") throw new Error("surface_guard_mark_unavailable");
       return true;
     } catch (error) {
-      if (error instanceof SurfaceHandlerReplaced || error instanceof SurfaceSelectionChanged) throw error;
+      if (error instanceof SurfaceHandlerReplaced || error instanceof SurfaceSelectionChanged || error instanceof SurfaceAdministratorDenied) throw error;
       unresolved(roomId, changes);
       throw new SurfaceGuardUnavailable("surface_guard_mark_unavailable", { cause: error });
+    }
+  }
+
+  async function authorizeAdministrator(roomId: string, delegatedEffect: DelegatedSurfaceEffect): Promise<void> {
+    try {
+      const result = await request({ action: "authorize-administrator", roomId, delegatedEffect });
+      const { status } = await result.json() as { status?: string };
+      if (result.status === 409 && status === "administrator_denied") throw new SurfaceAdministratorDenied();
+      if (!result.ok || status !== "authorized") throw new Error("surface_administrator_authority_unavailable");
+    } catch (error) {
+      if (error instanceof SurfaceAdministratorDenied) throw error;
+      throw new SurfaceGuardUnavailable("surface_administrator_authority_unavailable", { cause: error });
     }
   }
 
@@ -189,13 +209,15 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
 
   return {
     warmUp: authority,
+    authorizeAdministrator,
     mutate<T>(roomId: string, get: () => RoomState | undefined,
       project: (before: RoomState | undefined) => RoomState | undefined,
       commit: () => T, options?: { alive?: () => boolean; command?: TransitionCommand; changedSurface?: string;
+        delegatedEffect?: () => DelegatedSurfaceEffect | undefined;
         guardedSelection?: { actorId: string; assignment: string; authority: SelectionAuthority };
         guardedCleanup?: { surfaceId: string; binding: string; authority: SelectionAuthority } }): Promise<T | undefined> {
       const guardedEffect = options?.guardedSelection ?? options?.guardedCleanup;
-      if (!endpoint) {
+      if (!endpoint && !options?.delegatedEffect) {
         if (guardedEffect) return Promise.reject(new SurfaceGuardUnavailable("surface_guard_unavailable"));
         return Promise.resolve(options?.alive?.() === false ? undefined : commit());
       }
@@ -234,10 +256,13 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
             changes.push({ surfaceId, stamp: randomUUID(), previousStamp: stamp(roomId, surfaceId), transition, selection, cleanupBinding: cleanup?.binding });
           }
         }
-        if (!changes.length) return commit();
-        const persisted = await mark(roomId, changes, guardedEffect?.authority);
+        const delegated = options?.delegatedEffect?.();
+        if (!changes.length && !delegated) return commit();
+        const persisted = changes.length > 0 && await mark(roomId, changes, guardedEffect?.authority, delegated);
         if (replaced) throw new SurfaceHandlerReplaced();
-        if (guardedEffect && !persisted) throw new SurfaceGuardUnavailable("surface_guard_unavailable");
+        if (guardedEffect && changes.length > 0 && !persisted) throw new SurfaceGuardUnavailable("surface_guard_unavailable");
+        // Non-stamped changes (or a memory API) still need the same fresh generation check.
+        if (delegated && !persisted) await authorizeAdministrator(roomId, delegated);
         if (options?.alive?.() === false) {
           if (persisted) unresolved(roomId, changes);
           return undefined;

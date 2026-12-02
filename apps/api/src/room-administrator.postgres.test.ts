@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join as joinPath } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
+import { PDFDocument } from "pdf-lib";
+import { createRoomPluginArtifact } from "@vrata/room-plugin-sdk/artifact";
+import { verifyUserMediaIdentity } from "@vrata/shared-types";
 import { createRoomIdentityCodec } from "@vrata/shared-types/identity-credential";
 import { createRoomSessionV2Codec } from "@vrata/shared-types/room-session-v2";
 import type { RoomIdentityRecord, RoomIdentityScope } from "./identity/contracts.js";
 import type { RoomAdministratorItem } from "./identity/room-administrators.js";
 import { PostgresStorage } from "./storage.js";
 import { startApiProcess } from "./testing/api-process.js";
+import { mayPublishScreen } from "./media-source-permissions.js";
 
 const postgresUrl = process.env.VRATA_TEST_POSTGRES_URL;
 const postgres = { skip: !postgresUrl && !process.env.CI, timeout: 120_000 };
@@ -38,10 +45,10 @@ async function fixture(t: TestContext) {
   return { pool, storage, connection, schema };
 }
 
-async function roomApi(t: TestContext, connection: URL) {
+async function roomApi(t: TestContext, connection: URL, env: Record<string, string> = {}) {
   const api = await startApiProcess({
     POSTGRES_URL: connection.href, STATE_TOKEN_SECRET: secret, CONTROL_PLANE_ADMIN_TOKEN: operatorToken,
-    FEATURE_HOST_CONTROLS: "true", FEATURE_ROOM_STATE_REALTIME: "false"
+    FEATURE_HOST_CONTROLS: "true", FEATURE_ROOM_STATE_REALTIME: "false", ...env
   });
   t.after(() => api.stop());
   const call = (path: string, token?: string, body?: unknown, headers: Record<string, string> = {}, method = body === undefined ? "GET" : "POST") =>
@@ -373,4 +380,164 @@ test("room admin revocation: a queued command loses to revocation and cannot use
     tokenHash: "a".repeat(43), waitingRoomEnabled: false, expiresAt: new Date(Date.now() + 60_000).toISOString() }), { code: "identity_forbidden" });
   assert.equal((await list()).status, 200);
   assert.equal((await lock()).status, 200, "a new command from the same session uses the new assignment");
+});
+
+test("room admin revocation: shared resources, plugin authoring and screen credentials are room scoped and fenced", postgres, async t => {
+  const { storage, pool, connection, schema } = await fixture(t);
+  const objectRoot = await mkdtemp(joinPath(tmpdir(), "vrata-administrator-objects-"));
+  t.after(() => rm(objectRoot, { recursive: true, force: true }));
+  connection.searchParams.set("application_name", schema);
+  await storage.identityProtocol.raise(2);
+  const internalToken = "room-administrator-test-internal";
+  const api = await roomApi(t, connection, { DOCUMENT_LOCAL_UPLOAD_ROOT: objectRoot, ROOM_PLUGIN_LOCAL_UPLOAD_ROOT: objectRoot,
+    VRATA_INTERNAL_SERVICE_TOKEN: internalToken });
+  const { room, identity: owner } = await storage.createPersonalOwnedRoom({ tenantId, templateId, displayName: "Owner" });
+  const { room: foreignRoom } = await storage.createPersonalOwnedRoom({ tenantId, templateId, displayName: "Foreign owner" });
+  const guest = await storage.roomIdentities.create({ tenantId, roomId: room.roomId, displayName: "Guest administrator",
+    baseRole: "guest", provenance: { kind: "guest" } });
+  const ownerToken = (await api.join(owner)).token;
+  const guestToken = (await api.join(guest)).token;
+  const path = `/api/rooms/${room.roomId}`;
+  const op = (suffix: string, method = "GET", body?: unknown, token = guestToken) => api.call(`${path}/${suffix}`, token, body, {}, method);
+  const assign = async (expectedRevision: number) => {
+    const response = await op("administrators", "POST", { participantId: guest.participantId, expectedRevision }, ownerToken);
+    assert.equal(response.status, 201);
+    return (await response.json() as { assignment: RoomAdministratorItem }).assignment.assignmentId;
+  };
+  const assignmentId = await assign(0);
+  const revoke = () => op(`administrators/${assignmentId}/revoke`, "POST", { expectedRevision: 1 }, ownerToken);
+
+  assert.equal((await api.call(path, guestToken)).status, 200);
+  for (const suffix of ["manifest", "presence", "spaces"]) assert.equal((await op(suffix)).status, 200, suffix);
+  for (const suffix of ["manifest", "spaces", "documents", "plugins/packages"]) {
+    assert.equal((await api.call(`/api/rooms/${foreignRoom.roomId}/${suffix}`, guestToken)).status, 403, suffix);
+  }
+  assert.equal((await op(`presence/${owner.participantId}`, "PUT", { displayName: "Wrong participant" })).ok, false);
+  assert.equal((await op("diagnostics")).status, 403);
+  assert.equal((await op("xr-telemetry")).status, 403);
+  assert.equal((await op("personal-state")).status, 403);
+  assert.equal((await op("personal-state", "PUT", {})).status, 403);
+
+  assert.equal((await op("notes/private", "PUT", { content: "Owner's private contents" }, ownerToken)).status, 201);
+  assert.equal((await op("notes/shared", "PUT", { content: "Shared contents" })).status, 201);
+  assert.equal((await op("notes/private", "PUT", { content: "Own private contents" })).status, 201);
+  assert.equal((await op(`notes/private/versions?participantId=${owner.participantId}`)).status, 403);
+  const archive = await (await op("notes/export")).text();
+  assert.match(archive, /Shared contents/);
+  assert.doesNotMatch(archive, /Owner's private contents/);
+
+  const bundle = await storage.createSceneBundle({ bundleId: randomUUID(), storageKey: "fixture/scene.json",
+    publicUrl: "https://example.test/fixture/scene.json", contentType: "application/json", provider: "minio-default", version: "test-v1" });
+  assert.equal((await op("bind-scene-bundle", "POST", { bundleId: bundle.bundleId })).status, 200);
+  assert.equal((await storage.getRoom(room.roomId))?.sceneBundleUrl, bundle.publicUrl);
+
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const pdfBytes = Buffer.from(await pdf.save());
+  const form = new FormData();
+  form.set("document", new Blob([pdfBytes], { type: "application/pdf" }), "shared.pdf");
+  const uploaded = await fetch(`${api.baseUrl}${path}/documents`, { method: "POST", body: form,
+    headers: { authorization: `Bearer ${guestToken}` } });
+  assert.equal(uploaded.status, 201);
+  const { document } = await uploaded.json();
+  const documentPath = `documents/${document.documentId}`;
+  assert.equal((await op("documents")).status, 200);
+  assert.deepEqual(Buffer.from(await (await op(`${documentPath}/download`)).arrayBuffer()), pdfBytes);
+  assert.equal((await op(`${documentPath}/surface`, "POST", { surfaceId: "debug-main" })).status, 200);
+  assert.equal((await op(`${documentPath}/presentation`)).status, 200);
+  assert.equal((await op(`${documentPath}/surface`, "POST", { surfaceId: null })).status, 200);
+
+  const artifact = createRoomPluginArtifact({ schemaVersion: 1, sdkApiVersion: 1, id: "fixture", version: "1.0.0",
+    displayName: "Fixture", requestedCapabilities: [], configSchema: {} }, "export function init() {}");
+  const uploadPlugin = await fetch(`${api.baseUrl}${path}/plugins/packages`, { method: "POST", body: Buffer.from(artifact.bytes),
+    headers: { authorization: `Bearer ${guestToken}`, "content-type": "application/octet-stream" } });
+  assert.equal(uploadPlugin.status, 201);
+  const plugin = (await uploadPlugin.json()).package;
+  const library = await (await op("plugins/packages")).json();
+  assert.equal(library.packages[0].packageId, plugin.packageId);
+  assert.equal(library.packages[0].storageKey, undefined);
+  const bindingInput = { expectedRevision: library.revision, packageId: plugin.packageId, version: plugin.version,
+    artifactSha256: plugin.artifactSha256, enabled: true, config: {}, approvedCapabilities: [] };
+  assert.equal((await op("plugins/bindings/fixture", "PUT", bindingInput)).status, 200);
+  assert.equal((await op(`plugins/packages/${plugin.packageId}/content`)).status, 200);
+
+  const requestScreen = () => api.call("/api/tokens/media", guestToken, {
+    roomId: room.roomId, participantId: guest.participantId, canPublishVideo: true, canPublishAudio: false
+  });
+  const screenResponse = await requestScreen();
+  assert.equal(screenResponse.status, 200);
+  const { token } = await screenResponse.json();
+  const screen = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
+  assert.deepEqual(screen.video.canPublishSources, ["screen_share", "screen_share_audio"]);
+  const binding = await verifyUserMediaIdentity(screen.video.room, screen.sub, screen.attributes);
+  assert.equal(binding?.roomAdministratorAssignmentId, assignmentId);
+  assert.equal(mayPublishScreen(await storage.roomIdentities.screenSourceAuthority(room), binding!), true);
+
+  const guardedAuthor = storage.roomPluginAccess.author({ actorType: "room-session", proof: guest,
+    expiresAtSeconds: Math.floor(Date.now() / 1000) + 60, roomAdministratorAssignmentId: assignmentId });
+  await guardedAuthor.authorize();
+  const guard = (body: object) => api.call("/api/internal/document-surface-guard", undefined, body, { "x-vrata-internal-token": internalToken });
+  const delegatedEffect = (id: string, permission: string) => ({ actorId: guest.participantId, permission, authority: {
+      tenantId, identityId: guest.identityId, authEpoch: guest.authEpoch, expiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+      roomAdministratorAssignmentId: id } });
+  const authorizeEffect = (id: string, permission = "surface.create-object") =>
+    guard({ action: "authorize-administrator", roomId: room.roomId, delegatedEffect: delegatedEffect(id, permission) });
+  assert.equal((await authorizeEffect(assignmentId)).status, 200);
+  assert.equal((await authorizeEffect(assignmentId, "surface.configure-audio")).status, 400);
+  const instanceId = randomUUID();
+  const generation = await storage.activateSurfaceHandler(await storage.readSurfaceHandlerGeneration(), instanceId);
+  assert.ok(generation);
+  const mark = (id: string, ordinal: number) => guard({ action: "mark", roomId: room.roomId, generation, instanceId,
+    ordinal: String(ordinal), changes: [{ surfaceId: "debug-main", previousStamp: "00000000-0000-0000-0000-000000000000", stamp: randomUUID() }],
+    delegatedEffect: delegatedEffect(id, "surface.create-object") });
+  assert.deepEqual(await (await mark(assignmentId, 1)).json(), { status: "marked" });
+
+  const holder = await pool.connect();
+  const pending: Promise<Response>[] = [];
+  try {
+    await holder.query("begin");
+    await holder.query("select 1 from rooms where room_id=$1 for update", [room.roomId]);
+    const enqueue = async (request: Promise<Response>) => {
+      void request.catch(() => undefined);
+      pending.push(request);
+      for (let attempt = 0; attempt < 150; attempt++) {
+        const { rows: [{ waiting }] } = await pool.query(`select count(*)::integer as waiting from pg_stat_activity
+          where application_name=$1 and cardinality(pg_blocking_pids(pid))>0`, [schema]);
+        if (waiting === pending.length) return;
+        await delay(10);
+      }
+      assert.fail(`expected ${pending.length} requests waiting on the room row`);
+    };
+    await enqueue(revoke());
+    await enqueue(op(`${documentPath}/download`));
+    await enqueue(op("notes/shared", "PUT", { content: "Rejected write" }));
+    await holder.query("commit");
+    const [revoked, download, note] = await Promise.all(pending);
+    assert.deepEqual([revoked.status, download.status, note.status], [200, 403, 403]);
+    assert.equal((await download.json()).reason, "permission_denied");
+    assert.equal((await note.json()).reason, "permission_denied");
+  } finally {
+    await holder.query("rollback");
+    holder.release();
+    await Promise.allSettled(pending);
+  }
+  assert.equal((await op("notes/shared")).status, 200, "independent guest read is preserved");
+  assert.equal((await storage.getRoomNote(room.roomId, "shared", null))?.content, "Shared contents");
+  assert.equal((await op("plugins/packages")).status, 403);
+  assert.equal((await op(`plugins/packages/${plugin.packageId}/content`)).status, 200, "runtime content is independent");
+  assert.equal((await requestScreen()).status, 403);
+  assert.equal(mayPublishScreen(await storage.roomIdentities.screenSourceAuthority(room), binding!), false);
+
+  const nextAssignment = await assign(2);
+  assert.notEqual(nextAssignment, assignmentId);
+  assert.equal((await authorizeEffect(assignmentId)).status, 409);
+  assert.equal((await authorizeEffect(nextAssignment)).status, 200);
+  assert.deepEqual(await (await mark(assignmentId, 3)).json(), { status: "administrator_denied" });
+  assert.deepEqual(await (await mark(nextAssignment, 2)).json(), { status: "marked" }, "the denied ordinal did not update the surface");
+  assert.equal(mayPublishScreen(await storage.roomIdentities.screenSourceAuthority(room), binding!), false);
+  await assert.rejects(guardedAuthor.releaseLibrary(() => assert.fail("stale author cannot release metadata")), { code: "identity_forbidden" });
+  const freshLibrary = await (await op("plugins/packages")).json();
+  assert.equal((await op("plugins/bindings/fixture", "DELETE", { expectedRevision: freshLibrary.revision })).status, 200);
+  assert.equal((await op(`plugins/packages/${plugin.packageId}`, "DELETE")).status, 200);
+  assert.equal((await op(documentPath, "DELETE")).status, 200);
 });

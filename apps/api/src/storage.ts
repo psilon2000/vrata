@@ -297,7 +297,7 @@ export class MemoryStorage implements Storage {
         const room = this.rooms.get(scope.roomId);
         if (!room || room.tenantId !== scope.tenantId) throw new IdentityStorageError("room_not_found");
         if (actor.actorType === "room-session") {
-          const current = this.identityAdapter.assertCurrentEffect(pluginSessionGuard(actor));
+          const current = this.identityAdapter.assertCurrentEffect(pluginSessionGuard(actor, author));
           if (author) assertPluginAuthor(current, room.roomType);
         } else {
           if (!author) throw new IdentityStorageError("identity_forbidden");

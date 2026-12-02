@@ -51,12 +51,15 @@ export function createMemoryRoomIdentities(getRoom: (roomId: string) => (Identit
       lifetimeRoom: pendingByRoom.get(scope.roomId)?.size ?? 0 } : null;
     const mediaIncarnation = getMediaIncarnation(scope.roomId);
     const minimumProtocol = getMinimumProtocol();
-    const roomAdministratorAssignments = selection.roomAdministrators && minimumProtocol >= 2 && room.roomType === "personal" && !room.managed
+    const roomAdministratorAssignments = (selection.roomAdministrators || selection.screenPublishers) && minimumProtocol >= 2 && room.roomType === "personal" && !room.managed
       ? new Map([...(administratorRosters.get(scope.roomId)?.assignments.values() ?? [])]
         .filter(assignment => assignment.revokedAt === null)
         .map(assignment => [assignment.identityId, assignment.assignmentId])) : undefined;
+    if (selection.screenPublishers) for (const id of roomAdministratorAssignments?.keys() ?? []) selected.add(id);
+    const roomAdministratorRevision = selection.roomAdministratorRevision && roomAdministratorAssignments
+      ? administratorRosters.get(scope.roomId)?.revision ?? 0 : undefined;
     return structuredClone({ room, roomObservationVersion, ...(mediaIncarnation ? { mediaIncarnation } : {}), minimumProtocol,
-      roomAdministratorAssignments, authority: authorities.get(scope.roomId) ?? emptyIdentityAuthority(scope, room.sessionControl), recovery, invite, pending, waitingRequest, waitingRequestNew: false, pendingCapacity,
+      roomAdministratorAssignments, roomAdministratorRevision, authority: authorities.get(scope.roomId) ?? emptyIdentityAuthority(scope, room.sessionControl), recovery, invite, pending, waitingRequest, waitingRequestNew: false, pendingCapacity,
       identityCount: selection.admissionCount ? identities.get(scope.roomId)?.size ?? 0 : null,
       identities: new Map([...(identities.get(scope.roomId) ?? new Map<string, RoomIdentityRecord>())].filter(([id, identity]) =>
         selected.has(id) || (participantId !== undefined && identity.participantId === participantId)

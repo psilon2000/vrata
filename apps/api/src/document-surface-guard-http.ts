@@ -1,4 +1,4 @@
-import { isRoomRole, type RoomRole } from "@vrata/shared-types";
+import { hasRoomPermission, isRoomAdministratorAssignmentId, isRoomPermission, isRoomRole, roomAdministratorResourcePermissions, type RoomRole } from "@vrata/shared-types";
 import type { PublishedSurface, SurfaceGuardRequest, SurfaceMark, SurfaceMarkBatch } from "./document-surface-guard-storage.js";
 import type { RoomEffectGuard } from "./identity/effect-write-guard.js";
 
@@ -36,10 +36,15 @@ export function parseSurfaceGuardWrite(value: unknown): SurfaceGuardRequest | nu
 
 export function parseSurfaceGuardInternal(value: unknown): { action: "observe" }
   | { action: "activate"; observedGeneration: string; instanceId: string }
+  | { action: "authorize-administrator"; guard: RoomEffectGuard }
   | ({ action: "mark"; effect: { actorId: string; legacyRole: RoomRole; permission: SurfaceEffectPermission }
     | { guard: RoomEffectGuard } | null } & SurfaceMarkBatch) | null {
-  const { action, generation, observedGeneration, instanceId, roomId, ordinal, changes, selectionAuthority } = record(value);
+  const { action, generation, observedGeneration, instanceId, roomId, ordinal, changes, selectionAuthority, delegatedEffect } = record(value);
   if (action === "observe") return { action };
+  if (action === "authorize-administrator" && identifier(roomId)) {
+    const guard = parseDelegatedSurfaceEffect(roomId, delegatedEffect);
+    return guard ? { action, guard } : null;
+  }
   if (action === "activate" && (observedGeneration === "0" || counter(observedGeneration)) && uuid(instanceId)) {
     return { action, observedGeneration, instanceId };
   }
@@ -76,6 +81,12 @@ export function parseSurfaceGuardInternal(value: unknown): { action: "observe" }
     }
   }
   const mark = { action, generation, instanceId, roomId, ordinal, changes: parsed } as const;
+  if (delegatedEffect !== undefined) {
+    const guard = parseDelegatedSurfaceEffect(roomId, delegatedEffect);
+    if (!guard || (effect && (guard.participantId !== effect.actorId || guard.permission !== effect.permission))
+      || selectionAuthority !== undefined) return null;
+    return { ...mark, effect: { guard } };
+  }
   if (!effect) return selectionAuthority === undefined ? { ...mark, effect: null } : null;
   const { legacyRole, tenantId, identityId, authEpoch, expiresAtSeconds } = record(selectionAuthority);
   if (isRoomRole(legacyRole) && tenantId === undefined && identityId === undefined) {
@@ -85,6 +96,15 @@ export function parseSurfaceGuardInternal(value: unknown): { action: "observe" }
     || !revision(expiresAtSeconds) || expiresAtSeconds === 0) return null;
   const guard: RoomEffectGuard = { tenantId, roomId, identityId, participantId: effect.actorId, authEpoch, expiresAtSeconds, permission: effect.permission };
   return { ...mark, effect: { guard } };
+}
+
+function parseDelegatedSurfaceEffect(roomId: string, value: unknown): RoomEffectGuard | null {
+  const { actorId, permission, authority } = record(value);
+  const { tenantId, identityId, authEpoch, expiresAtSeconds, roomAdministratorAssignmentId } = record(authority);
+  if (!identifier(actorId) || !isRoomPermission(permission) || !hasRoomPermission(roomAdministratorResourcePermissions, permission)
+    || !identifier(tenantId) || !identifier(identityId) || !revision(authEpoch) || authEpoch === 0
+    || !revision(expiresAtSeconds) || expiresAtSeconds === 0 || !isRoomAdministratorAssignmentId(roomAdministratorAssignmentId)) return null;
+  return { tenantId, roomId, identityId, participantId: actorId, authEpoch, expiresAtSeconds, permission, roomAdministratorAssignmentId };
 }
 
 export async function readPublishedDocumentSurface(baseUrl: string | undefined, headers: Record<string, string>,

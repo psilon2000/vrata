@@ -15,6 +15,7 @@ export interface VerifiedRoomRequestV2 {
   permissions: RoomPermission[];
   isOwner: boolean;
   roomAdministratorAssignmentId?: string;
+  roomAdministratorRevision?: number;
   privateGuest?: boolean;
   sessionId: string;
   expiresAtSeconds: number;
@@ -71,6 +72,7 @@ export async function resolveRoomRequestV2(input: {
   return { room: latest, identity: current.identity, authority: current.authority, role: current.role,
     privateGuest: isPrivateGuestIdentity(latest, current.identity.provenance),
     permissions: current.permissions, isOwner: current.isOwner, roomAdministratorAssignmentId: current.roomAdministratorAssignmentId,
+    roomAdministratorRevision: latest.managed ? undefined : current.roomAdministratorRevision,
     sessionId: current.sessionId, expiresAtSeconds: current.expiresAtSeconds };
 }
 

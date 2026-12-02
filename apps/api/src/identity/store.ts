@@ -287,7 +287,7 @@ export function createRoomIdentityStorage(persistence: IdentityPersistence, now 
     async resolve(proof) {
       assertIdentityScope(proof);
       if (!validId(proof.identityId) || !validId(proof.participantId) || !validCounter(proof.authEpoch) || proof.authEpoch < 1) return null;
-      const state = await persistence.read(proof, { identityIds: [proof.identityId], roomAdministrators: true });
+      const state = await persistence.read(proof, { identityIds: [proof.identityId], roomAdministrators: true, roomAdministratorRevision: true });
       if (!state) return null;
       try {
         assertRoomActive(state);
@@ -296,6 +296,7 @@ export function createRoomIdentityStorage(persistence: IdentityPersistence, now 
           : state.authority.presenterIdentityId === identity.identityId ? "presenter" : identity.baseRole;
         const roomAdministratorAssignmentId = state.roomAdministratorAssignments?.get(identity.identityId);
         return { identity, authority: state.authority, role, permissions: getRoomPermissions(role), isOwner: state.authority.ownerIdentityId === identity.identityId,
+          ...(state.roomAdministratorRevision === undefined ? {} : { roomAdministratorRevision: state.roomAdministratorRevision }),
           ...(roomAdministratorAssignmentId ? { roomAdministratorAssignmentId } : {}) };
       } catch (error) {
         if (error instanceof IdentityStorageError) return null;
