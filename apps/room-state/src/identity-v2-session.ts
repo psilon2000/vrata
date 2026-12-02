@@ -1,4 +1,4 @@
-import { getRoomPermissions, isRoomMediaPolicy, isRoomPermission, isRoomRole, isSceneEffectSwitchState, type RoomMediaPolicy, type RoomRole, type RoomPermission } from "@vrata/shared-types";
+import { getRoomPermissions, isGuestSceneSwitchAccess, isRoomMediaPolicy, isRoomPermission, isRoomRole, isSceneEffectSwitchState, type GuestSceneSwitchAccess, type RoomMediaPolicy, type RoomRole, type RoomPermission } from "@vrata/shared-types";
 import { SocketAuthorityError, type ReadIdentityProtocolPolicy } from "./identity-boundary.js";
 import type { ParticipantAccessState } from "./state.js";
 
@@ -19,6 +19,7 @@ export interface VerifiedRoomSessionV2 {
   roomTemplate?: ParticipantAccessState["roomTemplate"];
   sceneEffectVersionId?: string | null;
   sceneEffectSwitches?: ParticipantAccessState["sceneEffectSwitches"];
+  guestSceneSwitchAccess?: GuestSceneSwitchAccess;
   mediaPolicy?: RoomMediaPolicy;
 }
 
@@ -51,7 +52,10 @@ export function latestVerifiedRoomSession(previous: VerifiedRoomSessionV2 | null
     || incoming.authEpoch !== previous.authEpoch || incoming.sessionId !== previous.sessionId) {
     throw new SocketAuthorityError(1008, "invalid_session_token");
   }
-  if (incoming.authorityRevision < previous.authorityRevision) return previous;
+  if (incoming.authorityRevision < previous.authorityRevision) {
+    // Keep the newer role, but never authorize a switch using a previous read.
+    return previous.guestSceneSwitchAccess ? { ...previous, guestSceneSwitchAccess: undefined } : previous;
+  }
   if (incoming.authorityRevision === previous.authorityRevision
     && (incoming.role !== previous.role || JSON.stringify(incoming.permissions) !== JSON.stringify(previous.permissions))) {
     throw new SocketAuthorityError(1013, "identity_authority_unavailable");
@@ -65,6 +69,8 @@ function validSession(value: unknown, roomId: string, participantId: string): va
   const permissions = isRoomRole(result.role) ? getRoomPermissions(result.role) : null;
   return result.roomId === roomId && result.participantId === participantId
     && (result.guestWhiteboardDraw === undefined || result.guestWhiteboardDraw === true && result.role === "guest")
+    && (result.guestSceneSwitchAccess === undefined || (result.role === "guest" &&
+      isGuestSceneSwitchAccess(result.guestSceneSwitchAccess) && result.guestSceneSwitchAccess.versionId === result.sceneEffectVersionId))
     && (result.mediaPolicy === undefined || isRoomMediaPolicy(result.mediaPolicy))
     && (result.sceneEffectSwitches === undefined || (isSceneEffectSwitchState(result.sceneEffectSwitches) &&
       result.sceneEffectSwitches.versionId === result.sceneEffectVersionId))

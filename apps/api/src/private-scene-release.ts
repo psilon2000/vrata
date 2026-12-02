@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { unpackPersonalScene, validateSceneBundlePath } from "@vrata/asset-pipeline";
-import { isSceneEffects, type SceneAudioPath, type SceneEffectSwitchState } from "@vrata/shared-types";
+import { isSceneEffectId, isSceneEffects, type SceneAudioPath, type SceneEffectSwitchState } from "@vrata/shared-types";
 import type { DocumentUploadStorage } from "./upload-storage-config.js";
 import { readPrivateUploadedObject, writeDocumentObject } from "./uploaded-object-storage.js";
 
@@ -35,6 +35,7 @@ export interface PrivateSceneApproval {
   version: string;
   archiveSha256: string;
   guestAccessRoomId?: string;
+  guestSwitchEffectId?: string;
 }
 export function privateSceneApproval(env: NodeJS.ProcessEnv = process.env): PrivateSceneApproval | null {
   if (!env.VRATA_PRIVATE_SCENE_APPROVAL) return null;
@@ -52,6 +53,10 @@ export function privateSceneApproval(env: NodeJS.ProcessEnv = process.env): Priv
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.guestAccessRoomId)))
   )
     throw new Error("invalid_private_scene_approval");
+  if (!value.guestAccessRoomId || !isSceneEffectId(value.guestSwitchEffectId)) {
+    // A bad switch setting must not withdraw the existing approval to view the room.
+    delete value.guestSwitchEffectId;
+  }
   return value;
 }
 

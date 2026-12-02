@@ -75,8 +75,23 @@ function isSceneEffectAudio(value: unknown): value is SceneEffectAudio {
     positive(v.gain, 0.25) && positive(v.nearM, 100) && positive(v.farM, 250) && v.nearM < v.farM;
 }
 
-const name = (value: unknown): value is string =>
+export const isSceneEffectId = (value: unknown): value is string =>
   typeof value === "string" && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(value);
+
+const name = isSceneEffectId;
+const isSceneEffectVersionId = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
+
+export interface GuestSceneSwitchAccess {
+  versionId: string;
+  effectId: string;
+}
+
+export function isGuestSceneSwitchAccess(value: unknown): value is GuestSceneSwitchAccess {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { versionId, effectId } = value as GuestSceneSwitchAccess;
+  return isSceneEffectVersionId(versionId) && isSceneEffectId(effectId);
+}
 
 const atlasSize = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 16;
 const inRange = (n: unknown, min: number, max: number) => typeof n === "number" && n >= min && n <= max;
@@ -85,7 +100,7 @@ export function isSceneEffectSwitchState(value: unknown): value is SceneEffectSw
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const v = value as SceneEffectSwitchState;
   const ids = new Set<string>();
-  return typeof v.versionId === "string" && /^[a-z0-9-]{1,64}$/.test(v.versionId) &&
+  return isSceneEffectVersionId(v.versionId) &&
     Array.isArray(v.switches) && v.switches.length <= 16 && v.switches.every(s => {
       if (!s || !name(s.id) || typeof s.enabled !== "boolean" || ids.has(s.id)) return false;
       ids.add(s.id);

@@ -112,6 +112,33 @@ test("commands preserve order across revalidation and do not run after disconnec
   await tick(); assert.equal(executed.length, 2);
 });
 
+test("a command samples authority after an earlier in-flight poll", { timeout: 2000 }, async () => {
+  const socket = new Socket(), polling = deferred<void>(), pending = deferred<IdentityProtocolPolicy>();
+  const executed = deferred<number>();
+  let calls = 0;
+  guardLegacySocket({
+    socket: asSocket(socket), roomId: "room", pollIntervalMs: 5,
+    async readPolicy() {
+      if (++calls !== 2) return legacy;
+      polling.resolve();
+      return pending.promise;
+    },
+    admit() {}, dispatch() { executed.resolve(calls); }
+  });
+  const deadline = setTimeout(() => socket.close(4999, "test_deadline"), 1000);
+  try {
+    await polling.promise;
+    socket.incoming("scene_effect_set");
+    await tick();
+    assert.equal(calls, 2, "command verification does not race an older result");
+    pending.resolve(legacy);
+    assert.equal(await executed.promise, 3, "the older poll result is not used to authorize the command");
+  } finally {
+    clearTimeout(deadline);
+    socket.close();
+  }
+});
+
 test("pending admission has a bounded queue and authority failures fail closed", async () => {
   const socket = new Socket(); const policy = deferred<IdentityProtocolPolicy>(); let admitted = 0;
   guardLegacySocket({ socket: asSocket(socket), roomId: "room", readPolicy: () => policy.promise, admit() { admitted++; }, dispatch() {} });

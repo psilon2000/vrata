@@ -127,13 +127,13 @@ export class SceneEffects {
       if (current) e.control.enabled = current.enabled;
     }
   }
-  pickSwitch(ray: Ray, maxDistance: number) {
+  pickSwitch(ray: Ray, maxDistance: number, onlyEffectId?: string) {
     const picker = this.raycaster;
     picker.ray.copy(ray);
     picker.far = Math.min(maxDistance, 3);
     let nearest: { kind: "effect-switch"; effectId: string; point: ReturnType<Ray["at"]> } | undefined;
     for (const [id, e] of this.bindings) {
-      if (!e.control?.synchronized) continue;
+      if (!e.control?.synchronized || (onlyEffectId !== undefined && id !== onlyEffectId)) continue;
       const hit = picker.intersectObject(e.control.mount, true)[0];
       if (hit) {
         nearest = { kind: "effect-switch", effectId: id, point: hit.point };

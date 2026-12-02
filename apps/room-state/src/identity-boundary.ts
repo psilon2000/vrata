@@ -45,7 +45,8 @@ export function guardLegacySocket(input: {
 }): void {
   const { socket } = input;
   const queue: RawData[] = [];
-  let queuedBytes = 0, admitted = false, disposed = false, draining = false, polling = false;
+  let queuedBytes = 0, admitted = false, disposed = false, draining = false, checkingCommand = false;
+  let poll: Promise<boolean> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   const open = () => !disposed && socket.readyState === socket.OPEN;
   const dispose = () => {
@@ -85,7 +86,14 @@ export function guardLegacySocket(input: {
         queuedBytes -= bytes(raw);
         // Pose traffic has a bounded session lease. Every effect-bearing command
         // performs a fresh policy read; it never reuses a cached protocol-1 result.
-        if (!isPoseMessage(raw) && !await check()) break;
+        if (!isPoseMessage(raw)) {
+          // Finish any in-flight poll before sampling fresh authority for this command.
+          // An older poll must not overwrite publication or permissions after that sample.
+          checkingCommand = true;
+          const authorized = (!poll || await poll) && await check();
+          checkingCommand = false;
+          if (!authorized) break;
+        }
         if (open()) {
           const result = input.dispatch(raw);
           if (result instanceof Promise) await result;
@@ -115,9 +123,8 @@ export function guardLegacySocket(input: {
     if (!open()) return;
     admitted = true;
     timer = setInterval(() => {
-      if (polling || !open()) return;
-      polling = true;
-      void check().finally(() => { polling = false; });
+      if (poll || checkingCommand || !open()) return;
+      poll = check().finally(() => { poll = undefined; });
     }, input.pollIntervalMs ?? 1000);
     timer.unref();
     await drain();

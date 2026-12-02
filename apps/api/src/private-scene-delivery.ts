@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isSceneAudioPath, isSceneEffectSwitchState } from "@vrata/shared-types";
+import { isSceneAudioPath, isSceneEffectSwitchState, type GuestSceneSwitchAccess } from "@vrata/shared-types";
 import type { ManagedRoomGrantRecord, RoomRecord, Storage } from "./storage-contracts.js";
 import { privateRoomGuestGrantActive } from "./private-room-guest-access.js";
 import type { RoomIdentityRecord } from "./identity/contracts.js";
@@ -78,8 +78,25 @@ export async function privateSceneSwitchDefaults(storage: Storage, room: RoomRec
   if (room.managed?.kind !== "custom" || !room.managed.publishedVersionId) return;
   const v = await storage.getPrivateSceneVersion(room.tenantId, room.managed.publishedVersionId);
   if (!v || !servesPrivateVersion(room, v)) return;
-  const state = { versionId: v.bundleVersionId, switches: v.effectSwitches };
+  return declaredSwitches(v);
+}
+
+function declaredSwitches(version: PrivateSceneVersion) {
+  const state = { versionId: version.bundleVersionId, switches: version.effectSwitches };
   return isSceneEffectSwitchState(state) && state.switches.length ? state : undefined;
+}
+
+// Called only after resolveRoomRequestV2 has validated this private guest's grant and access mode.
+export async function privateGuestSceneSwitchAccess(storage: Storage, room: RoomRecord): Promise<GuestSceneSwitchAccess | undefined> {
+  const approval = privateSceneApproval();
+  const effectId = approval?.guestSwitchEffectId;
+  const versionId = room.managed?.publishedVersionId;
+  if (!effectId || approval.guestAccessRoomId !== room.roomId || !versionId) return;
+  const version = await storage.getPrivateSceneVersion(room.tenantId, versionId).catch(() => undefined);
+  if (!version || !servesPrivateVersion(room, version) ||
+      version.version !== approval.version || version.archiveSha256 !== approval.archiveSha256 ||
+      !declaredSwitches(version)?.switches.some(item => item.id === effectId)) return;
+  return { versionId, effectId };
 }
 export function privateDescriptor(
   room: RoomRecord,

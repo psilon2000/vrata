@@ -1472,9 +1472,10 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
         if (payload.type === "scene_effect_set") {
           const room = authority.rooms.get(roomId);
           const liveAccess = authority.socketParticipants.get(socket)?.access;
-          if (!room || !v2 || !liveAccess || !verifiedAccess) return;
+          if (!room || !v2 || !liveAccess || !lastVerified || lastVerified.expiresAtSeconds <= Date.now() / 1000) return;
           const after = setSceneEffectSwitch(room.sceneEffectSwitches,
-            { ...liveAccess, sceneEffectVersionId: verifiedAccess.sceneEffectVersionId }, payload);
+            { role: liveAccess.role, sceneEffectVersionId: lastVerified.sceneEffectVersionId,
+              guestSceneSwitchAccess: lastVerified.guestSceneSwitchAccess }, payload);
           if (after !== room.sceneEffectSwitches) {
             authority.rooms.set(roomId, { ...room, sceneEffectSwitches: after });
             broadcastRoom(authority, roomId);
@@ -1617,6 +1618,7 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
     };
     let verifiedAccess: ParticipantAccessState | null = null;
     let lastVerified: VerifiedRoomSessionV2 | null = null;
+    let advertisedSwitchAccess: VerifiedRoomSessionV2["guestSceneSwitchAccess"];
     if (v2) {
       authority.v2Connections.set(socket, { roomId, participantId });
       guardLegacySocket({ socket, roomId, onDenied, dispatch,
@@ -1641,6 +1643,11 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           } catch (error) {
             if (error instanceof SurfaceHandlerReplaced) throw new SocketAuthorityError(1012, "room_state_replaced");
             throw error;
+          }
+          const switchAccess = verifiedAccess?.role === "guest" ? current.guestSceneSwitchAccess : undefined;
+          if (switchAccess?.versionId !== advertisedSwitchAccess?.versionId || switchAccess?.effectId !== advertisedSwitchAccess?.effectId) {
+            sendToSocket(socket, { type: "guest_scene_switch_access", access: switchAccess ?? null });
+            advertisedSwitchAccess = switchAccess;
           }
           return { minimumProtocolVersion: 1, roomRequiresV2: false };
         },

@@ -1,4 +1,4 @@
-import { createDefaultRoomMediaObjectsState, isRoomMediaPolicy, isSceneEffectSwitchState, type RoomMediaPolicy, type SceneEffectSwitchState, type RoomMediaObjectsState, type RoomPermission, type RoomRole } from "@vrata/shared-types";
+import { createDefaultRoomMediaObjectsState, isGuestSceneSwitchAccess, isRoomMediaPolicy, isSceneEffectSwitchState, type GuestSceneSwitchAccess, type RoomMediaPolicy, type SceneEffectSwitchState, type RoomMediaObjectsState, type RoomPermission, type RoomRole } from "@vrata/shared-types";
 
 import type { PresenceState } from "./index.js";
 import type { AvatarReliableState, CompactPoseFrame } from "./avatar/avatar-types.js";
@@ -39,6 +39,7 @@ export function sendSceneEffectSwitch(client: RoomStateClient, command: { versio
 
 export interface RoomStateClientHandlers {
   onRoomState: (snapshot: RoomStateSnapshot) => void;
+  onGuestSceneSwitchAccess?: (access?: GuestSceneSwitchAccess) => void;
   onAvatarReliableState?: (state: AvatarReliableState) => void;
   onAvatarPoseFrame?: (participantId: string, frame: CompactPoseFrame) => void;
   onSeatClaimResult?: (result: SeatClaimResult) => void;
@@ -94,6 +95,7 @@ export function connectRoomState(
         serverTimeMs?: unknown;
         capabilities?: { surfaceStopRevision?: unknown; seatCommandCorrelation?: unknown; whiteboardResume?: unknown };
         room?: Omit<RoomStateSnapshot, "serverTimeMs">;
+        access?: unknown;
         reliableState?: unknown;
         poseFrame?: unknown;
         participantId?: unknown;
@@ -117,6 +119,10 @@ export function connectRoomState(
           revision?: unknown;
         };
       };
+      if (payload.type === "guest_scene_switch_access") {
+        handlers.onGuestSceneSwitchAccess?.(isGuestSceneSwitchAccess(payload.access) ? payload.access : undefined);
+        return;
+      }
       if (payload.type === "room_state" && payload.room) {
         handlers.onRoomState({
           serverTimeMs: typeof payload.serverTimeMs === "number" ? payload.serverTimeMs : Date.now(),
