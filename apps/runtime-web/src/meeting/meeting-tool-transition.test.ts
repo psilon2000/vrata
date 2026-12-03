@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { getRoomPermissions, type MediaObjectInstance, type MediaSurface } from "@vrata/shared-types";
-import { createMeetingToolTransition, planMeetingTool, type MeetingToolContext, type MeetingToolIntent, type MeetingToolTransitionState } from "./meeting-tool-transition.js";
+import type { Room } from "livekit-client";
+import { publishScreenShareStream } from "../media/screen-share-capture.js";
+import { createMeetingToolTransition, MeetingToolTransitionError, planMeetingTool, type MeetingToolContext, type MeetingToolIntent, type MeetingToolTransitionState } from "./meeting-tool-transition.js";
 
 const documentIntent: MeetingToolIntent = { kind: "document", documentId: "slides", checksum: "own-checksum", objectType: "pdf-presentation" };
 const surface = (surfaceId: string, types: string[]): MediaSurface => ({ surfaceId, roomId: "room", label: surfaceId,
@@ -176,6 +178,63 @@ for (const race of ["revoke", "edit", "ended"] as const) test(`${race} during me
   await runtime.request({ kind: "screen" }); await runtime.confirm();
   assert.equal(f.state.surfaces!.main.activeObjectId, object.objectId); assert.equal(f.video.readyState, "ended");
   assert.equal(runtime.snapshot().message, race === "revoke" ? "context-changed" : race === "edit" ? "surface-changed" : "capture-ended");
+});
+
+test("loss of the prepared media connection before Stop preserves the displayed document", async () => {
+  const f = fixture(), document = occupy(f.state, "main", "pdf-presentation");
+  let connected = true;
+  const runtime = createMeetingToolTransition({ current: () => f.state, capture: async () => f.stream,
+    prepareScreen: async () => ({ assertActive() { if (!connected) throw new MeetingToolTransitionError("context-changed"); } }),
+    stop: async () => assert.fail("must not stop the document"), start: async () => assert.fail("must not start the share"),
+    changed: state => { if (state.phase === "stopping") connected = false; } });
+  await runtime.request({ kind: "screen" }); await runtime.confirm();
+  assert.equal(f.state.surfaces!.main.activeObjectId, document.objectId);
+  assert.equal(f.video.readyState, "ended");
+});
+
+test("screen downgrade stops both captured tracks before the pending publish returns and cleans only its room", async () => {
+  const f = fixture();
+  const track = (id: string) => ({ id, readyState: "live", stop() { this.readyState = "ended"; } });
+  const video = track("video"), audio = track("screen-audio"), microphone = track("mic");
+  const stream = { getTracks: () => [video, audio], getVideoTracks: () => [video], getAudioTracks: () => [audio] } as unknown as MediaStream;
+  let published!: () => void, acknowledge!: () => void;
+  const publishing = new Promise<void>(resolve => { published = resolve; });
+  const acknowledgement = new Promise<void>(resolve => { acknowledge = resolve; });
+  const preparedRoom = { localParticipant: {
+    async publishTrack(value: MediaStreamTrack) {
+      if (value.id === audio.id) { published(); await acknowledgement; }
+      return { trackSid: value.id };
+    },
+    async unpublishTrack(value: MediaStreamTrack) { f.events.push(`unpublish:${value.id}`); }
+  } } as unknown as Room;
+  let currentRoom = preparedRoom;
+  const runtime = createMeetingToolTransition({ current: () => f.state, capture: async () => stream,
+    prepareScreen: async () => ({ room: preparedRoom, assertActive() { assert.equal(currentRoom, preparedRoom); } }),
+    stop: async () => assert.fail("no previous show"),
+    start: async (_plan, capture, check, _stopped, screen) => {
+      assert.ok(screen && capture);
+      await publishScreenShareStream(screen.room, capture, { objectId: "share", mediaAudioEnabled: true, assertActive: check });
+      return true;
+    }, changed() {} });
+  const pending = runtime.request({ kind: "screen" });
+  await publishing;
+  runtime.invalidateScreen();
+  assert.deepEqual([video.readyState, audio.readyState, microphone.readyState], ["ended", "ended", "live"]);
+  assert.deepEqual(f.events, []);
+  currentRoom = { localParticipant: { unpublishTrack: () => assert.fail("must not touch replacement room") } } as unknown as Room;
+  acknowledge(); await pending;
+  assert.deepEqual(f.events, ["unpublish:video", "unpublish:screen-audio"]);
+  assert.equal(runtime.snapshot().message, "context-changed");
+});
+
+test("screen downgrade leaves another tool's confirmation intact", async () => {
+  const f = fixture(); occupy(f.state, "main", "pdf-presentation");
+  await f.runtime.request(documentIntent);
+  assert.equal(f.runtime.snapshot().phase, "confirm");
+  f.runtime.invalidateScreen();
+  assert.equal(f.runtime.snapshot().phase, "confirm");
+  await f.runtime.confirm();
+  assert.deepEqual(f.events, ["start"]);
 });
 
 test("document intent survives an unrelated UI document selection during confirmed Stop", async () => {

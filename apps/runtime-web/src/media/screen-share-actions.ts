@@ -1,7 +1,7 @@
 import type { Room } from "livekit-client";
 import type { ScreenShareErrorCode } from "@vrata/shared-types";
 import type { MediaSurfaceCommandClient } from "./media-surface-commands.js";
-import { captureAndPublishScreenShareStream } from "./screen-share-capture.js";
+import { publishScreenShareStream } from "./screen-share-capture.js";
 import { createFaultError } from "../runtime-errors.js";
 
 type ScreenDebug = {
@@ -15,16 +15,13 @@ export interface ScreenShareActionsContext {
   debugState: ScreenDebug;
   connected(): boolean;
   canStart(surfaceId: string): boolean;
-  mock(): boolean;
   mediaAudioEnabled(surfaceId: string): boolean;
   commands: Pick<MediaSurfaceCommandClient, "createScreenShareObjectOnSurface" | "patchScreenShareObject">;
   stopFailedShare(objectId: string, surfaceId: string): Promise<void>;
-  ensureMediaRoom(): Promise<Room>;
-  permitsShare(room: Room): boolean;
   attach(stream: MediaStream, input: { objectId: string; surfaceId: string; mediaTrackSid: string; publishedTracks: MediaStreamTrack[] }): void;
   attachMock(stream: MediaStream, objectId: string, surfaceId: string, mediaTrackSid: string): void;
   bindEnded(objectId: string, surfaceId: string, tracks: MediaStreamTrack[]): void;
-  cleanup(room: Room | undefined, objectId: string, tracks: MediaStreamTrack[]): Promise<void>;
+  cleanup(room: Room | null, objectId: string, stream: MediaStream, tracks: MediaStreamTrack[]): Promise<void>;
   errorCode(error: unknown): ScreenShareErrorCode;
   setStatus(message: string): void;
   syncControls(): void;
@@ -35,12 +32,12 @@ export interface ScreenShareActionsContext {
 /** Publication owner for a stream already selected during the user's click.
  * Confirmation and capture ownership are coordinated outside this module. */
 export function createScreenShareActions(context: ScreenShareActionsContext) {
-  async function start(input: { surfaceId: string; stream: MediaStream; assertActive(): void }): Promise<boolean> {
-    const { surfaceId, stream } = input;
+  async function start(input: { surfaceId: string; stream: MediaStream; room: Room | null; assertActive(): void }): Promise<boolean> {
+    const { surfaceId, stream, room } = input;
     let ended = false;
     const onEnded = () => { ended = true; };
     const videos = stream.getVideoTracks(); videos.forEach(track => track.addEventListener("ended", onEnded));
-    let objectId: string | undefined, revision = 0, room: Room | undefined, publishedTracks: MediaStreamTrack[] = [];
+    let objectId: string | undefined, revision = 0, publishedTracks: MediaStreamTrack[] = [];
     const check = () => {
       input.assertActive();
       if (!context.debugState.access.canStartScreenShare) {
@@ -48,7 +45,6 @@ export function createScreenShareActions(context: ScreenShareActionsContext) {
         throw createFaultError("NotAllowedError", "screen_share_forbidden");
       }
       if (!context.connected()) throw createFaultError("ConnectionError", "room_state_failed");
-      if (room && !context.permitsShare(room)) throw createFaultError("NotAllowedError", "screen_share_source_not_granted");
       if (ended || !videos.some(track => track.readyState === "live")) throw createFaultError("NotFoundError", "screen_share_video_track_missing");
     };
     try {
@@ -62,7 +58,6 @@ export function createScreenShareActions(context: ScreenShareActionsContext) {
       const selecting = await context.commands.patchScreenShareObject(objectId, surfaceId, revision, { type: "mark-selecting" });
       check(); if (!selecting.accepted) throw new Error(`screen_share_selecting_rejected:${selecting.blockedReason ?? "unknown"}`);
       revision = selecting.revision ?? revision;
-      if (!context.mock()) { room = await context.ensureMediaRoom(); check(); }
       context.debugState.screenShareState = "starting";
       const publishing = await context.commands.patchScreenShareObject(objectId, surfaceId, revision, { type: "mark-publishing" });
       check(); if (!publishing.accepted) throw new Error(`screen_share_publishing_rejected:${publishing.blockedReason ?? "unknown"}`);
@@ -70,11 +65,11 @@ export function createScreenShareActions(context: ScreenShareActionsContext) {
       const mediaAudioEnabled = context.mediaAudioEnabled(surfaceId);
       context.debugState.screenShare.mediaAudioEnabled = mediaAudioEnabled;
       let mediaTrackSid: string;
-      if (context.mock()) {
+      if (!room) {
         mediaTrackSid = `mock-screen-share:${context.participantId()}:${objectId}:${Date.now()}`;
         context.attachMock(stream, objectId, surfaceId, mediaTrackSid);
       } else {
-        const published = await captureAndPublishScreenShareStream(room!, { objectId, mediaAudioEnabled, stream, assertActive: check });
+        const published = await publishScreenShareStream(room, stream, { objectId, mediaAudioEnabled, assertActive: check });
         publishedTracks = published.publishedTracks; check(); mediaTrackSid = published.mediaTrackSid;
         context.attach(stream, { objectId, surfaceId, mediaTrackSid, publishedTracks });
         context.bindEnded(objectId, surfaceId, publishedTracks);
@@ -86,11 +81,11 @@ export function createScreenShareActions(context: ScreenShareActionsContext) {
       context.debugState.screenShare.active = true; context.debugState.screenShare.localPublishing = true;
       context.debugState.screenShare.publishedTrackSid = mediaTrackSid;
       context.syncControls(); context.setStatus("Sharing screen");
-      context.report(context.mock() ? "screenshare_mock_started" : "screenshare_started"); return true;
+      context.report(room ? "screenshare_started" : "screenshare_mock_started"); return true;
     } catch (error) {
       const errorCode = context.errorCode(error); context.debugState.screenShare.errorCode = errorCode;
       if (objectId) {
-        await context.cleanup(room, objectId, publishedTracks).catch(() => undefined);
+        await context.cleanup(room, objectId, stream, publishedTracks).catch(() => undefined);
         await context.commands.patchScreenShareObject(objectId, surfaceId, revision, { type: "mark-failed", errorCode }).catch(() => undefined);
         await context.stopFailedShare(objectId, surfaceId).catch(() => undefined);
       }

@@ -26,7 +26,7 @@ function fixture() {
     async unpublishTrack(track: MediaStreamTrack) { events.push(`unpublish:${track.id}`); }
   } } as unknown as Room;
   const context: ScreenShareActionsContext = {
-    participantId: () => "presenter", connected: () => hooks.connected, mock: () => hooks.mock,
+    participantId: () => "presenter", connected: () => hooks.connected,
     debugState: { screenShareState: "idle", access: { canStartScreenShare: true, lastDeniedPermission: null },
       screenShare: { active: false, localPublishing: false, publishedTrackSid: null, selectedSurfaceId: null, mediaAudioEnabled: false, errorCode: null } },
     canStart: surfaceId => surfaceId === "pinned-main", mediaAudioEnabled: () => hooks.audio,
@@ -38,22 +38,23 @@ function fixture() {
       }
     },
     async stopFailedShare(objectId, surfaceId) { assert.equal(objectId, "owned-screen"); assert.equal(surfaceId, "pinned-main"); events.push("stop-object"); },
-    async ensureMediaRoom() { events.push("ensure-room"); await hooks.step("ensure-room"); return room; },
-    permitsShare: () => hooks.mediaPermitted,
     attach(_stream, input) { assert.equal(_stream, stream); assert.equal(input.surfaceId, "pinned-main"); events.push("attach"); },
     attachMock: () => { events.push("attach-mock"); }, bindEnded: () => { events.push("bind-ended"); },
-    async cleanup(inputRoom, _objectId, tracks) { events.push("cleanup"); for (const track of tracks) await inputRoom?.localParticipant.unpublishTrack(track); },
+    async cleanup(inputRoom, _objectId, _stream, tracks) { events.push("cleanup"); for (const track of tracks) await inputRoom?.localParticipant.unpublishTrack(track); },
     errorCode: () => "display_capture_failed", setStatus: message => { events.push(`status:${message}`); },
     syncControls: () => { events.push("sync"); }, report: () => { events.push("report"); }, started: () => { events.push("started"); }
   };
   const actions = createScreenShareActions(context);
-  const start = () => actions.start({ surfaceId: "pinned-main", stream, assertActive: () => { if (!hooks.active) throw new Error("stale-generation"); } });
+  const start = () => actions.start({ surfaceId: "pinned-main", stream, room: hooks.mock ? null : room, assertActive: () => {
+    if (!hooks.active) throw new Error("stale-generation");
+    if (!hooks.mock && !hooks.mediaPermitted) throw new Error("screen_share_source_not_granted");
+  } });
   return { events, hooks, context, video, audio, microphone, stream, start };
 }
 
 test("prepared capture publishes exactly its own tracks without touching the microphone", async () => {
   const f = fixture(); assert.equal(await f.start(), true);
-  assert.deepEqual(f.events, ["create", "started", "mark-selecting", "ensure-room", "mark-publishing", "publish:screen-video", "publish:screen-audio",
+  assert.deepEqual(f.events, ["create", "started", "mark-selecting", "mark-publishing", "publish:screen-video", "publish:screen-audio",
     "attach", "bind-ended", "mark-active", "sync", "status:Sharing screen", "report"]);
   assert.equal(f.context.debugState.screenShare.publishedTrackSid, "screen-video-sid");
   assert.equal(f.microphone.readyState, "live");
@@ -90,7 +91,7 @@ test("renewal between mark-publishing and its reply preserves only the in-flight
   assert.equal(f.audio.readyState, "live");
 });
 
-for (const boundary of ["create", "mark-selecting", "ensure-room", "mark-publishing", "publish:video", "publish:audio", "mark-active"]) {
+for (const boundary of ["create", "mark-selecting", "mark-publishing", "publish:video", "publish:audio", "mark-active"]) {
   for (const reason of ["revoke", "ended"] as const) {
     test(`${reason} during ${boundary} rejects late result and cleans only owned publication`, async () => {
       const f = fixture();
@@ -130,6 +131,6 @@ test("ended capture is refused before creating a room object", async () => {
 
 test("mock path uses the passed stream and the same publication state ordering", async () => {
   const f = fixture(); f.hooks.mock = true; assert.equal(await f.start(), true);
-  assert.ok(f.events.includes("attach-mock")); assert.ok(!f.events.includes("ensure-room"));
+  assert.ok(f.events.includes("attach-mock")); assert.ok(!f.events.some(event => event.startsWith("publish:")));
   assert.match(f.context.debugState.screenShare.publishedTrackSid!, /^mock-screen-share:presenter:owned-screen:/);
 });

@@ -188,8 +188,8 @@ export class MediaSurfaceCommandClient {
     return this.patchObjectState(objectId, surfaceId, expectedRevision, patch, `screen-share-${patch.type}`);
   }
 
-  stopScreenShareObject(objectId: string, surfaceId: string): Promise<SurfaceCommandResult> {
-    return this.stopObject(objectId, surfaceId, "screen-share-stop");
+  stopScreenShareObject(objectId: string, surfaceId: string, expectedRevision?: number): Promise<SurfaceCommandResult> {
+    return this.stopObject(objectId, surfaceId, "screen-share-stop", expectedRevision);
   }
 
   createWhiteboardObjectOnSurface(surfaceId: string): Promise<SurfaceCommandResult> {

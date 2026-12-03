@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { MediaObjectInstance } from "@vrata/shared-types";
 
 import { cleanupMediaRoomConsumers, createDeferredMediaStopQueue, createMediaRoomIdleScheduler, disconnectMediaRoomWithCleanup, hasMediaRoomSurfaceConsumer, planMediaRoomIdleAction, shouldHandleMediaRoomEvent, transitionPassiveMediaOwnership } from "./media-room-lifecycle.js";
 
@@ -333,68 +334,84 @@ test("media-room events are accepted only from the current room generation", () 
   assert.equal(shouldHandleMediaRoomEvent(replacementRoom, replacementRoom), true);
 });
 
+function stopQueueFixture() {
+  const state = { session: "socket-1" as string | null, connected: true, authority: true, revisionSupported: true };
+  const active: MediaObjectInstance = { objectId: "share-1", surfaceId: "surface-1", ownerParticipantId: "self",
+    type: "screen-share", status: "active", roomId: "room", revision: 1, state: {}, createdAtMs: 0, updatedAtMs: 0 };
+  const timers: (() => void)[] = [], sent: [string, string, number | undefined][] = [];
+  const hooks = { activeObject: () => active as MediaObjectInstance | null, send: async (): Promise<"done" | "retry"> => "done" };
+  const queue = createDeferredMediaStopQueue({
+    session: () => state.session, connected: () => state.connected, participantId: () => "self",
+    activeObject: surfaceId => { assert.equal(surfaceId, "surface-1"); return hooks.activeObject(); },
+    hasStopAuthority: () => state.authority, revisionSupported: () => state.revisionSupported,
+    send: (object, surface, revision) => { sent.push([object, surface, revision]); return hooks.send(); },
+    scheduleRetry: callback => { timers.push(callback); }
+  });
+  queue.enqueue(active.objectId, active.surfaceId);
+  return { state, active, timers, sent, hooks, queue };
+}
+
 test("deferred media stop waits for room-state reconnect and deduplicates concurrent flushes", async () => {
-  const queue = createDeferredMediaStopQueue();
-  const sent: string[] = [];
+  const f = stopQueueFixture();
   let releaseSend!: () => void;
   const sendGate = new Promise<void>((resolve) => { releaseSend = resolve; });
-  queue.enqueue("share-1", "surface-1");
-
-  await queue.flush({
-    canSend: false,
-    isStillActive: () => true,
-    send: async () => true
-  });
-  assert.equal(queue.size(), 1);
-
-  const options = {
-    canSend: true,
-    isStillActive: () => true,
-    send: async (objectId: string) => {
-      sent.push(objectId);
-      await sendGate;
-      return true;
-    }
-  };
-  const first = queue.flush(options);
-  const concurrent = queue.flush(options);
+  f.hooks.send = async () => { await sendGate; return "done"; };
+  f.state.connected = false;
+  await f.queue.flush();
+  assert.equal(f.queue.size(), 1);
+  f.state.connected = true;
+  f.state.revisionSupported = false;
+  const first = f.queue.flush(), concurrent = f.queue.flush();
   releaseSend();
   await Promise.all([first, concurrent]);
-
-  assert.deepEqual(sent, ["share-1"]);
-  assert.equal(queue.size(), 0);
+  assert.deepEqual(f.sent, [["share-1", "surface-1", undefined]]);
+  assert.equal(f.queue.size(), 0);
 });
 
-test("deferred media stop drops an object that is no longer authoritative", async () => {
-  const queue = createDeferredMediaStopQueue();
-  queue.enqueue("share-1", "surface-1");
+test("deferred media stop retries once with the fresh revision and then waits for reconnect", async () => {
+  const f = stopQueueFixture();
+  f.hooks.send = async () => { throw new Error("lost stop"); };
+  await f.queue.flush();
+  f.active.revision++;
+  await f.queue.flush();
+  assert.deepEqual(f.sent, [["share-1", "surface-1", 1]]);
+  f.timers.shift()!();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.sent, [["share-1", "surface-1", 1], ["share-1", "surface-1", 2]]);
+  assert.equal(f.timers.length, 0);
+  await f.queue.flush();
+  assert.equal(f.sent.length, 2);
 
-  await queue.flush({
-    canSend: true,
-    isStillActive: () => false,
-    send: async () => {
-      assert.fail("stale object must not send a stop command");
-    }
-  });
-
-  assert.equal(queue.size(), 0);
+  f.state.session = "socket-2";
+  f.hooks.send = async () => "done";
+  await f.queue.flush();
+  assert.equal(f.sent.length, 3);
+  assert.equal(f.queue.size(), 0);
 });
 
-test("deferred media stop retains a failed send for a later reconnect", async () => {
-  const queue = createDeferredMediaStopQueue();
-  queue.enqueue("share-1", "surface-1");
-
-  await queue.flush({
-    canSend: true,
-    isStillActive: () => true,
-    send: async () => false
-  });
-  assert.equal(queue.size(), 1);
-
-  await queue.flush({
-    canSend: true,
-    isStillActive: () => true,
-    send: async () => true
-  });
-  assert.equal(queue.size(), 0);
+test("a failed publication still occupying its surface is cleaned up without retry after a final reply", async () => {
+  const f = stopQueueFixture();
+  f.active.status = "failed";
+  await f.queue.flush();
+  assert.deepEqual(f.sent, [["share-1", "surface-1", 1]]);
+  assert.equal(f.queue.size(), 0);
+  assert.equal(f.timers.length, 0);
 });
+
+for (const change of ["surface", "object", "owner", "authority", "exit", "new socket"] as const) {
+  test(`deferred media stop does not retry the old command after ${change} changes`, async () => {
+    const f = stopQueueFixture();
+    f.hooks.send = async () => "retry";
+    await f.queue.flush();
+    if (change === "surface") f.active.surfaceId = "surface-2";
+    if (change === "object") f.active.objectId = "replacement";
+    if (change === "owner") f.active.ownerParticipantId = "another-participant";
+    if (change === "authority") f.state.authority = false;
+    if (change === "exit") f.state.session = null;
+    if (change === "new socket") f.state.session = "socket-2";
+    f.timers.shift()!();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.sent, [["share-1", "surface-1", 1]]);
+    assert.equal(f.timers.length, 0);
+  });
+}

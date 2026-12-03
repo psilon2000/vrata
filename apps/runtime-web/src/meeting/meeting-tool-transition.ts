@@ -105,12 +105,12 @@ export class MeetingToolTransitionError extends Error {
 
 /** Owns only tool intent/confirmation/capture lifetime. Existing action owners
  * retain network publication, document compensation and scene rendering. */
-export function createMeetingToolTransition(input: {
+export function createMeetingToolTransition<Screen extends { assertActive(): void }>(input: {
   current(): MeetingToolContext;
   capture(plan: MeetingToolPlan): Promise<MediaStream>;
-  prepareScreen?(plan: MeetingToolPlan, stream: MediaStream): Promise<void>;
+  prepareScreen?(plan: MeetingToolPlan, stream: MediaStream): Promise<Screen | void>;
   stop(plan: MeetingToolPlan, assertActive: () => void, markStopped: () => void): Promise<{ accepted: boolean; blockedReason?: string | null }>;
-  start(plan: MeetingToolPlan, stream: MediaStream | undefined, assertActive: () => void, markStopped: () => void): Promise<boolean>;
+  start(plan: MeetingToolPlan, stream: MediaStream | undefined, assertActive: () => void, markStopped: () => void, screen: Screen | void): Promise<boolean>;
   changed(state: MeetingToolTransitionState): void;
   failed?(error: unknown, plan: MeetingToolPlan): void;
 }) {
@@ -160,33 +160,35 @@ export function createMeetingToolTransition(input: {
     if (running) return;
     running = true; const ticket = generation;
     let owned: MediaStream | undefined, transferred = false;
+    let screen: Screen | void = undefined;
     let stoppedPrevious = false;
     const markStopped = () => { stoppedPrevious = true; };
+    const assertActive = () => { check(plan, ticket); screen?.assertActive(); };
     try {
-      check(plan, ticket); checkPrevious(plan);
+      assertActive(); checkPrevious(plan);
       if (plan.intent.kind === "screen") {
         publish("capturing", plan);
         // No network await may precede this call from the user's click.
         owned = await input.capture(plan); captured = owned;
-        check(plan, ticket); checkPrevious(plan);
+        assertActive(); checkPrevious(plan);
         if (input.prepareScreen) {
-          publish("preparing", plan); check(plan, ticket);
-          await input.prepareScreen(plan, owned);
-          check(plan, ticket); checkPrevious(plan);
+          publish("preparing", plan); assertActive();
+          screen = await input.prepareScreen(plan, owned);
+          assertActive(); checkPrevious(plan);
         }
       }
       if (plan.replace && plan.intent.kind !== "document") {
-        publish("stopping", plan); check(plan, ticket); checkPrevious(plan);
-        const stopped = await input.stop(plan, () => check(plan, ticket), markStopped);
+        publish("stopping", plan); assertActive(); checkPrevious(plan);
+        const stopped = await input.stop(plan, assertActive, markStopped);
         if (!stopped.accepted) throw new MeetingToolTransitionError(["revision-mismatch", "missing-object", "object-surface-mismatch"].includes(stopped.blockedReason ?? "") ? "surface-changed" : "stop-unconfirmed");
         markStopped();
-        check(plan, ticket);
+        assertActive();
         if (input.current().surfaces?.[plan.surfaceId]?.activeObjectId) throw new MeetingToolTransitionError("surface-changed");
       }
-      publish("starting", plan); check(plan, ticket);
+      publish("starting", plan); assertActive();
       if (!plan.replace || plan.intent.kind === "document") checkPrevious(plan);
-      const started = await input.start(plan, owned, () => check(plan, ticket), markStopped);
-      if (!started) { check(plan, ticket); throw new MeetingToolTransitionError("start-unconfirmed"); }
+      const started = await input.start(plan, owned, assertActive, markStopped, screen);
+      if (!started) { assertActive(); throw new MeetingToolTransitionError("start-unconfirmed"); }
       // A successful owner has committed the operation and owns its lifecycle.
       // Later room changes must not turn that commit into a capture rollback.
       transferred = true;
@@ -217,7 +219,8 @@ export function createMeetingToolTransition(input: {
     if (!plan) return Promise.resolve();
     return execute(plan);
   }
-  return { request, confirm, sync, invalidate, cancel: () => invalidate("cancelled"),
+  const invalidateScreen = () => { if (state.plan?.intent.kind === "screen") invalidate(); };
+  return { request, confirm, sync, invalidate, invalidateScreen, cancel: () => invalidate("cancelled"),
     hasLocalCapture: () => Boolean(captured?.getTracks().some(track => track.readyState === "live")),
     busy: () => running, snapshot: () => state };
 }
