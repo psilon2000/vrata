@@ -8,6 +8,7 @@ import { createRoomIdentityCodec } from "@vrata/shared-types/identity-credential
 import { createRoomSessionV2Codec } from "@vrata/shared-types/room-session-v2";
 import { ROOM_ADMINISTRATOR_SCOPES } from "./integration-auth.js";
 import { IdentityStorageError } from "./identity/contracts.js";
+import { admitV2RoomSession } from "./identity/http-admission.js";
 import { readMediaScreenAuthority } from "./media-screen-service.js";
 import { mustEvictUserMedia } from "./media-source-permissions.js";
 import { exchangeRoomGrant } from "./room-grant-exchange.js";
@@ -405,6 +406,11 @@ test("room admin revocation: assignment-only visits, sessions and private delive
   const beforeTransfer = (await sessionControl(owner.body.sessionToken)).body.authorityRevision;
   assert.equal((await transferOwnership(independent.body.participantId, beforeTransfer, owner.body.sessionToken)).status, 200);
   assert.equal((await sessionControl(independent.body.sessionToken)).body.participant.isOwner, true);
+  const removeOwner = await call("POST", `${apiRoom}/participants/${owner.body.participantId}/remove`, {
+    token: sessionToken, body: { expectedRevision: beforeTransfer + 1 }
+  });
+  assert.equal(removeOwner.status, 403);
+  assert.equal((await sessionControl(owner.body.sessionToken)).body.authorityRevision, beforeTransfer + 1);
   assert.equal((await transferOwnership(owner.body.participantId, beforeTransfer + 1)).status, 200);
   assert.equal((await sessionControl(owner.body.sessionToken)).body.participant.isOwner, true);
   const independentAssignment = (await assign(secondSubject, 1)).body.assignment.assignmentId;
@@ -415,8 +421,25 @@ test("room admin revocation: assignment-only visits, sessions and private delive
 
   const pending = await entry(firstSubject, assignmentId);
   assert.equal(pending.status, 201);
-  const revokeFirst = await revoke(assignmentId, 2);
-  assert.equal(revokeFirst.status, 200, logs());
+  const resolveIdentity = storage.roomIdentities.resolve.bind(storage.roomIdentities);
+  let renewalReads = 0;
+  const renewing = t.mock.method(storage.roomIdentities, "resolve", async (proof: Parameters<typeof resolveIdentity>[0]) => {
+    const snapshot = await resolveIdentity(proof);
+    if (++renewalReads === 2) assert.equal((await revoke(assignmentId, 2)).status, 200, logs());
+    return snapshot;
+  });
+  try {
+    const result = await admitV2RoomSession({ storage, room: await storage.getRoom(roomId),
+      payload: { identityProtocolVersion: 2, roomId, identityCredential }, secret: stateSecret,
+      hashInvite: () => assert.fail("Renewal must not use an invite"),
+      release: () => assert.fail("Do not release refreshed credentials after revocation") });
+    assert.equal(renewalReads, 2);
+    assert.equal(result.status, 409);
+    assert.equal(result.body.identityCredential, undefined);
+    assert.equal(result.body.token, undefined);
+  } finally {
+    renewing.mock.restore();
+  }
   assert.equal((await verify(admitted.body)).status, 401);
   assert.equal((await command("lock", sessionToken, current.body.authorityRevision + 2)).status, 409);
   assert.equal((await renew(identityCredential)).status, 409);
@@ -438,7 +461,6 @@ test("room admin revocation: assignment-only visits, sessions and private delive
 
   const delayedVisit = await entry(secondSubject, independentAssignment);
   assert.equal(delayedVisit.status, 201);
-  const resolveIdentity = storage.roomIdentities.resolve.bind(storage.roomIdentities);
   const delayedResolve = t.mock.method(storage.roomIdentities, "resolve", async (proof: Parameters<typeof resolveIdentity>[0]) => {
     const snapshot = await resolveIdentity(proof);
     assert.equal(snapshot?.roomAdministratorAssignmentId, independentAssignment);

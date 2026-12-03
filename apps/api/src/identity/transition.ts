@@ -65,8 +65,12 @@ export function transitionIdentityAuthority(state: IdentityTransaction, actor: R
           || target.identityId === state.authority.ownerIdentityId) fail("identity_forbidden");
         state.authority.ownerIdentityId = target.identityId;
         break;
-      case "remove":
-        if (target.identityId === identity?.identityId || target.identityId === state.authority.ownerIdentityId) fail("identity_forbidden");
+      case "remove": {
+        const ownerSubject = state.managedAccess?.ownerSubject;
+        const managedOwner = delegated && ownerSubject && target.provenance.kind === "grant"
+          && "subject" in target.provenance && target.provenance.subject === ownerSubject;
+        if (target.identityId === identity?.identityId || target.identityId === state.authority.ownerIdentityId
+          || managedOwner) fail("identity_forbidden");
         if (command.reason !== undefined && typeof command.reason !== "string") fail("invalid_identity_input");
         if (!validCounter(target.authEpoch) || target.authEpoch === 2_147_483_647) fail("identity_not_active");
         target.authEpoch++; target.revokedAt = now;
@@ -75,6 +79,7 @@ export function transitionIdentityAuthority(state: IdentityTransaction, actor: R
         if (target.identityId === state.authority.presenterIdentityId) revokePresenter();
         for (const key of ["hostIdentityId", "ownerIdentityId"] as const) if (state.authority[key] === target.identityId) state.authority[key] = null;
         break;
+      }
     }
   }
   bumpAuthority(state);

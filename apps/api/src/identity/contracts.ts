@@ -159,6 +159,7 @@ export interface IdentitySelection { identityIds?: string[]; participantId?: str
 export interface IdentityManagedAccessWindow {
   status: string;
   cutoffMs: number;
+  ownerSubject?: string;
 }
 export interface IdentityTransaction {
   room: IdentityRoomBinding;

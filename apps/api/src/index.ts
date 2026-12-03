@@ -2555,7 +2555,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
           if (!room || getManagedAccessBlockReason(room)) {
             return effect.guard.roomAdministratorAssignmentId ? "administrator_denied" : "selection_changed";
           }
-          return scoped.markSurfaceChanges(input);
+          return scoped.markSurfaceChanges({ ...input, roomAdministratorAssignmentId: effect.guard.roomAdministratorAssignmentId });
         });
       }
       const room = await storage.getRoom(input.roomId);
@@ -3476,20 +3476,24 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         // Do not use a cached capability or call room-state from the identity transaction.
         const published = await readPublishedDocumentSurface(process.env.ROOM_STATE_INTERNAL_URL?.trim(), getInternalServiceHeaders(), roomId, surfaceId);
         if (!published) return json(response, 503, { error: "surface_guard_unavailable" });
-        const result = await audit.effect(() => runGuardedRoomEffect(storage, actor, room, permission, async scoped => {
+        const verified = v2SessionsByRequest.get(request);
+        const guardActor = actor.actorType === "room-session" && verified?.identity.provenance.kind === "managed-room-administrator"
+          ? { ...actor, roomAdministratorAssignmentId: verified.identity.provenance.assignmentId } : actor;
+        const result = await audit.effect(() => runGuardedRoomEffect(storage, guardActor, room, permission, async scoped => {
           await requireRoomDocumentMode(scoped, room, document.contentType);
           const current = await scoped.getRoom(roomId);
           if (!current) throw new RoomEffectNotFound("room_not_found");
           return scoped.applyDocumentSurfaceGuard({ roomId, documentId, surfaceId, actorId: actor.participantId ?? actor.actorId,
-            published, request: action, canRestore: candidate => isPresentableDocument(candidate) && roomAllowsDocument(current, candidate.contentType) });
+            published, request: action, roomAdministratorAssignmentId: guardActor.roomAdministratorAssignmentId,
+            canRestore: candidate => isPresentableDocument(candidate) && roomAllowsDocument(current, candidate.contentType) });
         }));
         if (result.kind === "missing") return json(response, 404, { error: "document_not_found" });
         if (result.kind === "changed") return json(response, 409, { error: "surface_guard_changed" });
         if (result.kind === "snapshot") {
           const { kind: _kind, ...binding } = result;
           const send = () => { json(response, 200, { version: 1, surfaceId, ...published, ...binding }); };
-          if (actor.roomAdministratorAssignmentId) {
-            await runGuardedRoomEffect(storage, actor, room, permission, async scoped => { scoped.releaseResponse(send); });
+          if (guardActor.roomAdministratorAssignmentId) {
+            await runGuardedRoomEffect(storage, guardActor, room, permission, async scoped => { scoped.releaseResponse(send); });
           } else send();
           return;
         }
@@ -4457,9 +4461,11 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         && !await storage.reserveIdentityAdmission({ originHash: identityAdmissionOriginHash(request), kind: "room" })) {
         return json(response, 429, { error: "room_access_denied", reason: "identity_rate_limited" });
       }
+      const release = (result: Awaited<ReturnType<typeof admitV2RoomSession>>) => { json(response, result.status, result.body); };
       const result = await admitV2RoomSession({ storage, room, payload: v2Payload,
-        bearer: getBearerToken(request), secret: getStateTokenSecret(), hashInvite: token => hashInviteToken(token) });
-      return json(response, result.status, result.body);
+        bearer: getBearerToken(request), secret: getStateTokenSecret(), hashInvite: token => hashInviteToken(token), release });
+      if (!response.headersSent) release(result);
+      return;
     }
     const ttlSeconds = Number.parseInt(process.env.STATE_TOKEN_TTL_SECONDS ?? "900", 10);
     const legacyRequest = parseLegacyStateTokenRequest(requestPayload);

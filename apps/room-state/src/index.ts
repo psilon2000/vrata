@@ -38,7 +38,7 @@ import { createRoomSessionV2Verifier, latestVerifiedRoomSession, latestVerifiedP
 import { createDocumentSurfaceGuard, guardedSelectAssignment, guardedStopBinding, SurfaceGuardUnavailable, SurfaceHandlerReplaced,
   SurfaceAdministratorDenied, SurfaceSelectionChanged, surfaceGuardInternalPath, type DelegatedSurfaceEffect } from "./document-surface-guard.js";
 
-import type { PresenceState } from "./schema.js";
+import { isAvatarReliableStatePayload, type AvatarReliableStatePayload, type PresenceState } from "./schema.js";
 import {
   applyRoomMediaPolicy,
   claimSeat,
@@ -58,18 +58,6 @@ import {
   type ParticipantAccessState,
   type RoomState
 } from "./state.js";
-
-interface AvatarReliableStatePayload {
-  participantId: string;
-  avatarId: string;
-  recipeVersion: 1;
-  inputMode: string;
-  seated: boolean;
-  seatId?: string;
-  muted: boolean;
-  audioActive: boolean;
-  updatedAt: string;
-}
 
 interface CompactPoseFramePayload {
   seq: number;
@@ -515,20 +503,6 @@ function isCompactPoseFramePayload(input: unknown): input is CompactPoseFramePay
     && typeof locomotion.mode === "number"
     && typeof locomotion.speed === "number"
     && typeof locomotion.angularVelocity === "number";
-}
-
-function isAvatarReliableStatePayload(input: unknown): input is AvatarReliableStatePayload {
-  if (!isObjectRecord(input)) {
-    return false;
-  }
-  return typeof input.participantId === "string"
-    && typeof input.avatarId === "string"
-    && input.recipeVersion === 1
-    && typeof input.inputMode === "string"
-    && typeof input.seated === "boolean"
-    && typeof input.muted === "boolean"
-    && typeof input.audioActive === "boolean"
-    && typeof input.updatedAt === "string";
 }
 
 function ensureRoom(server: RoomStateServer, roomId: string): RoomState {
@@ -1729,6 +1703,7 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
     if (v2) {
       authority.v2Connections.set(socket, { roomId, participantId });
       guardLegacySocket({ socket, roomId, onDenied, dispatch, captureAssignment: () => lastVerified?.roomAdministratorAssignmentId,
+        coalescePose: () => lastVerified?.roomAdministratorAdmission === true,
         // Reuse the bounded ordered socket bridge; v2 authorization is checked
         // against the real floor AND fresh API authority before every effect.
         readPolicy: async () => {

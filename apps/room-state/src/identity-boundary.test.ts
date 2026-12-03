@@ -112,6 +112,40 @@ test("commands preserve order across revalidation and do not run after disconnec
   await tick(); assert.equal(executed.length, 2);
 });
 
+test("slow admission checks coalesce queued pose snapshots without delaying commands behind obsolete updates", async () => {
+  const socket = new Socket();
+  const first = deferred<void>();
+  const executed: string[] = [];
+  guardLegacySocket({
+    socket: asSocket(socket), roomId: "room", readPolicy: async () => legacy,
+    admit() {}, captureAssignment: () => "assignment", coalescePose: () => true,
+    async dispatch(raw) {
+      const payload = JSON.parse(String(raw));
+      executed.push(payload.participant?.seq ?? payload.reliableState?.avatarId ?? payload.type);
+      if (executed.length === 1) await first.promise;
+    }
+  });
+  const send = (payload: object) => socket.emit("message", Buffer.from(JSON.stringify(payload)));
+  const pose = (seq: number) => {
+    send({ type: "participant_update", participant: { seq, rootTransform: { x: seq, y: 0, z: 0 } } });
+    send({ type: "avatar_reliable_state", reliableState: { participantId: "member", avatarId: `avatar-${seq}`,
+      recipeVersion: 1, inputMode: "desktop", seated: false, muted: false, audioActive: true, updatedAt: new Date(0).toISOString() } });
+    socket.incoming("avatar_pose_preview");
+  };
+  try {
+    await tick();
+    for (let seq = 0; seq < 200; seq++) pose(seq);
+    socket.incoming("seat_claim");
+    send({ type: "participant_update", participant: { displayName: "Changed name" } });
+    for (let seq = 200; seq < 400; seq++) pose(seq);
+    assert.equal(socket.readyState, socket.OPEN);
+    first.resolve();
+    await tick();
+    assert.deepEqual(executed, [0, 199, "avatar-199", "avatar_pose_preview", "seat_claim",
+      "participant_update", 399, "avatar-399", "avatar_pose_preview"]);
+  } finally { first.resolve(); socket.close(); }
+});
+
 test("a command samples authority after an earlier in-flight poll", { timeout: 2000 }, async () => {
   const socket = new Socket(), polling = deferred<void>(), pending = deferred<IdentityProtocolPolicy>();
   const executed = deferred<number>();

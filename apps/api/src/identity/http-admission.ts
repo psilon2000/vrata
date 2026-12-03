@@ -37,6 +37,7 @@ export async function admitV2RoomSession(input: {
   secret: string;
   hashInvite(token: string): string;
   now?: () => number;
+  release?(result: V2AdmissionResult): void;
 }): Promise<V2AdmissionResult> {
   const payload = input.payload;
   if (payload?.identityProtocolVersion !== 2) return deny(426, "identity_upgrade_required");
@@ -52,8 +53,9 @@ export async function admitV2RoomSession(input: {
   const now = input.now ?? Date.now;
   const alternateKey = input.room.managed?.kind === "custom" && payload.identityCredential !== undefined
     ? managedRoomAdministratorKey(input.secret) : undefined;
-  const secret = alternateKey && createRoomIdentityCodec(alternateKey).verify(payload.identityCredential, scope, Math.floor(now() / 1000))
-    ? alternateKey : input.secret;
+  const administratorProof = alternateKey
+    ? createRoomIdentityCodec(alternateKey).verify(payload.identityCredential, scope, Math.floor(now() / 1000)) : null;
+  const secret = administratorProof && alternateKey ? alternateKey : input.secret;
   const service = createRoomIdentityService(input.storage.roomIdentities, secret, now,
     { identityLifetimeSeconds: 86_400, sessionLifetimeSeconds: V2_ROOM_SESSION_LIFETIME_SECONDS,
       ...(cutoffMs === null ? {} : { sessionDeadlineSeconds: Math.floor(cutoffMs / 1000) }) });
@@ -88,7 +90,7 @@ export async function admitV2RoomSession(input: {
       return { status: 403, body: { error: "room_access_denied", reason: "grant_revoked" } };
     }
     const session = await service.issueSession(issued.credential, scope);
-    return { status: 200, body: {
+    const result: V2AdmissionResult = { status: 200, body: {
       identityProtocolVersion: 2, participantId: issued.identity.participantId,
       identityCredential: issued.credential, token: session.sessionToken, sessionId: session.sessionId,
       expiresInSeconds: session.expiresInSeconds, role: session.role, isOwner: session.isOwner,
@@ -97,6 +99,18 @@ export async function admitV2RoomSession(input: {
       authorityRevision: session.authority.revision,
       ...participantAccessProjection(session.role, session.permissions, isPrivateGuestIdentity(input.room, issued.identity.provenance))
     } };
+    if (issued.identity.provenance.kind === "managed-room-administrator") {
+      if (!administratorProof || !session.roomAdministratorAssignmentId) throw new IdentityStorageError("identity_not_active");
+      // Renewal is only usable if the original admission still holds at response release.
+      return await input.storage.withRoomIdentityEffect({ ...session.identity, permission: "room.join",
+        roomAdministratorAssignmentId: issued.identity.provenance.assignmentId,
+        expiresAtSeconds: Math.min(administratorProof.expiresAtSeconds, session.expiresAtSeconds),
+        expectedRole: session.role, expectedIsOwner: session.isOwner }, async scoped => {
+        scoped.releaseResponse(() => input.release?.(result));
+        return result;
+      });
+    }
+    return result;
   } catch (error) {
     if (!(error instanceof IdentityStorageError)) throw error;
     if (error.code === "waiting_room_pending") return { status: 202, body: { error: "room_access_denied", reason: "waiting_room_pending" } };

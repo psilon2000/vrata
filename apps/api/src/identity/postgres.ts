@@ -123,7 +123,7 @@ async function load(client: PoolClient, scope: RoomIdentityScope, selection: Ide
   // Access settings can change independently of that lock.
   const checkManagedAccess = managedCustom && selection.checkManagedAccess && (selection.roomAdministrators || assignmentOnly);
   const managedAccess = checkManagedAccess
-    ? (await client.query<{ status: string; cutoff: Date }>(`select status, access_until + grace_seconds * interval '1 second' as cutoff
+    ? (await client.query<{ status: string; cutoff: Date; owner_subject: string | null }>(`select status, owner_subject, access_until + grace_seconds * interval '1 second' as cutoff
         from integration_rooms where room_id=$1 and tenant_id=$2 for share`, [scope.roomId, scope.tenantId])).rows[0]
     : undefined;
   if (checkManagedAccess && !managedAccess) throw new IdentityStorageError("room_blocked");
@@ -153,7 +153,8 @@ async function load(client: PoolClient, scope: RoomIdentityScope, selection: Ide
     authority: authority ? { tenantId: authority.tenant_id, roomId: authority.room_id, revision: authority.revision, lifecycle: authority.lifecycle,
       hostIdentityId: authority.host_identity_id, ownerIdentityId: authority.owner_identity_id, presenterIdentityId: authority.presenter_identity_id } : emptyIdentityAuthority(scope, room.session_control),
     identities, roomAdministratorAssignments, roomAdministratorRevision, managedAdministratorAdmission,
-    managedAccess: managedAccess ? { status: managedAccess.status, cutoffMs: managedAccess.cutoff.getTime() } : undefined,
+    managedAccess: managedAccess ? { status: managedAccess.status, cutoffMs: managedAccess.cutoff.getTime(),
+      ownerSubject: managedAccess.owner_subject ?? undefined } : undefined,
     identityCount, recovery, invite: rawInvite ? mapRoomInviteRow(rawInvite) : null,
     pending, waitingRequest: rawWaiting ? mapWaitingRoomRequestRow(rawWaiting) : null, waitingRequestNew: false,
     pendingCapacity: open ? { room: open.room, invite: open.invite, lifetimeRoom: open.lifetime_room } : null
