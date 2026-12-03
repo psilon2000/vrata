@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
-import { getRoomPermissions, roomAllowsMediaObject, type MediaObjectInstance } from "@vrata/shared-types";
+import { getRoomPermissions, roomAdministratorResourcePermissions, roomAllowsMediaObject, type MediaObjectInstance } from "@vrata/shared-types";
 import { createDocumentSurfaceTransaction, DocumentSurfaceFailure, isDocumentSurfaceType } from "../document-surface-transaction.js";
 import type { DocumentSurfaceWrite } from "../document-surface-guard.js";
 import { sameSurfaceObject, surfaceObjectAddress } from "../meeting/meeting-surface-object.js";
@@ -407,14 +407,20 @@ for (const stage of ["capture-downgrade", "capture-reconnect", "base-downgrade",
   });
 }
 
-for (const change of ["surface", "downgrade", "revoked", "session", "media-policy"] as const) {
-  test(`a document Stop receipt only fences unlink by the original room session and authority (${change})`, async () => {
+for (const [mode, change] of [
+  ["replacement", "surface"], ["replacement", "downgrade"], ["replacement", "revoked"],
+  ["replacement", "session"], ["replacement", "media-policy"],
+  ["manual", "media-policy"], ["manual", "revoked"], ["manual", "session"], ["manual", "assignment"]
+] as const) {
+  test(`a document Stop receipt only fences unlink by the original room session and authority (${mode}, ${change})`, async () => {
     const f = fixture(), ctx = f.context, sent = deferred(), receipt = deferred();
     const document = { ...makeDocument("pdf"), linkedSurfaceId: "screen" };
     const object = makeObject("pdf", document.documentId);
     const previous = { ...object, surfaceId: "screen", state: { ...object.state, checksum: document.checksum } };
     let active: MediaObjectInstance | null = previous;
+    let administratorRevision = change === "assignment" ? 1 : null;
     const writes: DocumentSurfaceWrite[] = [];
+    const reports: string[] = [];
     const video = { readyState: "live", stop() { this.readyState = "ended"; } };
     const surface = { surfaceId: "screen", visible: true, allowedObjectTypes: ["pdf-presentation", "screen-share"] };
     ctx.documentSurfaceTransaction = createDocumentSurfaceTransaction({
@@ -431,18 +437,13 @@ for (const change of ["surface", "downgrade", "revoked", "session", "media-polic
           return { version: 1, binding: "unlinked", assignment: "new", document: { ...document, linkedSurfaceId: null }, restored: null };
         }
       },
-      stopObject: async address => {
-        sent.resolve();
-        await receipt.promise;
-        active = null;
-        return accepted({ ...address, commandId: "receipt" });
-      }
+      stopObject: (address, reason, commandId) => ctx.stopAddressedObject(address, reason, commandId)
     });
     Object.assign(ctx, {
       roomId: "room", participantId: "self", roomStateConnectionGeneration: 1, roomStateClient: { socket: { OPEN: 1, readyState: 1 } },
       roomStateConnected: true, roomStateOccupancySeen: true, surfaceStopRevisionSupported: true,
       roomStateRenewal: { expired: () => false, sync() {} }, authorityRevision: () => 1,
-      roomAdministratorAuthorityKey: () => null, roomDocumentsEnabled: () => true,
+      roomAdministratorAuthorityKey: () => administratorRevision, roomDocumentsEnabled: () => true,
       roomMediaPolicy: { revision: 1, modes: { whiteboard: true, remoteBrowser: true, pdf: true, video: true } },
       runtimeFlags: { screenShare: true }, browserMediaCapabilities: { screenShare: { supported: true } },
       roomAllowsMediaObject, whiteboardResumeSupported: false, renderer: { xr: { isPresenting: false } },
@@ -453,6 +454,17 @@ for (const change of ["surface", "downgrade", "revoked", "session", "media-polic
       SCREEN_SHARE_OBJECT_TYPE: "screen-share", REMOTE_BROWSER_OBJECT_TYPE: "remote-browser",
       hasRoomPermission: (permissions: string[], permission: string) => permissions.includes(permission),
       canPresentDocuments: () => ctx.debugState.access.permissions.includes("document.present"),
+      pendingShowStops: new Set(), unconfirmedSurfaceStops: new Map(), getMediaSurfaceLabel: () => "Screen",
+      meetingActiveShows: { sync() {}, report: (code: string) => reports.push(code) }, syncMediaObjectsDebugState() {},
+      mediaSurfaceCommands: {
+        async stopObject(objectId: string, surfaceId: string, reason: string, revision: number) {
+          assert.equal(reason, "document-stop");
+          sent.resolve();
+          await receipt.promise;
+          active = null;
+          return accepted({ objectId, surfaceId, revision, commandId: "receipt" });
+        }
+      },
       activeMediaObjectForSurface: () => active, captureScreenShareStream: async () => ({
         getTracks: () => [video], getVideoTracks: () => [video] }),
       shouldPublishMediaSurfaceAudio: () => false, ensureMediaRoom: async () => { ctx.livekitRoom = { state: "connected" }; return ctx.livekitRoom; },
@@ -460,13 +472,26 @@ for (const change of ["surface", "downgrade", "revoked", "session", "media-polic
       meetingToolUi: { render() {} }, renderDocumentsUi() {}, syncMediaCapabilityControls() {}, syncWhiteboardControls() {},
       syncMarkdownBoardControls() {}, stopShareButton: {}, canStopLocalScreenShare: () => false, reconcileMediaRoomIdleDisconnect() {}
     });
-    ctx.debugState.access.permissions = getRoomPermissions("host");
-    ctx.hasStopAuthority = load("hasStopAuthority", ctx, ["hasStopTransport", "hasStopPermission", "screenShareStopSession", "showSession"]);
+    ctx.debugState.access.permissions = change === "assignment"
+      ? [...getRoomPermissions("member"), ...roomAdministratorResourcePermissions] : getRoomPermissions("host");
+    ctx.stopAddressedObject = load("stopAddressedObject", ctx, [
+      "canStopOnServer", "localShowEntry", "releaseLocalShow",
+      "hasStopAuthority", "hasStopTransport", "hasStopPermission", "screenShareStopSession", "showSession"
+    ]);
+    ctx.createDocumentUnlinkCheck = load("createDocumentUnlinkCheck", ctx);
     load<() => void>("initializeMeetingTools", ctx)();
     const runtime: ReturnType<typeof createMeetingToolTransition> = ctx.meetingTools;
-    await runtime.request({ kind: "screen" });
-    const attempt = runtime.confirm();
-    await Promise.race([sent.promise, attempt.then(() => assert.fail(`Stop was not sent: ${runtime.snapshot().message}`))]);
+    const manual = mode === "manual";
+    let attempt: Promise<void>;
+    if (manual) {
+      const stop = load<(address: ReturnType<typeof surfaceObjectAddress> & { session: string }, ownOnly: boolean) => Promise<void>>(
+        "stopMeetingShow", ctx, ["canStopMeetingShow"]);
+      attempt = stop({ ...surfaceObjectAddress(previous), session: ctx.showSession() }, false);
+    } else {
+      await runtime.request({ kind: "screen" });
+      attempt = runtime.confirm();
+    }
+    await Promise.race([sent.promise, attempt.then(() => assert.fail(`Stop was not sent: ${reports.at(-1) ?? runtime.snapshot().message}`))]);
     assert.ok(active);
     if (change === "surface") {
       ctx.selectedMediaSurfaceId = "wall";
@@ -475,16 +500,21 @@ for (const change of ["surface", "downgrade", "revoked", "session", "media-polic
     } else if (change === "media-policy") {
       ctx.roomMediaPolicy = { revision: 2, modes: { ...ctx.roomMediaPolicy.modes, remoteBrowser: false } };
       runtime.sync();
-    } else runtime.invalidateScreen();
+    } else if (!manual) runtime.invalidateScreen();
     if (change === "revoked") ctx.debugState.access.permissions = ctx.debugState.access.permissions.filter((permission: string) => permission !== "document.present");
     if (change === "session") ctx.roomStateConnectionGeneration++;
+    if (change === "assignment") administratorRevision = 2;
     receipt.resolve();
     await attempt;
     assert.equal(active, null);
-    assert.equal(video.readyState, "ended");
-    assert.equal(runtime.snapshot().afterStop, true);
     const canUnlink = change === "surface" || change === "downgrade" || change === "media-policy";
-    assert.equal(runtime.snapshot().message, canUnlink ? "context-changed" : "stopped-binding-unconfirmed");
+    if (manual) {
+      assert.deepEqual(reports, [canUnlink ? "show-stopped" : "stopped-binding-unconfirmed"]);
+    } else {
+      assert.equal(video.readyState, "ended");
+      assert.equal(runtime.snapshot().afterStop, true);
+      assert.equal(runtime.snapshot().message, canUnlink ? "context-changed" : "stopped-binding-unconfirmed");
+    }
     assert.deepEqual(writes, canUnlink
       ? [{ action: "unlink", generation: "2", stamp: "stamp", binding: "binding", assignment: "original", stopCommandId: "receipt" }] : []);
   });

@@ -4869,6 +4869,15 @@ function hasStopAuthority(object: SurfaceObjectAddress): boolean {
   return hasStopTransport() && screenShareStopSession() !== null && hasStopPermission(object);
 }
 
+function createDocumentUnlinkCheck(address: SurfaceObjectAddress, session = showSession()): () => void {
+  const administratorAuthority = roomAdministratorAuthorityKey();
+  return () => {
+    if (session !== showSession() || administratorAuthority !== roomAdministratorAuthorityKey() || !hasStopAuthority(address)) {
+      throw new DocumentSurfaceFailure("surface-changed");
+    }
+  };
+}
+
 function canStopOnServer(object: SurfaceObjectAddress): boolean {
   const uncertain = unconfirmedSurfaceStops.get(object.surfaceId);
   return surfaceStopRevisionSupported && hasStopAuthority(object)
@@ -4922,8 +4931,9 @@ async function stopMeetingShow(address: ShowAddress, ownOnly = true): Promise<vo
       if (releasedLocal) meetingActiveShows?.report("capture-local-only", label, session);
       return;
     }
-    if (isDocumentSurfaceType(address.type)) await documentSurfaceTransaction.stopAndUnlink(object, check);
-    else {
+    if (isDocumentSurfaceType(address.type)) {
+      await documentSurfaceTransaction.stopAndUnlink(object, check, undefined, createDocumentUnlinkCheck(address, session));
+    } else {
       const stopped = await stopAddressedObject(address, "show-stop").catch(() => {
         if (releasedLocal && cleanupSession && cleanupSession === screenShareStopSession() && hasStopPermission(address)) {
           deferredScreenShareStops.enqueue(address.objectId, surfaceId, { failedConnection: session, requireRevision: true });
@@ -5009,14 +5019,8 @@ function initializeMeetingTools(): void {
       const object = activeMediaObjectForSurface(plan.surfaceId);
       if (!object || !sameSurfaceObject(previous, object)) throw new MeetingToolTransitionError("surface-changed");
       if (isDocumentSurfaceType(object.type)) {
-        const session = showSession();
-        const administratorAuthority = roomAdministratorAuthorityKey();
         // A confirmed Stop can finish unlinking after the replacement is cancelled.
-        await documentSurfaceTransaction.stopAndUnlink(object, check, markStopped, () => {
-          if (session !== showSession() || administratorAuthority !== roomAdministratorAuthorityKey() || !hasStopAuthority(previous)) {
-            throw new DocumentSurfaceFailure("surface-changed");
-          }
-        });
+        await documentSurfaceTransaction.stopAndUnlink(object, check, markStopped, createDocumentUnlinkCheck(previous));
         return { accepted: true };
       }
       return stopAddressedObject(previous, "meeting-replace").catch(() => { throw new MeetingToolTransitionError("stop-unconfirmed"); });
