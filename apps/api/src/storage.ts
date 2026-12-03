@@ -1429,10 +1429,6 @@ export class PostgresStorage implements Storage {
         : "select 1 from rooms where tenant_id=$1 and room_id=$2 for share",
         [guard.tenantId, guard.roomId]);
       if (!room.rowCount) throw new IdentityStorageError("room_not_found");
-      if (guard.roomAdministratorAssignmentId) {
-        // The managed access window can change without updating the parent room.
-        await client.query("select 1 from integration_rooms where room_id=$1 for share", [guard.roomId]);
-      }
       if (guard.media) {
         // The locked row's generation; then policy FOR SHARE (rooms before policy, as in every
         // fence), so a concurrent codec raise waits for this release or refuses it afterwards.

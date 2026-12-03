@@ -63,6 +63,7 @@ export interface RoomMediaParticipantState {
   readonly epoch: number;
   /** False after revocation or public removal. */
   readonly active: boolean;
+  readonly roomAdministratorAdmission?: true;
 }
 
 export interface RoomScreenSourceAuthority {
@@ -154,7 +155,11 @@ export interface RoomIdentityStorage {
   redeemRecovery(scope: RoomIdentityScope, recoveryId: string, secretHash: string): Promise<RoomIdentityRecord>;
 }
 
-export interface IdentitySelection { identityIds?: string[]; participantId?: string; participantIds?: readonly string[]; accountSubject?: string; managedAdministratorAssignmentId?: string; recoveryId?: string; inviteTokenHash?: string; pendingId?: string; admissionCount?: boolean; screenPublishers?: boolean; authoritySlots?: boolean; roomAdministrators?: boolean; roomAdministratorRevision?: boolean; administratorTargets?: boolean }
+export interface IdentitySelection { identityIds?: string[]; participantId?: string; participantIds?: readonly string[]; accountSubject?: string; managedAdministratorAssignmentId?: string; recoveryId?: string; inviteTokenHash?: string; pendingId?: string; admissionCount?: boolean; screenPublishers?: boolean; authoritySlots?: boolean; roomAdministrators?: boolean; roomAdministratorRevision?: boolean; administratorTargets?: boolean; checkManagedAccess?: boolean }
+export interface IdentityManagedAccessWindow {
+  status: string;
+  cutoffMs: number;
+}
 export interface IdentityTransaction {
   room: IdentityRoomBinding;
   /** Volatile row/object observation token, not a credential or durable room incarnation. */
@@ -167,7 +172,7 @@ export interface IdentityTransaction {
   /** Active room assignments for the selected identities, from the same snapshot. */
   roomAdministratorAssignments?: ReadonlyMap<string, string>;
   roomAdministratorRevision?: number;
-  managedCustom?: boolean;
+  managedAccess?: IdentityManagedAccessWindow;
   managedAdministratorAdmission?: boolean;
   identityCount: number | null;
   recovery: RoomIdentityRecovery | null;

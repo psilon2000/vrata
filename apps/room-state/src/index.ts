@@ -1442,6 +1442,12 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
       tenantId: lastVerified.tenantId, identityId: lastVerified.identityId,
       authEpoch: lastVerified.authEpoch, expiresAtSeconds: lastVerified.expiresAtSeconds
     } : { legacyRole: access?.role ?? "guest" as const };
+    const assignmentAdmissionEffect = (verified: VerifiedRoomSessionV2 | null): DelegatedSurfaceEffect | undefined => {
+      if (!verified?.roomAdministratorAdmission || !verified.roomAdministratorAssignmentId) return undefined;
+      const { tenantId, identityId, authEpoch, expiresAtSeconds, roomAdministratorAssignmentId } = verified;
+      return { actorId: participantId, permission: "room.join",
+        authority: { tenantId, identityId, authEpoch, expiresAtSeconds, roomAdministratorAssignmentId } };
+    };
     const dispatch = async (raw: RawData, receivedAssignmentId?: string) => {
       try {
         const payload = JSON.parse(String(raw)) as {
@@ -1479,7 +1485,11 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           relayAvatarPoseFrame(authority, roomId, participantId, payload.poseFrame);
           return;
         }
-        if (handleSeatCommand(authority, roomId, participantId, payload, message => sendToSocket(socket, message))) {
+        if (payload.type === "seat_claim" || payload.type === "seat_release") {
+          const apply = () => handleSeatCommand(authority, roomId, participantId, payload, message => sendToSocket(socket, message));
+          const admission = assignmentAdmissionEffect(lastVerified);
+          if (admission) await guardedMutation(roomId, room => room, apply, { alive, delegatedEffect: () => admission });
+          else apply();
           return;
         }
         const verified = lastVerified;
@@ -1670,6 +1680,10 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           return;
         }
       } catch (error) {
+        if (error instanceof SurfaceAdministratorDenied) {
+          socket.close(1008, "invalid_session_token");
+          return;
+        }
         if (error instanceof SurfaceHandlerReplaced) {
           socket.close(1012, "room_state_replaced");
           return;
@@ -1692,6 +1706,7 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
     const onDenied = (event: { code: number; reason: string; queuedMessages: number; queuedBytes: number; errorKind?: string }) =>
       logEvent({ service: "room-state", event: "identity_boundary_denied", roomId, participantId, ...event });
     const admit = async (admittedAccess: ParticipantAccessState) => {
+      const admission = assignmentAdmissionEffect(lastVerified);
       try {
         await guardedMutation(roomId, previous => {
           const room = participantTemplateRoom(roomOrDefault(previous, roomId), roomId, admittedAccess);
@@ -1699,8 +1714,9 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           return joinRoom(room, participantId, latest ? { ...admittedAccess, role: latest.role, permissions: [...latest.permissions],
             canKeepScreenShare: !!latest.roomAdministratorAssignmentId } : admittedAccess);
         }, () => connectParticipant(authority, roomId, participantId, socket, admittedAccess),
-        { alive: () => socket.readyState === socket.OPEN });
+        { alive: () => socket.readyState === socket.OPEN, delegatedEffect: admission ? () => admission : undefined });
       } catch (error) {
+        if (error instanceof SurfaceAdministratorDenied) throw new SocketAuthorityError(1008, "invalid_session_token");
         if (error instanceof SurfaceHandlerReplaced) throw new SocketAuthorityError(1012, "room_state_replaced");
         if (error instanceof SurfaceGuardUnavailable) throw new SocketAuthorityError(1013, "surface_guard_unavailable");
         throw error;

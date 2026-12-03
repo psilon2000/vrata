@@ -54,7 +54,8 @@ test("the personal-room owner can grant, revoke live and revoke after the admini
     for (const action of ["assign-room-administrator", "revoke-room-administrator", "transfer-owner", "remove-participant"] as const) {
       await expect(personAction(member, ownerId, action)).toHaveCount(0);
     }
-    await expect(personAction(member, memberId, "grant-presenter")).toHaveCount(1);
+    await expect(personAction(member, memberId, "grant-presenter")).toHaveCount(0);
+    await expect(personAction(member, memberId, "transfer-host")).toHaveCount(0);
     await openMeetingPanel(member, "room");
     const locked = member.waitForResponse(response => new URL(response.url()).pathname === `${resource}/session-control/lock`);
     void locked.catch(() => undefined);

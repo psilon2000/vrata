@@ -389,6 +389,7 @@ export function createRoomIdentityStorage(persistence: IdentityPersistence, now 
       return persistence.transact(scope, {
         identityIds: actor?.actorType === "room-session" ? [actor.proof.identityId] : [],
         participantId: command && "targetParticipantId" in command ? command.targetParticipantId : undefined,
+        checkManagedAccess: actor?.actorType === "room-session",
         roomAdministrators: actor?.actorType === "room-session" && (actor.roomAdministratorAssignmentId !== undefined || command?.type === "remove")
       }, state => {
         transitionIdentityAuthority(state, actor, expectedRevision, command, timestamp());

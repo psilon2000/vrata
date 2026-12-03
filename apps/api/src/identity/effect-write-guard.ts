@@ -1,6 +1,6 @@
 import { getRoomPermissions, hasRoomPermission, isRoomPermission, isRoomRole, roomAdministratorResourcePermissions, type RoomPermission, type RoomRole } from "@vrata/shared-types";
-import { activeIdentity, assertActorSession, assertRoomActive } from "./authority.js";
-import { IdentityStorageError, type IdentityTransaction, type RoomIdentityProof } from "./contracts.js";
+import { activeIdentity, assertActorSession, assertManagedAccessWindow, assertRoomActive } from "./authority.js";
+import { IdentityStorageError, type IdentityManagedAccessWindow, type IdentityTransaction, type RoomIdentityProof } from "./contracts.js";
 import { assertRoomAdministratorPin } from "./room-administrators.js";
 
 export interface RoomEffectGuard extends RoomIdentityProof {
@@ -47,7 +47,8 @@ export function assertMediaGrantPin(pin: MediaGrantPin | undefined,
 }
 
 /** Valid only while the callback holds its room fence; never cache this actor. */
-export type RoomEffectActor = { identity: RoomIdentityProof; role: RoomRole; permissions: RoomPermission[]; isOwner: boolean; roomAdministratorAssignmentId?: string };
+export type RoomEffectActor = { identity: RoomIdentityProof; role: RoomRole; permissions: RoomPermission[]; isOwner: boolean;
+  roomAdministratorAssignmentId?: string; managedAccess?: IdentityManagedAccessWindow };
 
 export function assertCurrentEffect(guard: RoomEffectGuard, current: RoomEffectActor | null,
   nowMs = Date.now()): RoomEffectActor {
@@ -64,6 +65,7 @@ export function assertCurrentEffect(guard: RoomEffectGuard, current: RoomEffectA
     throw new IdentityStorageError("identity_not_active");
   }
   assertActorSession({ actorType: "room-session", proof: guard, expiresAtSeconds: guard.expiresAtSeconds }, nowMs);
+  assertManagedAccessWindow(current.managedAccess, nowMs);
   // Drift from the pinned proof is recoverable, unlike a missing permission.
   if (guard.expectedRole !== undefined && current.role !== guard.expectedRole
     || guard.expectedIsOwner !== undefined && current.isOwner !== guard.expectedIsOwner) {
@@ -89,5 +91,6 @@ export function assertMemoryEffect(state: IdentityTransaction, guard: RoomEffect
     : state.authority.presenterIdentityId === identity.identityId ? "presenter" : identity.baseRole;
   return assertCurrentEffect(guard, { identity, role,
     permissions: getRoomPermissions(role), isOwner: state.authority.ownerIdentityId === identity.identityId,
+    managedAccess: state.managedAccess,
     roomAdministratorAssignmentId: state.roomAdministratorAssignments?.get(identity.identityId) }, nowMs);
 }

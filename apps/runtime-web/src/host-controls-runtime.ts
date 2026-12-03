@@ -189,6 +189,8 @@ export function createHostControlsRuntime(context: HostControlsContext) {
     if (!state || !canManageHostControls() || state.endedAt || hostControlActionInFlight || !context.roomStateAccessToken) return false;
     const self = context.participantId;
     const present = target !== null && presenceSource(target) !== null;
+    const mayGiveRole = !(target && isRoomAdministrator && context.debugState.access.role !== "host"
+      && !context.debugState.personalRoom.isOwner && (target === self || blockedRemovalTargets.has(target)));
     switch (action) {
       case "lock": return !state.lockedAt;
       case "unlock": return Boolean(state.lockedAt);
@@ -196,13 +198,13 @@ export function createHostControlsRuntime(context: HostControlsContext) {
       case "remove-participant": return present && target !== self
         && (context.activeIdentityProtocolVersion !== 2 || target !== context.debugState.personalRoom.ownerParticipantId
           && !blockedRemovalTargets.has(target));
-      case "transfer-host": return present && target !== state.hostParticipantId;
+      case "transfer-host": return present && mayGiveRole && target !== state.hostParticipantId;
       case "transfer-owner":
         return canTransferRoomOwnership({ controlsVisible: ownerTransferAvailable, identityProtocolVersion: context.activeIdentityProtocolVersion,
           roomType: context.debugState.personalRoom.roomType, isOwner: context.debugState.personalRoom.isOwner,
           selectedParticipantId: target ?? "", localParticipantId: self, selectedIsPresent: present,
           authorityRevision: latestIdentityAuthorityRevision, actionInFlight: false });
-      case "grant-presenter": return present && target !== state.presenterParticipantId
+      case "grant-presenter": return present && mayGiveRole && target !== state.presenterParticipantId
         && (context.activeIdentityProtocolVersion !== 2 || target !== state.hostParticipantId);
       case "revoke-presenter": return target !== null && target === state.presenterParticipantId;
       case "assign-room-administrator": {

@@ -29,8 +29,13 @@ export async function readMediaScreenAuthority(storage: Storage, roomId: string,
   const room = await storage.getRoom(roomId);
   if (!room) return { tenantId: null, authority: null, accessEpoch: null };
   // A portal-managed room has one native room per access epoch; any other epoch is a retired generation.
-  const authority = await storage.roomIdentities.screenSourceAuthority(room, participantIds);
-  return { tenantId: room.tenantId, authority: authority && !delegatedScreenSharing ? { ...authority, screenAdministratorAssignments: undefined } : authority,
+  let authority = await storage.roomIdentities.screenSourceAuthority(room, participantIds);
+  if (authority && !delegatedScreenSharing) {
+    const participants = authority.participants && Object.fromEntries(Object.entries(authority.participants)
+      .map(([id, state]) => [id, state.roomAdministratorAdmission ? { ...state, active: false } : state]));
+    authority = { ...authority, screenAdministratorAssignments: undefined, participants };
+  }
+  return { tenantId: room.tenantId, authority,
     accessEpoch: room.managed?.accessEpoch ?? null };
 }
 

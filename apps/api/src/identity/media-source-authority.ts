@@ -39,7 +39,8 @@ export function projectScreenSourceAuthority(state: IdentityTransaction, partici
     participants = Object.fromEntries([...new Set(participantIds)].sort().flatMap(participantId => {
       const identity = byParticipant.get(participantId);
       return identity ? [[participantId, Object.freeze({ epoch: identity.authEpoch,
-        active: identityIsActive(state, identity) })]] : [];
+        active: identityIsActive(state, identity),
+        ...(identity.provenance.kind === "managed-room-administrator" ? { roomAdministratorAdmission: true as const } : {}) })]] : [];
     }));
   }
   return Object.freeze({ revision: state.authority.revision, roomActive, roomEnded: state.authority.lifecycle.endedAt != null,

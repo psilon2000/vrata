@@ -1,4 +1,4 @@
-import { activeIdentity, assertActorSession, assertRoomActive, bumpAuthority, checkRevision, fail, portalGuest, validCounter, validId } from "./authority.js";
+import { activeIdentity, assertActorSession, assertManagedAccessWindow, assertRoomActive, bumpAuthority, checkRevision, fail, portalGuest, validCounter, validId } from "./authority.js";
 import type { IdentityTransaction, RoomIdentityActor, RoomIdentityCommand } from "./contracts.js";
 import { assertRoomAdministratorPin } from "./room-administrators.js";
 
@@ -15,6 +15,7 @@ export function transitionIdentityAuthority(state: IdentityTransaction, actor: R
   const personalOwner = state.room.roomType === "personal" && identity?.identityId === state.authority.ownerIdentityId;
   const delegated = actor?.actorType === "room-session" &&
     assertRoomAdministratorPin(actor.roomAdministratorAssignmentId, state.roomAdministratorAssignments?.get(actor.proof.identityId));
+  if (delegated || identity?.provenance.kind === "managed-room-administrator") assertManagedAccessWindow(state.managedAccess, Date.parse(now));
   if (delegated && command.type === "transfer-owner") fail("identity_forbidden");
   if (!admin && !delegated && identity?.identityId !== slot && !personalOwner) fail("identity_forbidden");
   if (command.type === "end" && state.room.roomType === "personal" && !admin && !personalOwner && !delegated) fail("identity_forbidden");
@@ -37,6 +38,8 @@ export function transitionIdentityAuthority(state: IdentityTransaction, actor: R
     const target = [...state.identities.values()].find(value => value.participantId === command.targetParticipantId);
     if (!target) fail("identity_not_active");
     activeIdentity(state, target);
+    if (delegated && (command.type === "grant-presenter" || command.type === "transfer-host")
+      && state.roomAdministratorAssignments?.has(target.identityId)) fail("identity_forbidden");
     switch (command.type) {
       case "grant-presenter":
         if (target.identityId === state.authority.hostIdentityId) fail("identity_forbidden");
@@ -55,7 +58,8 @@ export function transitionIdentityAuthority(state: IdentityTransaction, actor: R
         if (target.identityId === state.authority.presenterIdentityId) revokePresenter();
         break;
       case "transfer-owner":
-        if (state.room.roomType !== "personal" || state.managedCustom || target.identityId === state.authority.ownerIdentityId) fail("identity_forbidden");
+        if (state.room.roomType !== "personal" || target.provenance.kind === "managed-room-administrator"
+          || target.identityId === state.authority.ownerIdentityId) fail("identity_forbidden");
         state.authority.ownerIdentityId = target.identityId;
         break;
       case "remove":

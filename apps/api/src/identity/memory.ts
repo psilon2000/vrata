@@ -60,7 +60,7 @@ export function createMemoryRoomIdentities(getRoom: (roomId: string) => (Identit
     if (allAdministrators) for (const id of roomAdministratorAssignments?.keys() ?? []) selected.add(id);
     const roomAdministratorRevision = selection.roomAdministratorRevision && roomAdministratorAssignments
       ? administratorRosters.get(scope.roomId)?.revision ?? 0 : undefined;
-    return structuredClone({ room, roomObservationVersion, ...(mediaIncarnation ? { mediaIncarnation } : {}), minimumProtocol, managedCustom: room.managed?.kind === "custom",
+    return structuredClone({ room, roomObservationVersion, ...(mediaIncarnation ? { mediaIncarnation } : {}), minimumProtocol,
       roomAdministratorAssignments, roomAdministratorRevision, authority: authorities.get(scope.roomId) ?? emptyIdentityAuthority(scope, room.sessionControl), recovery, invite, pending, waitingRequest, waitingRequestNew: false, pendingCapacity,
       identityCount: selection.admissionCount ? identities.get(scope.roomId)?.size ?? 0 : null,
       identities: new Map([...(identities.get(scope.roomId) ?? new Map<string, RoomIdentityRecord>())].filter(([id, identity]) =>

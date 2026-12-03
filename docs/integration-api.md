@@ -134,7 +134,7 @@ Here `{room}` means `/integration/v1/tenants/{tenantId}/rooms/{roomId}`. All rou
 
 For example, after a settings read with revision `12` and assignment `b22f398d-ba88-4a2d-bb7c-ab7febddbad1`, the portal can queue `{"expectedRevision":12,"guestAccess":"invite","expectedAssignmentId":"b22f398d-ba88-4a2d-bb7c-ab7febddbad1"}`. With the same body and key a retry returns the saved result if still authorized. If the owner revokes that assignment and assigns the same account again before the retry, the old request returns `403 room_administrator_forbidden` and does not apply or expose the saved result.
 
-**Rolling back.** Disable the portal extension and drain delegated screen sharing as described in [Staging: rollback](deployment-staging.md#откат-после-включения-администраторов-комнат). The previous build ignores `VRATA_ROOM_ADMINISTRATOR_SCOPES`; the ordinary owner uses the unchanged key ring and entry flow. The previous build must refuse assignment-only grants and sessions. Keep assignment data and identity v2 through rollback; check that a revoked assignment stays revoked after restoring the candidate.
+**Rolling back.** Disable the portal extension and drain delegated screen sharing and assignment-only LiveKit connections as described in [Staging: rollback](deployment-staging.md#откат-после-включения-администраторов-комнат). The previous build ignores `VRATA_ROOM_ADMINISTRATOR_SCOPES`; the ordinary owner uses the unchanged key ring and entry flow. The previous build must refuse assignment-only grants and sessions. Keep assignment data and identity v2 through rollback; check that a revoked assignment stays revoked after restoring the candidate.
 
 ## Rules for managed rooms
 

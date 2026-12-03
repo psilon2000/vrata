@@ -136,8 +136,9 @@ test("room admin revocation: sockets fence applying commands and never rebase qu
   await once(server, "listening");
   const url = `ws://127.0.0.1:${(server.address() as { port: number }).port}?roomId=room`;
   const socket = new WebSocket(`${url}&participantId=actor&accessToken=rs2.fixture`);
+  let deniedAdmissionSocket: WebSocket | undefined;
   let assignmentOnlySocket: WebSocket | undefined;
-  const messages: Array<{ type: string; room?: { participants: { role: string; permissions: string[] }[];
+  const messages: Array<{ type: string; room?: { seatOccupancy: Record<string, string>; participants: { role: string; permissions: string[] }[];
     sceneEffectSwitches?: { switches: { id: string; enabled: boolean }[] } }; result?: {
     commandId: string; accepted: boolean; blockedReason?: string; objectId?: string; revision?: number
   } }> = [];
@@ -211,17 +212,38 @@ test("room admin revocation: sockets fence applying commands and never rebase qu
     send({ type: "surface_create_object", commandId: "second-board", objectType: "whiteboard", probeOnly: false });
     const secondBoard = await result("second-board");
     assert.equal(secondBoard.accepted, true);
+
+    releaseHeldEffect = undefined;
+    holdNextEffect = true;
+    deniedAdmissionSocket = new WebSocket(`${url}&participantId=late&accessToken=rs2.assignment-only`);
+    const admissionDenied = once(deniedAdmissionSocket, "close");
+    const leakedMessages: string[] = [];
+    deniedAdmissionSocket.on("message", bytes => { leakedMessages.push(JSON.parse(String(bytes)).type); });
+    await wait(() => !!releaseHeldEffect);
+    assert.equal(effects.at(-1)?.permission, "room.join");
+    assignmentId = undefined;
+    releaseHeldEffect!();
+    assert.equal((await admissionDenied)[0], 1008);
+    assert.ok(!leakedMessages.includes("room_state"));
+
+    assignmentId = nextAssignment;
     assignmentOnlySocket = new WebSocket(`${url}&participantId=assignment-only&accessToken=rs2.assignment-only`);
     await new Promise<void>((resolve, reject) => {
       assignmentOnlySocket!.once("error", reject);
       assignmentOnlySocket!.on("message", bytes => { if (JSON.parse(String(bytes)).type === "room_state") resolve(); });
     });
     const closed = once(assignmentOnlySocket, "close");
+    releaseHeldEffect = undefined;
+    holdNextEffect = true;
+    assignmentOnlySocket.send(JSON.stringify({ type: "seat_claim", seatId: "seat-after-revocation", commandId: "late-seat" }));
+    await wait(() => !!releaseHeldEffect);
+    assert.equal(effects.at(-1)?.permission, "room.join");
     assignmentOnlyRevoked = true;
     assignmentId = undefined;
     roomAdministratorRevision = 4;
-    assignmentOnlySocket.send(JSON.stringify({ type: "scene_effect_set", versionId: sceneEffectVersionId, effectId: "hearth", enabled: true }));
+    releaseHeldEffect!();
     assert.equal((await closed)[0], 1008);
+    assert.ok(!messages.some(message => message.room?.seatOccupancy["seat-after-revocation"]));
     sceneSwitch(true);
     send({ type: "surface_stop_object", commandId: "after-revocation", objectId: secondBoard.objectId, expectedRevision: 0 });
     assert.equal((await result("after-revocation")).blockedReason, "missing-permission");
@@ -235,6 +257,7 @@ test("room admin revocation: sockets fence applying commands and never rebase qu
     assert.equal(effects.length, beforeDraw);
   } finally {
     socket.terminate();
+    deniedAdmissionSocket?.terminate();
     assignmentOnlySocket?.terminate();
     api.closeAllConnections();
     await Promise.all([new Promise<void>(resolve => server.close(() => resolve())), new Promise<void>(resolve => api.close(() => resolve()))]);

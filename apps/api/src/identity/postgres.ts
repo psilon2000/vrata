@@ -54,7 +54,7 @@ export async function revokeManagedAdministratorIdentities(client: PoolClient, s
 /** Caller already holds the room fence on this same connection. The clock is read after the awaited load. */
 export async function assertPostgresEffect(client: PoolClient, guard: RoomEffectGuard, now: () => number = Date.now): Promise<RoomEffectActor> {
   const state = await load(client, guard, { identityIds: [guard.identityId],
-    roomAdministrators: guard.roomAdministratorAssignmentId !== undefined }, false, new Date().toISOString());
+    roomAdministrators: guard.roomAdministratorAssignmentId !== undefined, checkManagedAccess: true }, false, new Date().toISOString());
   if (!state || state.minimumProtocol < 2) throw new IdentityStorageError("room_not_found");
   return assertMemoryEffect(state, guard, now());
 }
@@ -119,6 +119,14 @@ async function load(client: PoolClient, scope: RoomIdentityScope, selection: Ide
     createdAt: iso(row.created_at), revokedAt: nullableIso(row.revoked_at)
   }]));
   const assignmentOnly = managedCustom && [...identities.values()].some(identity => identity.provenance.kind === "managed-room-administrator");
+  // Effects already hold a parent-room lock; transitions acquire it in load.
+  // Access settings can change independently of that lock.
+  const checkManagedAccess = managedCustom && selection.checkManagedAccess && (selection.roomAdministrators || assignmentOnly);
+  const managedAccess = checkManagedAccess
+    ? (await client.query<{ status: string; cutoff: Date }>(`select status, access_until + grace_seconds * interval '1 second' as cutoff
+        from integration_rooms where room_id=$1 and tenant_id=$2 for share`, [scope.roomId, scope.tenantId])).rows[0]
+    : undefined;
+  if (checkManagedAccess && !managedAccess) throw new IdentityStorageError("room_blocked");
   const roomAdministratorAssignments = selectedAdministrators ?? ((selection.roomAdministrators && personalV2 || assignmentOnly) && identities.size
     ? await loadAssignments(client, scope, [...identities.keys()]) : undefined);
   const roomAdministratorRevision = selection.roomAdministratorRevision && personalV2
@@ -144,7 +152,8 @@ async function load(client: PoolClient, scope: RoomIdentityScope, selection: Ide
       status: room.status, disabledAt: nullableIso(room.disabled_at), sessionControl: room.session_control },
     authority: authority ? { tenantId: authority.tenant_id, roomId: authority.room_id, revision: authority.revision, lifecycle: authority.lifecycle,
       hostIdentityId: authority.host_identity_id, ownerIdentityId: authority.owner_identity_id, presenterIdentityId: authority.presenter_identity_id } : emptyIdentityAuthority(scope, room.session_control),
-    identities, roomAdministratorAssignments, roomAdministratorRevision, managedAdministratorAdmission, managedCustom: room.managed_custom,
+    identities, roomAdministratorAssignments, roomAdministratorRevision, managedAdministratorAdmission,
+    managedAccess: managedAccess ? { status: managedAccess.status, cutoffMs: managedAccess.cutoff.getTime() } : undefined,
     identityCount, recovery, invite: rawInvite ? mapRoomInviteRow(rawInvite) : null,
     pending, waitingRequest: rawWaiting ? mapWaitingRoomRequestRow(rawWaiting) : null, waitingRequestNew: false,
     pendingCapacity: open ? { room: open.room, invite: open.invite, lifetimeRoom: open.lifetime_room } : null

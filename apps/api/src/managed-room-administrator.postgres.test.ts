@@ -6,6 +6,9 @@ import { Pool } from "pg";
 import { createRoomIdentityCodec } from "@vrata/shared-types/identity-credential";
 import { createRoomSessionV2Codec } from "@vrata/shared-types/room-session-v2";
 import { ROOM_ADMINISTRATOR_SCOPES } from "./integration-auth.js";
+import { IdentityStorageError } from "./identity/contracts.js";
+import { readMediaScreenAuthority } from "./media-screen-service.js";
+import { mustEvictUserMedia } from "./media-source-permissions.js";
 import { createGrantCode, grantCodeHash } from "./room-grants.js";
 import { PostgresStorage } from "./storage.js";
 import { startApiProcess, type ApiProcess } from "./testing/api-process.js";
@@ -24,6 +27,7 @@ const otherPortal = createIntegrationTestKey("other-portal", "portal:prod");
 const newKey = () => randomUUID().replaceAll("-", "");
 const stateSecret = "managed-room-administrator-postgres-secret";
 const internalToken = "managed-room-administrator-internal";
+const operatorToken = "managed-room-administrator-operator";
 const assetOrigin = "https://assets.example.test";
 
 async function fixture(t: TestContext, migrate = false) {
@@ -69,7 +73,7 @@ async function fixture(t: TestContext, migrate = false) {
   }
   // API startup applies the additive schema even to rooms created before the table existed.
   const apiEnv = {
-    POSTGRES_URL: connection.href, STATE_TOKEN_SECRET: stateSecret, VRATA_INTERNAL_SERVICE_TOKEN: internalToken,
+    POSTGRES_URL: connection.href, STATE_TOKEN_SECRET: stateSecret, VRATA_INTERNAL_SERVICE_TOKEN: internalToken, CONTROL_PLANE_ADMIN_TOKEN: operatorToken,
     VRATA_PRIVATE_ASSET_ORIGIN: assetOrigin,
     VRATA_PORTAL_MANAGED: "true", VRATA_INTEGRATION_KEYS: integrationKeysEnv([portal, otherPortal]),
     VRATA_ROOM_ADMINISTRATOR_SCOPES: JSON.stringify({ [portal.kid]: ROOM_ADMINISTRATOR_SCOPES, [otherPortal.kid]: ROOM_ADMINISTRATOR_SCOPES }),
@@ -78,20 +82,21 @@ async function fixture(t: TestContext, migrate = false) {
     }),
     RUNTIME_BASE_URL: "https://app.example.test", LIVEKIT_URL: ""
   };
-  const restartApi = async (entry?: string) => {
+  const restartApi = async (entry?: string, env: Record<string, string> = {}) => {
     await api?.stop();
-    api = await startApiProcess(apiEnv, entry);
+    api = await startApiProcess({ ...apiEnv, ...env }, entry);
   };
   await restartApi();
   const logs = () => api!.logs();
   const roomPath = `/integration/v1/tenants/${tenantId}/rooms/${roomId}`;
   const otherRoomPath = `/integration/v1/tenants/${tenantId}/rooms/${otherRoomId}`;
   const rosterPath = `${roomPath}/administrators`;
-  const call = async (method: string, path: string, input: { token?: string; key?: string; body?: unknown } = {}) => {
+  const call = async (method: string, path: string, input: { token?: string; key?: string; body?: unknown; operator?: boolean } = {}) => {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (path.startsWith("/integration/")) headers.authorization = `Bearer ${input.token ?? signIntegrationAssertion(portal)}`;
     else if (input.token) headers.authorization = `Bearer ${input.token}`;
     if (path.startsWith("/api/internal/")) headers["x-vrata-internal-token"] = internalToken;
+    if (input.operator) headers["x-vrata-admin-token"] = operatorToken;
     if (input.key !== undefined) headers["idempotency-key"] = input.key;
     const response = await fetch(`${api!.baseUrl}${path}`, {
       method, headers, body: JSON.stringify(input.body), signal: AbortSignal.timeout(10_000)
@@ -331,6 +336,13 @@ test("room admin revocation: assignment-only visits, sessions and private delive
     purpose: "visit", maxUses: 1, expiresAt: accessUntil, codeHash: grantCodeHash(stateSecret, independentCode), operationId: randomUUID() }));
   const independent = await exchange(independentCode);
   assert.deepEqual([independent.status, independent.body.role], [200, "presenter"]);
+  const transferOwnership = (participantId: string, expectedRevision: number, token?: string) =>
+    call("POST", `${apiRoom}/owner/transfer`, { token, operator: !token, body: { expectedRevision, participantId } });
+  const beforeTransfer = (await sessionControl(owner.body.sessionToken)).body.authorityRevision;
+  assert.equal((await transferOwnership(independent.body.participantId, beforeTransfer, owner.body.sessionToken)).status, 200);
+  assert.equal((await sessionControl(independent.body.sessionToken)).body.participant.isOwner, true);
+  assert.equal((await transferOwnership(owner.body.participantId, beforeTransfer + 1)).status, 200);
+  assert.equal((await sessionControl(owner.body.sessionToken)).body.participant.isOwner, true);
   const independentAssignment = (await assign(secondSubject, 1)).body.assignment.assignmentId;
   const independentVisit = await entry(secondSubject, independentAssignment);
   const resumed = await exchange(codeOf(independentVisit.body.entryUrl));
@@ -367,6 +379,18 @@ test("room admin revocation: assignment-only visits, sessions and private delive
     assert.equal((await descriptor(session.sessionToken)).status, 403);
   }
   assert.equal((await verify(owner.body)).status, 200);
+  const participantIds = [newAdmission.body.participantId, owner.body.participantId];
+  const liveMedia = await readMediaScreenAuthority(storage, roomId, participantIds);
+  const drainingMedia = await readMediaScreenAuthority(storage, roomId, participantIds, false);
+  const assignmentOnly = { participantId: newAdmission.body.participantId };
+  assert.equal(mustEvictUserMedia(liveMedia.authority, assignmentOnly), false);
+  assert.equal(mustEvictUserMedia(drainingMedia.authority, assignmentOnly), true);
+  assert.equal(mustEvictUserMedia(drainingMedia.authority, { participantId: owner.body.participantId }), false);
+  await restartApi(undefined, { VRATA_DELEGATED_SCREEN_SHARING: "false" });
+  const audioToken = (session: { participantId: string; sessionToken: string }) =>
+    call("POST", "/api/tokens/media", { token: session.sessionToken, body: { roomId, participantId: session.participantId } });
+  assert.equal((await audioToken(newAdmission.body)).body.reason, "media_publish_not_allowed");
+  assert.equal((await audioToken(owner.body)).status, 503, "an independently admitted participant still reaches LiveKit setup");
 
   const rollbackApi = process.env.VRATA_ROOM_ADMIN_ROLLBACK_API_ENTRY;
   if (process.env.CI) assert.ok(rollbackApi, "CI requires the API build from before room administrators");
@@ -394,9 +418,22 @@ test("room admin revocation: assignment-only visits, sessions and private delive
   const replacementProof = await verify(newAdmission.body);
   assert.equal(replacementProof.status, 200);
   assert.ok(await storage.updateManagedRoomAccess(roomId, currentRoom.managed.revision, { status: "paused" }, randomUUID()));
+  const { identityId, participantId, authEpoch, expiresAtSeconds } = replacementProof.body;
+  const proof = { ...scope, identityId, participantId, authEpoch };
+  const guard = { ...proof, expiresAtSeconds, roomAdministratorAssignmentId: replacementId, permission: "notes.edit" as const };
+  const roomBlocked = (error: unknown) => error instanceof IdentityStorageError && error.code === "room_blocked";
+  await assert.rejects(storage.withRoomIdentityEffect(guard, async () => assert.fail("paused room must not apply an effect")), roomBlocked);
+  const pausedAuthority = (await storage.roomIdentities.authority(scope))!;
+  await assert.rejects(storage.roomIdentities.transition(scope, { actorType: "room-session", proof, expiresAtSeconds,
+    roomAdministratorAssignmentId: replacementId }, pausedAuthority.revision, { type: "end" }), roomBlocked);
+  assert.equal((await storage.roomIdentities.authority(scope))?.revision, pausedAuthority.revision);
   const liveAssignmentEffect = { actorId: replacementProof.body.participantId, permission: "whiteboard.draw", authority: replacementProof.body };
   const paused = await surfaceGuard({ action: "authorize-administrator", roomId, delegatedEffect: liveAssignmentEffect });
   assert.deepEqual([paused.status, paused.body.status], [409, "administrator_denied"]);
+  const pausedRoom = (await storage.getRoom(roomId))!.managed!;
+  assert.ok(await storage.updateManagedRoomAccess(roomId, pausedRoom.revision,
+    { status: "active", accessUntil: new Date(Date.now() - 10_000).toISOString() }, randomUUID()));
+  await assert.rejects(storage.withRoomIdentityEffect(guard, async () => assert.fail("expired access must not apply an effect")), roomBlocked);
 });
 
 test("room admin revocation: custom settings authorize the signed actor before writing or replaying", postgres, async t => {

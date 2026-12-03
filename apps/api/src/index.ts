@@ -152,6 +152,7 @@ import {
   resolveEffectiveRoomRole,
   getSessionControlBlockReason,
   getManagedAccessBlockReason,
+  managedRoomCutoffMs,
   capTokenTtlSeconds,
   sessionBlockStatusCode
 } from "./room-session-control.js";
@@ -894,7 +895,7 @@ async function resolveRoomTenantId(roomId: string): Promise<string> {
 
 class InvalidSessionTokenInput extends Error {}
 
-type VerifiedSessionPayload = RoomSessionTokenPayload & { roomAdministratorAssignmentId?: string };
+type VerifiedSessionPayload = RoomSessionTokenPayload & { roomAdministratorAssignmentId?: string; roomAdministratorAdmission?: boolean };
 
 async function verifyRoomSessionRequest(
   request: IncomingMessage,
@@ -921,7 +922,8 @@ async function verifyRoomSessionRequest(
       sessionId: current.sessionId, iat: 0, exp: current.expiresAtSeconds, jti: current.sessionId,
       identityProtocolVersion: 2, identityId: current.identity.identityId,
       authEpoch: current.identity.authEpoch, isOwner: current.isOwner,
-      roomAdministratorAssignmentId: current.roomAdministratorAssignmentId
+      roomAdministratorAssignmentId: current.roomAdministratorAssignmentId,
+      roomAdministratorAdmission: current.identity.provenance.kind === "managed-room-administrator"
     } };
   }
   await legacyIdentityBoundary.assertCompatible(input.roomId);
@@ -1259,7 +1261,10 @@ function captureV2MediaRelease(response: ServerResponse, storage: Storage, initi
     try {
       await releaseFrameCredential(async send => {
         try {
-          await storage.withRoomIdentityEffect(guard, async scoped => {
+          await storage.withRoomIdentityEffect(guard, async (scoped, current) => {
+            if (current.managedAccess && prepared.expiresAtSeconds > Math.floor(current.managedAccess.cutoffMs / 1000)) {
+              throw new MediaBoundaryChanged();
+            }
             scoped.releaseResponse(() => send(() => writeMediaCredential(response, plan, prepared, Date.now(), lapsed)));
           });
         } catch (error) { throw guardedEffectError(error); }
@@ -4023,7 +4028,6 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     if (actor.actorType !== "admin-token" && (actor.identityProtocolVersion !== 2 || actor.isOwner !== true)) {
       return json(response, 403, { error: "identity_forbidden" });
     }
-    if (room.managed?.kind === "custom") return json(response, 403, { error: "identity_forbidden" });
     const payload = (await parseBody<{ participantId?: unknown; expectedRevision?: unknown }>(request)) ?? {};
     const targetParticipantId = normalizeParticipantId(payload.participantId);
     if (!targetParticipantId || !Number.isSafeInteger(payload.expectedRevision) || (payload.expectedRevision as number) < 0) {
@@ -4508,7 +4512,9 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     }
     const proof = Object.freeze({ ...session.payload });
     const rawBearer = bodyToken ?? getBearerToken(request);
-    const roomAdministratorAssignmentId = process.env.VRATA_DELEGATED_SCREEN_SHARING !== "false"
+    const delegatedMediaEnabled = process.env.VRATA_DELEGATED_SCREEN_SHARING !== "false";
+    if (!delegatedMediaEnabled && proof.roomAdministratorAdmission) return writeMediaPublishNotAllowed(response);
+    const roomAdministratorAssignmentId = delegatedMediaEnabled
       && requestedVideo && !hasRoomPermission(proof.permissions, "screen-share.start")
       ? proof.roomAdministratorAssignmentId : undefined;
     const capture = proof.identityProtocolVersion === 2 ? captureV2MediaRelease(response, storage, initialRoom, proof, roomAdministratorAssignmentId)
@@ -4580,10 +4586,11 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         roomAdministratorAssignmentId,
         ...(boundary.codec === 3 ? { epoch: proof.authEpoch } : {}) })
       : { identity: proof.participantId };
+    const managedCutoff = managedRoomCutoffMs(initialRoom);
     const plan = captureMediaCredentialPlan({ apiKey, apiSecret, ...mediaIdentity, name: proof.displayName,
       grant: { room: mediaRoom, roomJoin: true,
         canPublish: true, canSubscribe: true, canPublishSources: publishSources },
-      ttlSeconds, proofExpiresAtSeconds: proof.exp, livekitUrl });
+      ttlSeconds, proofExpiresAtSeconds: managedCutoff === null ? proof.exp : Math.min(proof.exp, Math.floor(managedCutoff / 1000)), livekitUrl });
     const prepared = await signMediaCredential(plan, Date.now());
     if (!prepared) return capture.lapsed();
     await capture.release(plan, prepared, Object.freeze(publishPermissions), media);

@@ -221,12 +221,22 @@ test("room admin revocation: moderation protects the roster and preserves indepe
   }
   assert.equal((await act(`presenters/${guest.participantId}/grant`, moderatorToken, {})).status, 200);
   assert.equal((await act(`presenters/${guest.participantId}/revoke`, moderatorToken, {})).status, 200);
-  assert.equal((await act("host/transfer", moderatorToken, { participantId: moderator.participantId })).status, 200);
+  for (const target of [moderator, peer]) {
+    assert.equal((await act("host/transfer", moderatorToken, { participantId: target.participantId })).status, 403);
+    assert.equal((await act(`presenters/${target.participantId}/grant`, moderatorToken, {})).status, 403);
+  }
+  assert.equal((await act("xr-telemetry", moderatorToken)).status, 403);
   for (const identity of [moderator, owner, peer]) {
     assert.equal((await act(removal(identity), moderatorToken, {})).status, 403);
   }
-  assert.equal((await act(removal(guest), moderatorToken, {})).status, 200);
+  assert.equal((await act("host/transfer", moderatorToken, { participantId: guest.participantId })).status, 200);
+  assert.equal((await act(removal(guest), moderatorToken, { reason: "Private moderation reason" })).status, 200);
   assert.equal(await storage.roomIdentities.resolve(guest), null);
+  const locked = await act("session-control/lock", moderatorToken, {});
+  assert.equal(locked.status, 200);
+  const { state: lockState } = await locked.json();
+  assert.deepEqual(Object.keys(lockState).sort(), ["endedAt", "hostParticipantId", "lockedAt", "presenterParticipantId"]);
+  assert.equal((await act("session-control/unlock", moderatorToken, {})).status, 200);
   assert.equal((await act("administrators", moderatorToken)).status, 403);
   assert.equal((await assign(owner.participantId, 2, moderatorToken)).status, 403);
   const revokePath = `administrators/${assignment.assignmentId}/revoke`;
@@ -235,8 +245,10 @@ test("room admin revocation: moderation protects the roster and preserves indepe
   assert.equal((await act("owner/transfer", moderatorToken, transfer)).status, 403);
   assert.equal((await act("owner/transfer", ownerToken, transfer)).status, 200);
   assert.equal((await act("administrators", ownerToken)).status, 403);
-  assert.equal((await act("session-control/lock", ownerToken, {})).status, 403, "the previous owner does not acquire an assignment");
   assert.equal((await (await act("administrators", peerToken)).json()).items.length, 2);
+  assert.equal((await act("host/transfer", peerToken, { participantId: moderator.participantId })).status, 200,
+    "the owner can grant host authority independently of the assignment");
+  assert.equal((await act("session-control/lock", ownerToken, {})).status, 403, "the previous owner does not acquire an assignment");
   assert.equal((await act(revokePath, peerToken, { expectedRevision: 2 })).status, 200);
 
   assert.equal((await act("session-control/lock", moderatorToken, {})).status, 200, "independent host authority remains");

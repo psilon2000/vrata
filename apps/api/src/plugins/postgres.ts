@@ -1,7 +1,8 @@
 import type { Pool, PoolClient } from "pg";
 import { roomFenceTransaction } from "../identity/fence-transaction.js";
 import { assertPostgresEffect } from "../identity/postgres.js";
-import { IdentityStorageError } from "../identity/contracts.js";
+import { IdentityStorageError, type IdentityManagedAccessWindow } from "../identity/contracts.js";
+import { assertManagedAccessWindow } from "../identity/authority.js";
 import { RoomPluginStorageError, type RoomPluginPackage, type RoomPluginPackageState, type RoomPluginScope,
   type RoomPluginRepository, type RoomPluginTransaction, type StoredRoomPluginBinding } from "./contracts.js";
 import { createRoomPluginStorage } from "./storage.js";
@@ -51,8 +52,10 @@ export function createPostgresRoomPluginAdapter(pool: Pool, now = Date.now) {
         assertPluginIdentityFloor(policy?.minimum_protocol);
       }
       const actor = options?.access?.actor;
+      let managedAccess: IdentityManagedAccessWindow | undefined;
       if (actor?.actorType === "room-session") {
-        const current = await assertPostgresEffect(client, pluginSessionGuard(actor, options?.access?.author));
+        const current = await assertPostgresEffect(client, pluginSessionGuard(actor, options?.access?.author), now);
+        managedAccess = current.managedAccess;
         if (options?.access?.author) assertPluginAuthor(current, parent.rows[0].room_type);
       } else if (actor) {
         if (actor.actorType !== "administrator" || !options?.access?.author || actor.scope.tenantId !== scope.tenantId || actor.scope.roomId !== scope.roomId) {
@@ -64,7 +67,7 @@ export function createPostgresRoomPluginAdapter(pool: Pool, now = Date.now) {
           throw new IdentityStorageError("room_blocked");
         }
       }
-      const checkAccess = () => { checkAlive(); assertPluginClock(actor, now); };
+      const checkAccess = () => { checkAlive(); assertPluginClock(actor, now); assertManagedAccessWindow(managedAccess, now()); };
       checkAccess();
       const stored = (await client.query("select revision,deleting,deletion_id,cleanup_package_ids from room_plugin_state where tenant_id=$1 and room_id=$2", [scope.tenantId, scope.roomId])).rows[0];
       const state = stored ? { revision: number(stored.revision), deleting: stored.deleting as boolean, deletionId: stored.deletion_id as string | null,
