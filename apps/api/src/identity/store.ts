@@ -390,7 +390,8 @@ export function createRoomIdentityStorage(persistence: IdentityPersistence, now 
         identityIds: actor?.actorType === "room-session" ? [actor.proof.identityId] : [],
         participantId: command && "targetParticipantId" in command ? command.targetParticipantId : undefined,
         checkManagedAccess: actor?.actorType === "room-session",
-        roomAdministrators: actor?.actorType === "room-session" && (actor.roomAdministratorAssignmentId !== undefined || command?.type === "remove")
+        roomAdministrators: actor?.actorType === "room-session" && (actor.roomAdministratorAssignmentId !== undefined
+          || command?.type === "grant-presenter" || command?.type === "transfer-host" || command?.type === "remove")
       }, state => {
         transitionIdentityAuthority(state, actor, expectedRevision, command, timestamp());
         return structuredClone(state.authority);

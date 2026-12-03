@@ -1235,17 +1235,20 @@ function stopRemoteBrowserSession(server: RoomStateServer, object: MediaObjectIn
 
 export function startRoomStateService(port = Number.parseInt(process.env.ROOM_STATE_PORT ?? "2567", 10), dependencies: { readIdentityPolicy?: ReadIdentityProtocolPolicy } = {}) {
   getStateTokenSecret();
+  const configuredApiUrl = process.env.API_INTERNAL_URL?.trim();
+  const internalToken = getInternalServiceToken();
   if (!dependencies.readIdentityPolicy && process.env.NODE_ENV === "production"
-    && (!process.env.API_INTERNAL_URL?.trim() || !getInternalServiceToken())) throw new Error("identity_authority_configuration_required");
+    && (!configuredApiUrl || !internalToken)) throw new Error("identity_authority_configuration_required");
+  const apiBaseUrl = configuredApiUrl || `http://127.0.0.1:${process.env.API_PORT?.trim() || "4000"}`;
   const readIdentityPolicy = dependencies.readIdentityPolicy ?? createIdentityProtocolReader({
-    baseUrl: process.env.API_INTERNAL_URL?.trim() || "http://127.0.0.1:4000", internalToken: getInternalServiceToken()
+    baseUrl: apiBaseUrl, internalToken
   });
   const verifyV2Session = createRoomSessionV2Verifier({
-    baseUrl: process.env.API_INTERNAL_URL?.trim() || "http://127.0.0.1:4000",
-    internalToken: getInternalServiceToken(), readPolicy: readIdentityPolicy
+    baseUrl: apiBaseUrl, internalToken, readPolicy: readIdentityPolicy
   });
   const authority = createRoomStateServer();
-  const surfaceGuard = createDocumentSurfaceGuard({ baseUrl: process.env.API_INTERNAL_URL?.trim(), token: getInternalServiceToken(),
+  // With no explicit endpoint or service token, keep standalone development mutations local.
+  const surfaceGuard = createDocumentSurfaceGuard({ baseUrl: internalToken ? apiBaseUrl : configuredApiUrl, token: internalToken,
     onReplaced: () => {
       for (const roomClients of authority.clients.values()) {
         for (const socket of roomClients) socket.close(1012, "room_state_replaced");

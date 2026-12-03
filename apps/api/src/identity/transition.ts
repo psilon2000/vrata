@@ -38,8 +38,11 @@ export function transitionIdentityAuthority(state: IdentityTransaction, actor: R
     const target = [...state.identities.values()].find(value => value.participantId === command.targetParticipantId);
     if (!target) fail("identity_not_active");
     activeIdentity(state, target);
-    if (delegated && (command.type === "grant-presenter" || command.type === "transfer-host")
-      && state.roomAdministratorAssignments?.has(target.identityId)) fail("identity_forbidden");
+    // Protect the target regardless of how the current host got authority.
+    const protectedAdministrator = !admin && !personalOwner && state.roomAdministratorAssignments?.has(target.identityId);
+    if (protectedAdministrator && (command.type === "grant-presenter" || command.type === "transfer-host" || command.type === "remove")) {
+      fail("identity_forbidden");
+    }
     switch (command.type) {
       case "grant-presenter":
         if (target.identityId === state.authority.hostIdentityId) fail("identity_forbidden");
@@ -64,8 +67,6 @@ export function transitionIdentityAuthority(state: IdentityTransaction, actor: R
         break;
       case "remove":
         if (target.identityId === identity?.identityId || target.identityId === state.authority.ownerIdentityId) fail("identity_forbidden");
-        // A non-owner cannot use the host slot (even after a host transfer) to bypass roster revocation.
-        if (!admin && !personalOwner && state.roomAdministratorAssignments?.has(target.identityId)) fail("identity_forbidden");
         if (command.reason !== undefined && typeof command.reason !== "string") fail("invalid_identity_input");
         if (!validCounter(target.authEpoch) || target.authEpoch === 2_147_483_647) fail("identity_not_active");
         target.authEpoch++; target.revokedAt = now;

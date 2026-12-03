@@ -65,7 +65,7 @@ export function createHostControlsRuntime(context: HostControlsContext) {
   // These values belong to this session controller. External runtime
   // state stays live through context getters, including across awaits.
   let latestSessionControl: RuntimeSessionControlResponse["state"] | null = null;
-  let blockedRemovalTargets = new Set<string>();
+  let protectedAdministratorTargets = new Set<string>();
   let ownerTransferAvailable = true;
   let hostControlActionInFlight = false;
   let sessionControlRefreshInFlight = false;
@@ -189,15 +189,15 @@ export function createHostControlsRuntime(context: HostControlsContext) {
     if (!state || !canManageHostControls() || state.endedAt || hostControlActionInFlight || !context.roomStateAccessToken) return false;
     const self = context.participantId;
     const present = target !== null && presenceSource(target) !== null;
-    const mayGiveRole = !(target && isRoomAdministrator && context.debugState.access.role !== "host"
-      && !context.debugState.personalRoom.isOwner && (target === self || blockedRemovalTargets.has(target)));
+    const mayGiveRole = !(target && !context.debugState.personalRoom.isOwner
+      && (protectedAdministratorTargets.has(target) || isRoomAdministrator && target === self));
     switch (action) {
       case "lock": return !state.lockedAt;
       case "unlock": return Boolean(state.lockedAt);
       case "end": return canEndSession();
       case "remove-participant": return present && target !== self
         && (context.activeIdentityProtocolVersion !== 2 || target !== context.debugState.personalRoom.ownerParticipantId
-          && !blockedRemovalTargets.has(target));
+           && !protectedAdministratorTargets.has(target));
       case "transfer-host": return present && mayGiveRole && target !== state.hostParticipantId;
       case "transfer-owner":
         return canTransferRoomOwnership({ controlsVisible: ownerTransferAvailable, identityProtocolVersion: context.activeIdentityProtocolVersion,
@@ -306,7 +306,7 @@ export function createHostControlsRuntime(context: HostControlsContext) {
     if (slots) latestAuthoritySlots = slots;
     projectOwner(payload, projection ?? undefined);
     if (projection) {
-      blockedRemovalTargets = new Set(Array.isArray(payload.removeProtectedParticipantIds) ? payload.removeProtectedParticipantIds : []);
+      protectedAdministratorTargets = new Set(Array.isArray(payload.removeProtectedParticipantIds) ? payload.removeProtectedParticipantIds : []);
       ownerTransferAvailable = payload.canTransferRoomOwnership !== false;
       const changed = acceptAccess(projection, administratorRevision);
       rosterAvailable = payload.canManageRoomAdministrators === true && projection.isOwner && administratorRevision !== null;

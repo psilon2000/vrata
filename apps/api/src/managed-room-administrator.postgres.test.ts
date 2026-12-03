@@ -126,7 +126,7 @@ async function fixture(t: TestContext, migrate = false) {
     get baseUrl() { return api!.baseUrl; } };
 }
 
-test("room admin revocation: assignment-only WebSocket initializes surfaces on first entry and refuses reentry after revocation", postgres, async t => {
+test("room admin revocation: assignment-only WebSocket with the local API default initializes surfaces and refuses reentry after revocation", postgres, async t => {
   const { pool, storage, roomId, roomPath, call, assign, revoke, baseUrl } = await fixture(t);
   const surface = { surfaceId: "custom-board", label: "Custom board", allowedObjectTypes: ["whiteboard"] };
   const manifest = JSON.stringify({ schemaVersion: 1, mediaSurfaces: [surface] });
@@ -143,7 +143,9 @@ test("room admin revocation: assignment-only WebSocket initializes surfaces on f
   assert.equal(admitted.status, 200);
   const { participantId, sessionToken } = admitted.body;
 
-  const state = await startRoomStateProcess({ API_INTERNAL_URL: baseUrl, STATE_TOKEN_SECRET: stateSecret, VRATA_INTERNAL_SERVICE_TOKEN: internalToken });
+  const state = await startRoomStateProcess({
+    API_INTERNAL_URL: "", API_PORT: new URL(baseUrl).port, STATE_TOKEN_SECRET: stateSecret, VRATA_INTERNAL_SERVICE_TOKEN: internalToken
+  });
   t.after(() => state.stop());
   const socketUrl = new URL(state.baseUrl);
   socketUrl.protocol = "ws:";

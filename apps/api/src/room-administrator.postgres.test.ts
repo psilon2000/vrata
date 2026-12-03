@@ -144,6 +144,12 @@ test("room admin compat: roster revisions, retries and room ownership through HT
   assert.equal(next.status, 201);
   const second = await next.json() as { revision: number; assignment: RoomAdministratorItem };
   assert.equal(second.revision, 2);
+  const hostActor = { actorType: "room-session" as const, proof: host, expiresAtSeconds: Math.floor(Date.now() / 1000) + 60 };
+  for (const type of ["transfer-host", "grant-presenter"] as const) {
+    await assert.rejects(storage.roomIdentities.transition(room, hostActor, afterTransfer.revision,
+      { type, targetParticipantId: guest.participantId }), { code: "identity_forbidden" });
+  }
+  assert.deepEqual(await storage.roomIdentities.authority(room), afterTransfer);
   const list = await call(path, ownerToken);
   assert.equal(list.status, 200);
   assert.match(list.headers.get("cache-control") ?? "", /no-store/);
