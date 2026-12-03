@@ -46,6 +46,8 @@ export async function exchangeRoomGrant(input: {
   secret: string;
   requestId: string;
   reserveAdmission(): Promise<boolean>;
+  /** Sends a delegated success while the assignment is still protected by the room lock. */
+  release?: (result: ExchangeResult) => void;
   /** VRATA_RETURN_TARGETS: the portal's allowlist that turns the grant's returnContext into the way back. */
   returnTargets?: ReturnTargets;
   now?: () => number;
@@ -153,7 +155,7 @@ export async function exchangeRoomGrant(input: {
     return failure("grant_revoked", "The invitation was withdrawn", requestId);
   }
   const returnUrls = input.returnTargets ? resolveReturnUrls(input.returnTargets, grant.returnContext) : null;
-  return {
+  const result = {
     status: 200,
     body: {
       roomId,
@@ -169,4 +171,24 @@ export async function exchangeRoomGrant(input: {
       ...(returnUrls ? { returnUrls } : {})
     }
   };
+  if (!assignmentId) return result;
+  try {
+    return await storage.withRoomIdentityEffect({ ...session.identity, permission: "room.join",
+      roomAdministratorAssignmentId: assignmentId, expiresAtSeconds: session.expiresAtSeconds }, async (scoped, current) => {
+      result.body.role = current.role;
+      scoped.releaseResponse(() => input.release?.(result));
+      return result;
+    });
+  } catch (error) {
+    if (!(error instanceof IdentityStorageError)) throw error;
+    if (error.code === "identity_session_expired") return failure("access_expired", "Room access has expired", requestId);
+    if (error.code === "room_blocked" || error.code === "room_not_found") {
+      const block = getManagedAccessBlockReason(await storage.getRoom(roomId), now()) ?? "room_closed";
+      return failure(block, "The room does not admit new participants", requestId);
+    }
+    if (error.code === "identity_not_active" || error.code === "identity_forbidden") {
+      return failure("grant_revoked", "The invitation was withdrawn", requestId);
+    }
+    throw error;
+  }
 }

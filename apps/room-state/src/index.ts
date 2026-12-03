@@ -1448,6 +1448,11 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
       return { actorId: participantId, permission: "room.join",
         authority: { tenantId, identityId, authEpoch, expiresAtSeconds, roomAdministratorAssignmentId } };
     };
+    const applyAdmissionMutation = (apply: () => void) => {
+      const admission = assignmentAdmissionEffect(lastVerified);
+      if (admission) return guardedMutation(roomId, room => room, apply, { alive, delegatedEffect: () => admission });
+      apply();
+    };
     const dispatch = async (raw: RawData, receivedAssignmentId?: string) => {
       try {
         const payload = JSON.parse(String(raw)) as {
@@ -1468,17 +1473,12 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           versionId?: unknown;
         };
         if (payload.type === "participant_update") {
-          if (!payload.participant) {
-            return;
-          }
-          applyParticipantUpdate(authority, roomId, {
-            ...payload.participant,
-            participantId
-          });
+          const participant = payload.participant;
+          if (participant) await applyAdmissionMutation(() => applyParticipantUpdate(authority, roomId, { ...participant, participantId }));
           return;
         }
         if (payload.type === "avatar_reliable_state") {
-          applyAvatarReliableState(authority, roomId, participantId, payload.reliableState);
+          await applyAdmissionMutation(() => applyAvatarReliableState(authority, roomId, participantId, payload.reliableState));
           return;
         }
         if (payload.type === "avatar_pose_preview") {
@@ -1486,10 +1486,7 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           return;
         }
         if (payload.type === "seat_claim" || payload.type === "seat_release") {
-          const apply = () => handleSeatCommand(authority, roomId, participantId, payload, message => sendToSocket(socket, message));
-          const admission = assignmentAdmissionEffect(lastVerified);
-          if (admission) await guardedMutation(roomId, room => room, apply, { alive, delegatedEffect: () => admission });
-          else apply();
+          await applyAdmissionMutation(() => { handleSeatCommand(authority, roomId, participantId, payload, message => sendToSocket(socket, message)); });
           return;
         }
         const verified = lastVerified;

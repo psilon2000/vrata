@@ -9,6 +9,7 @@ import { ROOM_ADMINISTRATOR_SCOPES } from "./integration-auth.js";
 import { IdentityStorageError } from "./identity/contracts.js";
 import { readMediaScreenAuthority } from "./media-screen-service.js";
 import { mustEvictUserMedia } from "./media-source-permissions.js";
+import { exchangeRoomGrant } from "./room-grant-exchange.js";
 import { createGrantCode, grantCodeHash } from "./room-grants.js";
 import { PostgresStorage } from "./storage.js";
 import { startApiProcess, type ApiProcess } from "./testing/api-process.js";
@@ -372,7 +373,26 @@ test("room admin revocation: assignment-only visits, sessions and private delive
   assert.notEqual(newAdmission.body.participantId, admitted.body.participantId);
   assert.equal((await verify(newAdmission.body)).body.roomAdministratorAssignmentId, replacementId);
 
-  assert.equal((await revoke(independentAssignment, 4)).status, 200);
+  const delayedVisit = await entry(secondSubject, independentAssignment);
+  assert.equal(delayedVisit.status, 201);
+  const resolveIdentity = storage.roomIdentities.resolve.bind(storage.roomIdentities);
+  const delayedResolve = t.mock.method(storage.roomIdentities, "resolve", async (proof: Parameters<typeof resolveIdentity>[0]) => {
+    const snapshot = await resolveIdentity(proof);
+    assert.equal(snapshot?.roomAdministratorAssignmentId, independentAssignment);
+    assert.equal((await revoke(independentAssignment, 4)).status, 200);
+    return snapshot;
+  });
+  try {
+    const delayedExchange = await exchangeRoomGrant({ storage, secret: stateSecret, requestId: "delayed-admin-exchange",
+      payload: { roomId, code: codeOf(delayedVisit.body.entryUrl) }, reserveAdmission: async () => true,
+      release: () => assert.fail("Revoked assignment must not release a session") });
+    assert.equal(delayedResolve.mock.callCount(), 1);
+    assert.equal(delayedExchange.status, 410);
+    assert.equal((delayedExchange.body.error as { code: string }).code, "grant_revoked");
+    assert.equal(delayedExchange.body.sessionToken, undefined);
+  } finally {
+    delayedResolve.mock.restore();
+  }
   for (const session of [independent.body, resumed.body]) {
     const stillAdmitted = await verify(session);
     assert.deepEqual([stillAdmitted.status, stillAdmitted.body.role, stillAdmitted.body.roomAdministratorAssignmentId], [200, "presenter", undefined]);

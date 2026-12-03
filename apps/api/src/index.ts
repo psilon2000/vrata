@@ -4425,10 +4425,15 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
   }
 
   if (method === "POST" && url.pathname === "/api/room-grants/exchange") {
+    const release = (result: Awaited<ReturnType<typeof exchangeRoomGrant>>) => {
+      if (result.retryAfterSeconds) response.setHeader("retry-after", String(result.retryAfterSeconds));
+      json(response, result.status, result.body);
+    };
     const result = await exchangeRoomGrant({ storage, payload: await parseBody<unknown>(request), secret: getStateTokenSecret(), requestId,
-      reserveAdmission: () => storage.reserveIdentityAdmission({ originHash: identityAdmissionOriginHash(request), kind: "room" }), returnTargets: loadReturnTargets() });
-    if (result.retryAfterSeconds) response.setHeader("retry-after", String(result.retryAfterSeconds));
-    return json(response, result.status, result.body);
+      reserveAdmission: () => storage.reserveIdentityAdmission({ originHash: identityAdmissionOriginHash(request), kind: "room" }),
+      returnTargets: loadReturnTargets(), release });
+    if (!response.headersSent) release(result);
+    return;
   }
 
   if (method === "POST" && url.pathname === "/api/tokens/state") {
