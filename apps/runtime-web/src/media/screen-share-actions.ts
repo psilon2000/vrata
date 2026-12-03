@@ -20,6 +20,7 @@ export interface ScreenShareActionsContext {
   commands: Pick<MediaSurfaceCommandClient, "createScreenShareObjectOnSurface" | "patchScreenShareObject">;
   stopFailedShare(objectId: string, surfaceId: string): Promise<void>;
   ensureMediaRoom(): Promise<Room>;
+  permitsShare(room: Room): boolean;
   attach(stream: MediaStream, input: { objectId: string; surfaceId: string; mediaTrackSid: string; publishedTracks: MediaStreamTrack[] }): void;
   attachMock(stream: MediaStream, objectId: string, surfaceId: string, mediaTrackSid: string): void;
   bindEnded(objectId: string, surfaceId: string, tracks: MediaStreamTrack[]): void;
@@ -39,6 +40,7 @@ export function createScreenShareActions(context: ScreenShareActionsContext) {
     let ended = false;
     const onEnded = () => { ended = true; };
     const videos = stream.getVideoTracks(); videos.forEach(track => track.addEventListener("ended", onEnded));
+    let objectId: string | undefined, revision = 0, room: Room | undefined, publishedTracks: MediaStreamTrack[] = [];
     const check = () => {
       input.assertActive();
       if (!context.debugState.access.canStartScreenShare) {
@@ -46,9 +48,9 @@ export function createScreenShareActions(context: ScreenShareActionsContext) {
         throw createFaultError("NotAllowedError", "screen_share_forbidden");
       }
       if (!context.connected()) throw createFaultError("ConnectionError", "room_state_failed");
+      if (room && !context.permitsShare(room)) throw createFaultError("NotAllowedError", "screen_share_source_not_granted");
       if (ended || !videos.some(track => track.readyState === "live")) throw createFaultError("NotFoundError", "screen_share_video_track_missing");
     };
-    let objectId: string | undefined, revision = 0, room: Room | undefined, publishedTracks: MediaStreamTrack[] = [];
     try {
       check();
       if (!context.canStart(surfaceId)) throw createFaultError("NotAllowedError", "screen_share_control_unavailable");

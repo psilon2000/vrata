@@ -18,7 +18,7 @@ function fixture() {
   const result = (values: Partial<SurfaceCommandResult> = {}): SurfaceCommandResult => ({ accepted: true, permission: "screen-share.start", role: "host", ...values });
   const hooks = {
     step: async (_name: string): Promise<void> => {},
-    active: true, connected: true, mock: false, audio: true
+    active: true, connected: true, mock: false, audio: true, mediaPermitted: true
   };
   let revision = 0;
   const room = { localParticipant: {
@@ -39,6 +39,7 @@ function fixture() {
     },
     async stopFailedShare(objectId, surfaceId) { assert.equal(objectId, "owned-screen"); assert.equal(surfaceId, "pinned-main"); events.push("stop-object"); },
     async ensureMediaRoom() { events.push("ensure-room"); await hooks.step("ensure-room"); return room; },
+    permitsShare: () => hooks.mediaPermitted,
     attach(_stream, input) { assert.equal(_stream, stream); assert.equal(input.surfaceId, "pinned-main"); events.push("attach"); },
     attachMock: () => { events.push("attach-mock"); }, bindEnded: () => { events.push("bind-ended"); },
     async cleanup(inputRoom, _objectId, tracks) { events.push("cleanup"); for (const track of tracks) await inputRoom?.localParticipant.unpublishTrack(track); },
@@ -110,6 +111,16 @@ test("failed audio publication unpublishes the acknowledged video even before at
   await assert.rejects(f.start(), /audio-failed/);
   assert.ok(f.events.includes("unpublish:screen-video")); assert.ok(!f.events.includes("attach"));
   assert.equal(f.video.readyState, "ended"); assert.equal(f.audio.readyState, "ended"); assert.equal(f.microphone.readyState, "live");
+});
+
+test("native permission loss during publication cleans up the show while room access remains valid", async () => {
+  const f = fixture();
+  f.hooks.step = async name => { if (name === "publish:video") f.hooks.mediaPermitted = false; };
+  await assert.rejects(f.start(), /screen_share_source_not_granted/);
+  assert.ok(f.events.includes("unpublish:screen-video"));
+  assert.ok(f.events.includes("stop-object"));
+  assert.ok(!f.events.includes("attach"));
+  assert.equal(f.microphone.readyState, "live");
 });
 
 test("ended capture is refused before creating a room object", async () => {

@@ -4930,6 +4930,7 @@ const screenShareActions = createScreenShareActions({
   canStart: surfaceId => debugState.access.canStartScreenShare && roomStateConnected && !activeMediaObjectForSurface(surfaceId)
     && surfaceAllowsObject(surfaceId, SCREEN_SHARE_OBJECT_TYPE),
   commands: mediaSurfaceCommands, ensureMediaRoom: () => ensureMediaRoom(true),
+  permitsShare: roomPermitsScreenShare,
   stopFailedShare: queueLocalScreenShareStop,
   mediaAudioEnabled: surfaceId => shouldPublishMediaSurfaceAudio(roomMediaObjects, surfaceId),
   attach: (stream, input) => attachScreenShareStream(stream, { ...input, ownerParticipantId: participantId }),
@@ -7113,6 +7114,17 @@ function setupAudio(room: Room): void {
   });
   room.on(RoomEvent.LocalTrackUnpublished, publication => {
     if (isCurrentAudioRoom(room) && isMicrophonePublication(publication)) refreshLocalMicrophone(room);
+  });
+  room.on(RoomEvent.ParticipantPermissionsChanged, (_previous, participant) => {
+    if (livekitRoom !== room || participant !== room.localParticipant || roomPermitsScreenShare(room)) return;
+    for (const entry of screenShareRuntimeByObjectId.values()) {
+      if (entry.remote || entry.stopping || entry.publishedTracks.length === 0) continue;
+      entry.stopping = true;
+      void unpublishScreenShareEntry(entry).catch(() => undefined);
+      lastScreenShareStoppedAtMs = Date.now();
+      debugState.screenShareState = "stopped";
+      detachMediaRoomScreenShareEntry(entry);
+    }
   });
   room.on(RoomEvent.ActiveDeviceChanged, kind => {
     if (kind === "audioinput" && isCurrentAudioRoom(room)) refreshLocalMicrophone(room);

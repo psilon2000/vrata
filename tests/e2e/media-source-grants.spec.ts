@@ -14,7 +14,7 @@ import { observeFunctionalClient, writeFunctionalDiagnostics, mediaParticipantFa
 // Genuine self-hosted RTC and the built main runtime. Credentials/SDP/candidates remain in memory, never in artifacts.
 test.use({ trace: "off", screenshot: "off", video: "off", launchOptions: { args: ["--autoplay-policy=no-user-gesture-required", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] } });
 test.describe.configure({ mode: "serial" });
-const { RoomServiceClient, AccessToken } = createRequire(resolve("apps/api/package.json"))("livekit-server-sdk");
+const { RoomServiceClient, AccessToken, TrackSource } = createRequire(resolve("apps/api/package.json"))("livekit-server-sdk");
 const STATE_SECRET = "owned-source-grants-browser-state-secret-32-bytes";
 let livekit: Awaited<ReturnType<typeof startLocalLiveKitFixture>>;
 test.beforeAll(async () => { test.setTimeout(240_000); expect(!!process.env.VRATA_TEST_POSTGRES_URL).toBe(true); livekit = await startLocalLiveKitFixture(); });
@@ -391,7 +391,29 @@ test("v2 Presenter revoke retires the screen independently of UI polling, denies
       try { const binding = JSON.parse(participant.attributes.vrataMediaBinding); return binding.participantId === proof.participantId && binding.scope === "ms"; } catch { return false; }
     })?.identity;
     expect(typeof mediaIdentity).toBe("string");
+    // Simulate a delayed native lowering while room authority still permits this Presenter to share.
+    // The next user-initiated share must get a fresh credential, even without a role or page change.
+    const first = await h.service.getParticipant(mediaRoom, mediaIdentity);
+    await h.service.updateParticipant(mediaRoom, mediaIdentity, { permission: {
+      canSubscribe: true, canPublish: true, canPublishData: true, canPublishSources: [TrackSource.MICROPHONE]
+    } });
+    await expect.poll(() => page.evaluate(() => {
+      const capture = (window as any).__sourceCapture;
+      return capture.streams[0]?.getTracks().every((track: MediaStreamTrack) => track.readyState === "ended");
+    }), { timeout: 10_000 }).toBe(true);
+    const lowered = await h.service.getParticipant(mediaRoom, mediaIdentity);
+    expect(lowered.sid).toBe(first.sid);
+    expect(lowered.tracks.find((track: any) => track.source === TrackSource.MICROPHONE)?.sid)
+      .toBe(first.tracks.find((track: any) => track.source === TrackSource.MICROPHONE)?.sid);
+    await expect.poll(() => runtimeViewer.evaluate(() => (window as any).__VRATA_DEBUG__?.screenShare?.remoteSubscribedTrackCount), { timeout: 20_000 }).toBe(0);
+    const firstFrames = await receiver.evaluate(() => (window as any).__sourceObserver.frames);
+    await expect(page.locator("#start-share")).toBeEnabled({ timeout: 20_000 });
+    await page.locator("#start-share").click();
+    await expect.poll(() => page.evaluate(() => (window as any).__VRATA_DEBUG__?.screenShare?.localPublishing), { timeout: 30_000 }).toBe(true);
+    await expect.poll(() => receiver.evaluate(() => (window as any).__sourceObserver.frames), { timeout: 20_000 }).toBeGreaterThan(firstFrames + 2);
     const before = await h.service.getParticipant(mediaRoom, mediaIdentity);
+    expect(before.sid).not.toBe(first.sid);
+    expect(before.tracks.some((track: any) => track.source === TrackSource.SCREEN_SHARE)).toBe(true);
     // A raw socket has no role UI or media cleanup. Keep the original RS2 across revoke and reconnect.
     async function rawSocket() {
       const url = new URL(h.fixture.stateOrigin.replace("http:", "ws:"));
