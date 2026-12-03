@@ -4925,7 +4925,7 @@ async function stopMeetingShow(address: ShowAddress, ownOnly = true): Promise<vo
     if (isDocumentSurfaceType(address.type)) await documentSurfaceTransaction.stopAndUnlink(object, check);
     else {
       const stopped = await stopAddressedObject(address, "show-stop").catch(() => {
-        if (releasedLocal && cleanupSession && cleanupSession === screenShareStopSession()) {
+        if (releasedLocal && cleanupSession && cleanupSession === screenShareStopSession() && hasStopPermission(address)) {
           deferredScreenShareStops.enqueue(address.objectId, surfaceId, { failedConnection: session, requireRevision: true });
           void deferredScreenShareStops.flush();
         }
@@ -5009,9 +5009,11 @@ function initializeMeetingTools(): void {
       const object = activeMediaObjectForSurface(plan.surfaceId);
       if (!object || !sameSurfaceObject(previous, object)) throw new MeetingToolTransitionError("surface-changed");
       if (isDocumentSurfaceType(object.type)) {
-        // The confirmed Stop still needs to finish unlinking if the capture was cancelled.
+        const session = showSession();
+        const administratorAuthority = roomAdministratorAuthorityKey();
+        // A confirmed Stop can finish unlinking after the replacement is cancelled.
         await documentSurfaceTransaction.stopAndUnlink(object, check, markStopped, () => {
-          if (plan.leaseKey !== meetingToolsCurrent?.().leaseKey || !hasStopAuthority(previous)) {
+          if (session !== showSession() || administratorAuthority !== roomAdministratorAuthorityKey() || !hasStopAuthority(previous)) {
             throw new DocumentSurfaceFailure("surface-changed");
           }
         });

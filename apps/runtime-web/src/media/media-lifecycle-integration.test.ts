@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
-import { getRoomPermissions, type MediaObjectInstance } from "@vrata/shared-types";
+import { getRoomPermissions, roomAllowsMediaObject, type MediaObjectInstance } from "@vrata/shared-types";
 import { createDocumentSurfaceTransaction, DocumentSurfaceFailure, isDocumentSurfaceType } from "../document-surface-transaction.js";
 import type { DocumentSurfaceWrite } from "../document-surface-guard.js";
 import { sameSurfaceObject, surfaceObjectAddress } from "../meeting/meeting-surface-object.js";
@@ -407,7 +407,7 @@ for (const stage of ["capture-downgrade", "capture-reconnect", "base-downgrade",
   });
 }
 
-for (const change of ["surface", "downgrade", "revoked", "session"] as const) {
+for (const change of ["surface", "downgrade", "revoked", "session", "media-policy"] as const) {
   test(`a document Stop receipt only fences unlink by the original room session and authority (${change})`, async () => {
     const f = fixture(), ctx = f.context, sent = deferred(), receipt = deferred();
     const document = { ...makeDocument("pdf"), linkedSurfaceId: "screen" };
@@ -442,9 +442,10 @@ for (const change of ["surface", "downgrade", "revoked", "session"] as const) {
       roomId: "room", participantId: "self", roomStateConnectionGeneration: 1, roomStateClient: { socket: { OPEN: 1, readyState: 1 } },
       roomStateConnected: true, roomStateOccupancySeen: true, surfaceStopRevisionSupported: true,
       roomStateRenewal: { expired: () => false, sync() {} }, authorityRevision: () => 1,
-      roomAdministratorAuthorityKey: () => null, roomMediaPolicy: undefined, roomDocumentsEnabled: () => true,
+      roomAdministratorAuthorityKey: () => null, roomDocumentsEnabled: () => true,
+      roomMediaPolicy: { revision: 1, modes: { whiteboard: true, remoteBrowser: true, pdf: true, video: true } },
       runtimeFlags: { screenShare: true }, browserMediaCapabilities: { screenShare: { supported: true } },
-      roomAllowsMediaObject: () => true, whiteboardResumeSupported: false, renderer: { xr: { isPresenting: false } },
+      roomAllowsMediaObject, whiteboardResumeSupported: false, renderer: { xr: { isPresenting: false } },
       selectedMediaSurfaceId: "screen", selectedDocument: () => null, roomDocuments: [], meetingToolsCurrent: null,
       mediaSurfaceViews: new Map([["screen", { object: { visible: true } }]]),
       roomMediaObjects: { surfaces: { screen: { ...surface, activeObjectId: previous.objectId } }, objects: { [previous.objectId]: previous } },
@@ -460,7 +461,7 @@ for (const change of ["surface", "downgrade", "revoked", "session"] as const) {
       syncMarkdownBoardControls() {}, stopShareButton: {}, canStopLocalScreenShare: () => false, reconcileMediaRoomIdleDisconnect() {}
     });
     ctx.debugState.access.permissions = getRoomPermissions("host");
-    ctx.hasStopAuthority = load("hasStopAuthority", ctx, ["hasStopTransport", "hasStopPermission", "screenShareStopSession"]);
+    ctx.hasStopAuthority = load("hasStopAuthority", ctx, ["hasStopTransport", "hasStopPermission", "screenShareStopSession", "showSession"]);
     load<() => void>("initializeMeetingTools", ctx)();
     const runtime: ReturnType<typeof createMeetingToolTransition> = ctx.meetingTools;
     await runtime.request({ kind: "screen" });
@@ -471,6 +472,9 @@ for (const change of ["surface", "downgrade", "revoked", "session"] as const) {
       ctx.selectedMediaSurfaceId = "wall";
       ctx.renderer.xr.isPresenting = true;
       ctx.runtimeFlags.screenShare = false;
+    } else if (change === "media-policy") {
+      ctx.roomMediaPolicy = { revision: 2, modes: { ...ctx.roomMediaPolicy.modes, remoteBrowser: false } };
+      runtime.sync();
     } else runtime.invalidateScreen();
     if (change === "revoked") ctx.debugState.access.permissions = ctx.debugState.access.permissions.filter((permission: string) => permission !== "document.present");
     if (change === "session") ctx.roomStateConnectionGeneration++;
@@ -479,19 +483,20 @@ for (const change of ["surface", "downgrade", "revoked", "session"] as const) {
     assert.equal(active, null);
     assert.equal(video.readyState, "ended");
     assert.equal(runtime.snapshot().afterStop, true);
-    const canUnlink = change === "surface" || change === "downgrade";
+    const canUnlink = change === "surface" || change === "downgrade" || change === "media-policy";
     assert.equal(runtime.snapshot().message, canUnlink ? "context-changed" : "stopped-binding-unconfirmed");
     assert.deepEqual(writes, canUnlink
       ? [{ action: "unlink", generation: "2", stamp: "stamp", binding: "binding", assignment: "original", stopCommandId: "receipt" }] : []);
   });
 }
 
-for (const order of ["reject first", "snapshot first", "snapshot denies stop", "participant changed", "session ended",
+for (const order of ["reject first", "revoked before rejection", "snapshot first", "snapshot denies stop", "participant changed", "session ended",
   "closed socket", "before first snapshot", "first snapshot denies stop", "no revision support", "already forbidden", "final refusal"] as const) {
   test(`manual Stop recovery uses current snapshot after socket replacement (${order})`, async () => {
     const f = fixture(), ctx = f.context, rejected = deferred(), sends: number[] = [];
     const unsent = ["closed socket", "before first snapshot", "first snapshot denies stop",
       "no revision support", "already forbidden", "final refusal"].includes(order);
+    const rejectBeforeSnapshot = order === "reject first" || order === "revoked before rejection";
     let released = 0, directSends = 0;
     const active: MediaObjectInstance = { roomId: "room", surfaceId: "screen", objectId: "share", type: "screen-share",
       ownerParticipantId: "self", revision: 1, status: "active", state: {}, createdAtMs: 1, updatedAtMs: 1 };
@@ -537,7 +542,12 @@ for (const order of ["reject first", "snapshot first", "snapshot denies stop", "
     if (unsent) {
       await pending;
       assert.equal(ctx.deferredScreenShareStops.size(), order === "already forbidden" ? 0 : 1);
-    } else if (order === "reject first") { rejected.reject(new Error("old-socket")); await pending; }
+    } else if (rejectBeforeSnapshot) {
+      if (order === "revoked before rejection") ctx.debugState.access.permissions = ["surface.stop-object"];
+      rejected.reject(new Error("old-socket"));
+      await pending;
+      assert.equal(ctx.deferredScreenShareStops.size(), order === "reject first" ? 1 : 0);
+    }
     assert.deepEqual(sends, []);
     active.revision = 2;
     if (order === "snapshot denies stop" || order === "first snapshot denies stop") {
@@ -550,7 +560,7 @@ for (const order of ["reject first", "snapshot first", "snapshot denies stop", "
     ctx.roomStateConnected = ctx.roomStateOccupancySeen = true;
     ctx.surfaceStopRevisionSupported = order !== "no revision support";
     await ctx.deferredScreenShareStops.flush(); // first snapshot of the replacement socket
-    if (!unsent && order !== "reject first") { rejected.reject(new Error("old-socket")); await pending; }
+    if (!unsent && !rejectBeforeSnapshot) { rejected.reject(new Error("old-socket")); await pending; }
     await tick(); // The queued command may settle after the manual Stop handler returns.
     assert.deepEqual(sends, ["reject first", "snapshot first", "closed socket", "before first snapshot", "final refusal"].includes(order) ? [2] : []);
     assert.equal(ctx.deferredScreenShareStops.size(), 0);
