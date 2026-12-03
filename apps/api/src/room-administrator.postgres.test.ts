@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { ParticipantPermission } from "livekit-server-sdk";
 import { Pool } from "pg";
 import { PDFDocument } from "pdf-lib";
 import { createRoomPluginArtifact } from "@vrata/room-plugin-sdk/artifact";
@@ -15,7 +16,7 @@ import type { RoomIdentityRecord, RoomIdentityScope } from "./identity/contracts
 import type { RoomAdministratorItem } from "./identity/room-administrators.js";
 import { PostgresStorage } from "./storage.js";
 import { startApiProcess } from "./testing/api-process.js";
-import { mayPublishScreen } from "./media-source-permissions.js";
+import { mayPublishScreen, verifiedSourcePeer } from "./media-source-permissions.js";
 
 const postgresUrl = process.env.VRATA_TEST_POSTGRES_URL;
 const postgres = { skip: !postgresUrl && !process.env.CI, timeout: 120_000 };
@@ -492,9 +493,12 @@ test("room admin revocation: shared resources, plugin authoring and screen crede
   const { token } = await screenResponse.json();
   const screen = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
   assert.deepEqual(screen.video.canPublishSources, ["screen_share", "screen_share_audio"]);
-  const binding = await verifyUserMediaIdentity(screen.video.room, screen.sub, screen.attributes);
-  assert.equal(binding?.roomAdministratorAssignmentId, assignmentId);
-  assert.equal(mayPublishScreen(await storage.roomIdentities.screenSourceAuthority(room), binding!), true);
+  assert.equal((await verifyUserMediaIdentity(screen.video.room, screen.sub, screen.attributes))?.participantId, guest.participantId);
+  const binding = await verifiedSourcePeer(screen.video.room, { identity: screen.sub, attributes: screen.attributes, kind: 0,
+    permission: new ParticipantPermission({ canUpdateMetadata: screen.video.canUpdateOwnMetadata }) });
+  assert.ok(binding);
+  assert.equal(binding.roomAdministratorScreenAssignment, assignmentId);
+  assert.equal(mayPublishScreen(await storage.roomIdentities.screenSourceAuthority(room), binding), true);
 
   const guardedAuthor = storage.roomPluginAccess.author({ actorType: "room-session", proof: guest,
     expiresAtSeconds: Math.floor(Date.now() / 1000) + 60, roomAdministratorAssignmentId: assignmentId });
@@ -549,7 +553,7 @@ test("room admin revocation: shared resources, plugin authoring and screen crede
   assert.equal((await op("plugins/packages")).status, 403);
   assert.equal((await op(`plugins/packages/${plugin.packageId}/content`)).status, 200, "runtime content is independent");
   assert.equal((await requestScreen()).status, 403);
-  assert.equal(mayPublishScreen(await storage.roomIdentities.screenSourceAuthority(room), binding!), false);
+  assert.equal(mayPublishScreen(await storage.roomIdentities.screenSourceAuthority(room), binding), false);
 
   const nextAssignment = await assign(2);
   assert.notEqual(nextAssignment, assignmentId);
@@ -557,7 +561,7 @@ test("room admin revocation: shared resources, plugin authoring and screen crede
   assert.equal((await authorizeEffect(nextAssignment)).status, 200);
   assert.deepEqual(await (await mark(assignmentId, 3)).json(), { status: "administrator_denied" });
   assert.deepEqual(await (await mark(nextAssignment, 2)).json(), { status: "marked" }, "the denied ordinal did not update the surface");
-  assert.equal(mayPublishScreen(await storage.roomIdentities.screenSourceAuthority(room), binding!), false);
+  assert.equal(mayPublishScreen(await storage.roomIdentities.screenSourceAuthority(room), binding), false);
   await assert.rejects(guardedAuthor.releaseLibrary(() => assert.fail("stale author cannot release metadata")), { code: "identity_forbidden" });
   const freshLibrary = await (await op("plugins/packages")).json();
   assert.equal((await op("plugins/bindings/fixture", "DELETE", { expectedRevision: freshLibrary.revision })).status, 200);

@@ -41,9 +41,13 @@ async function fixture(t: TestContext, migrate = false) {
   connection.searchParams.set("options", `-c search_path=${schema},public`);
   const pool = new Pool({ connectionString: connection.href });
   let api: ApiProcess | undefined;
+  const stopApi = async () => {
+    await api?.stop();
+    api = undefined;
+  };
   t.after(async () => {
     try {
-      await api?.stop();
+      await stopApi();
       await pool.end();
       await admin.query(`drop schema if exists "${schema}" cascade`);
     } finally { await admin.end(); }
@@ -86,7 +90,7 @@ async function fixture(t: TestContext, migrate = false) {
     RUNTIME_BASE_URL: "https://app.example.test", LIVEKIT_URL: ""
   };
   const restartApi = async (entry?: string, env: Record<string, string> = {}) => {
-    await api?.stop();
+    await stopApi();
     api = await startApiProcess({ ...apiEnv, ...env }, entry);
   };
   await restartApi();
@@ -123,7 +127,7 @@ async function fixture(t: TestContext, migrate = false) {
       req.end();
     });
   };
-  return { pool, storage, roomId, roomPath, otherRoomPath, rosterPath, call, asOwner, list, assign, revoke, headAsset, accessUntil, logs, restartApi,
+  return { pool, storage, roomId, roomPath, otherRoomPath, rosterPath, call, asOwner, list, assign, revoke, headAsset, accessUntil, logs, restartApi, stopApi,
     get baseUrl() { return api!.baseUrl; } };
 }
 
@@ -548,6 +552,68 @@ test("room admin revocation: assignment-only visits, sessions and private delive
   assert.ok(await storage.updateManagedRoomAccess(roomId, pausedRoom.revision,
     { status: "active", accessUntil: new Date(Date.now() - 10_000).toISOString() }, randomUUID()));
   await assert.rejects(storage.withRoomIdentityEffect(guard, async () => assert.fail("expired access must not apply an effect")), roomBlocked);
+});
+
+test("room admin revocation: removing an assignment-only participant retires its media epoch", postgres, async t => {
+  const { pool, roomId, roomPath, call, assign, revoke } = await fixture(t);
+  const epochState = async () => (await pool.query<{ access_epoch: string; rotate_requested_at: Date | null }>(
+    "select access_epoch, rotate_requested_at from integration_rooms where room_id = $1", [roomId])).rows[0]!;
+  const before = await epochState();
+  assert.equal(before.rotate_requested_at, null);
+
+  const ownerGrant = await call("POST", `${roomPath}/grants`, {
+    key: newKey(), body: { role: "host", purpose: "visit", subject: ownerSubject }
+  });
+  const exchange = (entryUrl: string) => call("POST", "/api/room-grants/exchange", {
+    body: { roomId, code: new URL(entryUrl).hash.slice("#grant=".length) }
+  });
+  const owner = await exchange(ownerGrant.body.entryUrl);
+  assert.equal(owner.status, 200);
+  const assigned = await assign(firstSubject, 0);
+  assert.equal(assigned.status, 201);
+  const { assignmentId } = assigned.body.assignment;
+  const entry = await call("POST", `${roomPath}/administration/entry-grants`, {
+    token: signIntegrationAssertion(portal, { sub: firstSubject }), key: newKey(), body: { expectedAssignmentId: assignmentId }
+  });
+  assert.equal(entry.status, 201);
+  const member = await exchange(entry.body.entryUrl);
+  assert.equal(member.status, 200);
+
+  const apiRoom = `/api/rooms/${roomId}`;
+  const token = owner.body.sessionToken;
+  const control = await call("GET", `${apiRoom}/session-control`, { token });
+  const removed = await call("POST", `${apiRoom}/participants/${member.body.participantId}/remove`, {
+    token, body: { expectedRevision: control.body.authorityRevision }
+  });
+  assert.equal(removed.status, 200);
+  const removedState = await epochState();
+  assert.equal((await revoke(assignmentId, 1)).status, 200);
+  assert.ok(removedState.rotate_requested_at || removedState.access_epoch !== before.access_epoch,
+    "removal alone must schedule a rotation or have already triggered it");
+});
+
+test("room admin revocation: an ordinary grant stops giving administrator rights before cleanup", postgres, async t => {
+  const { storage, roomId, call, assign, stopApi, accessUntil } = await fixture(t);
+  const assigned = await assign(firstSubject, 0);
+  assert.equal(assigned.status, 201);
+  const { assignmentId } = assigned.body.assignment;
+  const code = createGrantCode(), grantId = randomUUID();
+  assert.ok(await storage.issueManagedRoomGrant({ roomId, grantId, role: "member", subject: firstSubject,
+    purpose: "visit", maxUses: 1, expiresAt: accessUntil, codeHash: grantCodeHash(stateSecret, code), operationId: randomUUID() }));
+  const admitted = await call("POST", "/api/room-grants/exchange", {
+    body: { roomId, code }
+  });
+  assert.equal(admitted.status, 200);
+  const scope = { tenantId, roomId };
+  const proof = createRoomSessionV2Codec(stateSecret).verify(admitted.body.sessionToken, scope, Math.floor(Date.now() / 1000));
+  assert.ok(proof);
+  // Keep the post-commit cleanup from masking the state immediately after revocation.
+  await stopApi();
+  assert.equal((await storage.roomIdentities.resolve(proof))?.roomAdministratorAssignmentId, assignmentId);
+  const revoked = await storage.revokeManagedRoomGrant(grantId, null, randomUUID());
+  assert.ok(revoked?.revokedAt);
+  assert.equal((await storage.roomIdentities.get(scope, proof.identityId))?.revokedAt, null);
+  assert.equal((await storage.roomIdentities.resolve(proof))?.roomAdministratorAssignmentId, undefined);
 });
 
 test("room admin revocation: custom settings authorize the signed actor before writing or replaying", postgres, async t => {

@@ -1,4 +1,4 @@
-import { activeIdentity, assertActorSession, assertManagedAccessWindow, assertRoomActive, bumpAuthority, checkRevision, fail, portalGuest, validCounter, validId } from "./authority.js";
+import { activeIdentity, assertActorSession, assertManagedAccessWindow, assertRoomActive, bumpAuthority, checkRevision, fail, markIdentityRevoked, portalGuest, validId } from "./authority.js";
 import type { IdentityTransaction, RoomIdentityActor, RoomIdentityCommand } from "./contracts.js";
 import { assertRoomAdministratorPin } from "./room-administrators.js";
 
@@ -72,8 +72,7 @@ export function transitionIdentityAuthority(state: IdentityTransaction, actor: R
         if (target.identityId === identity?.identityId || target.identityId === state.authority.ownerIdentityId
           || managedOwner) fail("identity_forbidden");
         if (command.reason !== undefined && typeof command.reason !== "string") fail("invalid_identity_input");
-        if (!validCounter(target.authEpoch) || target.authEpoch === 2_147_483_647) fail("identity_not_active");
-        target.authEpoch++; target.revokedAt = now;
+        markIdentityRevoked(state, target, now);
         control.removedParticipants = { ...control.removedParticipants,
           [target.participantId]: { removedAt: now, removedBy: actorId, reason: command.reason?.trim().slice(0, 120) || null } };
         if (target.identityId === state.authority.presenterIdentityId) revokePresenter();

@@ -1,5 +1,6 @@
 import { AccessToken, TrackSource } from "livekit-server-sdk";
-import { parseUserMediaBinding, userMediaScope, verifyUserMediaIdentity, type UserMediaIdentity } from "@vrata/shared-types";
+import { isRoomAdministratorAssignmentId, parseUserMediaBinding, userMediaScope, verifyUserMediaIdentity } from "@vrata/shared-types";
+import type { MediaSourceAttributes } from "./media-source-permissions.js";
 
 export const MEDIA_TOKEN_DEFAULT_TTL_SECONDS = 900;
 export const MEDIA_TOKEN_MAX_TTL_SECONDS = 86_400;
@@ -22,7 +23,7 @@ export interface MediaCredentialPlan {
   readonly apiKey: string;
   readonly apiSecret: string;
   readonly identity: string;
-  readonly attributes?: UserMediaIdentity["attributes"];
+  readonly attributes?: MediaSourceAttributes;
   readonly name: string;
   readonly grant: MediaCredentialGrant;
   readonly ttlSeconds: number;
@@ -77,9 +78,16 @@ export function captureMediaCredentialPlan(input: MediaCredentialPlan): MediaCre
     || canPublishSources.join() !== SOURCES.filter(source => canPublishSources.includes(source)).join()
     || !Number.isSafeInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > MEDIA_TOKEN_MAX_TTL_SECONDS
     || !Number.isSafeInteger(proofExpiresAtSeconds) || proofExpiresAtSeconds < 1) throw new Error("invalid_media_credential_plan");
-  if (attributes && (Object.keys(attributes).join() !== "vrataMediaBinding"
-    || parseUserMediaBinding(identity, attributes)?.scope !== userMediaScope(canPublishSources))) throw new Error("invalid_media_credential_plan");
-  return Object.freeze({ apiKey, apiSecret, identity, ...(attributes ? { attributes: Object.freeze({ vrataMediaBinding: attributes.vrataMediaBinding }) } : {}),
+  if (attributes) {
+    const scope = parseUserMediaBinding(identity, attributes)?.scope;
+    const assignment = attributes.roomAdministratorScreenAssignment;
+    if (scope !== userMediaScope(canPublishSources)
+      || (assignment !== undefined && (scope === "m" || !isRoomAdministratorAssignmentId(assignment)))
+      || !exactKeys(attributes, assignment === undefined ? ["vrataMediaBinding"] : ["roomAdministratorScreenAssignment", "vrataMediaBinding"])) {
+      throw new Error("invalid_media_credential_plan");
+    }
+  }
+  return Object.freeze({ apiKey, apiSecret, identity, ...(attributes ? { attributes: Object.freeze({ ...attributes }) } : {}),
     name, grant: Object.freeze({ room, roomJoin, canPublish, canSubscribe,
     canPublishSources: Object.freeze([...canPublishSources]) }),
     ttlSeconds, proofExpiresAtSeconds, livekitUrl });
@@ -117,10 +125,14 @@ function assertSignedClaims(token: string, plan: MediaCredentialPlan, expiresAtS
     throw new Error("media_credential_claims_mismatch");
   }
   const signed = video as Record<string, unknown>;
-  if (plan.attributes && (typeof claims.attributes !== "object" || claims.attributes === null || Array.isArray(claims.attributes)
-    || !exactKeys(claims.attributes, ["vrataMediaBinding"])
-    || (claims.attributes as Record<string, unknown>).vrataMediaBinding !== plan.attributes.vrataMediaBinding
-    || signed.canPublishData !== true || signed.canUpdateOwnMetadata !== false)) throw new Error("media_credential_claims_mismatch");
+  if (plan.attributes) {
+    const expected = Object.entries(plan.attributes);
+    const actual = claims.attributes as Record<string, unknown>;
+    if (typeof actual !== "object" || actual === null || Array.isArray(actual)
+      || !exactKeys(actual, expected.map(([key]) => key).sort())
+      || expected.some(([key, value]) => actual[key] !== value)
+      || signed.canPublishData !== true || signed.canUpdateOwnMetadata !== false) throw new Error("media_credential_claims_mismatch");
+  }
   if (signed.room !== plan.grant.room || signed.roomJoin !== true || signed.canPublish !== plan.grant.canPublish
     || signed.canSubscribe !== true || !Array.isArray(signed.canPublishSources)
     || signed.canPublishSources.length !== plan.grant.canPublishSources.length

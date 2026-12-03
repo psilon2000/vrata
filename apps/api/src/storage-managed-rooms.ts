@@ -393,26 +393,29 @@ export class PostgresManagedRooms {
     return result.rows[0] ? mapGrant(result.rows[0]) : null;
   }
 
-  // Touches only grant rows: an exchange locks the room before the grant, so this never waits in the other order.
   // An ordinary account grant ends the ordinary account's access. Assignment entry has its own lifecycle.
   async revokeManagedRoomGrant(grantId: string, reason: string | null, operationId: string): Promise<ManagedRoomGrantRecord | null> {
-    const updated = await this.pool.query<GrantRow>(
-      `with target as (select grant_id, room_id, subject, revoked_at from integration_grants
-         where grant_id = $1 and administrator_assignment_id is null),
-       locked as (
-         select g.grant_id from integration_grants g, target
-          where g.revoked_at is null and g.administrator_assignment_id is null
-            and (g.grant_id = target.grant_id
-              or (target.subject is not null and target.revoked_at is null and g.room_id = target.room_id and g.subject = target.subject))
-          order by g.grant_id for update of g)
-       update integration_grants g
-          set revoked_at = now(), revoke_reason = $2, revision = g.revision + 1, last_operation_id = $3, updated_at = now()
-        where g.grant_id in (select grant_id from locked) and g.revoked_at is null
-        returning ${GRANT_COLUMNS.split(",").map(column => `g.${column.trim()}`).join(", ")}`, [grantId, reason, operationId]);
-    const own = updated.rows.find(row => row.grant_id === grantId);
-    if (own) return mapGrant(own);
-    const existing = await this.getManagedRoomGrant(grantId);
-    return existing?.administratorAssignmentId ? null : existing;
+    return this.transaction(async client => {
+      // Order revocation against delegated effects under the parent-room fence.
+      const room = await client.query(`select 1 from rooms r join integration_grants g using (room_id, tenant_id)
+        where g.grant_id = $1 and g.administrator_assignment_id is null for update of r`, [grantId]);
+      if (!room.rowCount) return null;
+      const updated = await client.query<GrantRow>(
+        `with target as (select grant_id, room_id, subject, revoked_at from integration_grants where grant_id = $1),
+         locked as (
+           select g.grant_id from integration_grants g, target
+            where g.revoked_at is null and g.administrator_assignment_id is null
+              and (g.grant_id = target.grant_id
+                or (target.subject is not null and target.revoked_at is null and g.room_id = target.room_id and g.subject = target.subject))
+            order by g.grant_id for update of g)
+         update integration_grants g
+            set revoked_at = now(), revoke_reason = $2, revision = g.revision + 1, last_operation_id = $3, updated_at = now()
+          where g.grant_id in (select grant_id from locked) and g.revoked_at is null
+          returning ${GRANT_COLUMNS.split(",").map(column => `g.${column.trim()}`).join(", ")}`, [grantId, reason, operationId]);
+      const own = updated.rows.find(row => row.grant_id === grantId)
+        ?? (await client.query<GrantRow>(`select ${GRANT_COLUMNS} from integration_grants where grant_id = $1`, [grantId])).rows[0];
+      return own ? mapGrant(own) : null;
+    });
   }
 
   async consumeManagedRoomGrant(roomId: string, codeHash: string, administratorCodeHash?: string): Promise<ManagedRoomGrantConsumeResult> {

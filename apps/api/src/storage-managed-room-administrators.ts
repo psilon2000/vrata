@@ -136,9 +136,7 @@ async function executeCommand(client: PoolClient, scope: AdministrationScope, co
     update integration_room_administrators set revoked_at = clock_timestamp(), revision = $3
     where room_id = $1 and assignment_id = $2 returning revoked_at`, [roomId, command.assignmentId, revision + 1]);
   const revokedAt = revoked.revoked_at.toISOString();
-  if (await revokeManagedAdministratorIdentities(client, scope, command.assignmentId, revokedAt)) {
-    await client.query("update integration_rooms set rotate_requested_at=clock_timestamp() where room_id=$1", [roomId]);
-  }
+  await revokeManagedAdministratorIdentities(client, scope, command.assignmentId, revokedAt);
   return { type: "revoke", revision: revision + 1, assignmentId: command.assignmentId, revokedAt };
 }
 

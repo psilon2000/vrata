@@ -1,11 +1,10 @@
 import type { ParticipantInfo, ParticipantPermission, RoomServiceClient } from "livekit-server-sdk";
 import { createHash } from "node:crypto";
-import type { UserMediaBinding } from "@vrata/shared-types";
 import type { RoomScreenSourceAuthority } from "./identity/contracts.js";
 import { parseMediaRoomName, type ParsedMediaRoom } from "./managed-media-names.js";
 import { validId } from "./identity/authority.js";
 import type { MediaBoundary } from "./identity/protocol.js";
-import { mayPublishScreen, mustEvictExecutorMedia, mustEvictUserMedia, screenSourceLowering, screenSourcesRetired, verifiedSourcePeer } from "./media-source-permissions.js";
+import { mayPublishScreen, mustEvictExecutorMedia, mustEvictUserMedia, screenSourceLowering, screenSourcesRetired, verifiedSourcePeer, type MediaSourceBinding } from "./media-source-permissions.js";
 
 /** 3: eviction also checks the selected identity lineage (revocation, absence, codec-3 epoch) and the room generation.
  * 4: remote-browser executor connections are retired in missing, ended and retired-generation native rooms.
@@ -35,7 +34,7 @@ type NativeRooms = Pick<RoomServiceClient, "listRooms" | "listParticipants" | "r
 };
 type Context = MediaBoundary & { prefix: string; native: NativeRooms };
 type Observation = { fingerprint: string; atMs: number; nativeRoom: "present" | "absent" };
-type Peer = { info: ParticipantInfo; binding: UserMediaBinding | null };
+type Peer = { info: ParticipantInfo; binding: MediaSourceBinding | null };
 /** `retiredNamespace`: the room belongs to a namespace this database owned and retired; nothing in it is current. */
 type OwnedMediaRoom = ParsedMediaRoom & { readonly name: string; readonly retiredNamespace: boolean };
 
@@ -142,7 +141,7 @@ export function createMediaScreenReconciler(input: {
     if (CURRENT_EXECUTOR_REASONS.has(answer.reason)) return "keep";
     return TERMINAL_EXECUTOR_REASONS.has(answer.reason) ? "evict" : "unknown";
   }
-  async function verify(room: OwnedMediaRoom, peer: ParticipantInfo): Promise<UserMediaBinding | null> {
+  async function verify(room: OwnedMediaRoom, peer: ParticipantInfo): Promise<MediaSourceBinding | null> {
     const binding = await verifiedSourcePeer(room.name, peer);
     // A room name fixes its codec; a binding of the other codec is unverified here.
     return binding && (binding.epoch !== undefined) === (room.codec === 3) ? binding : null;

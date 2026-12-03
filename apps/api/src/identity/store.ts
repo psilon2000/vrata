@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { getRoomPermissions, isRoomAdministratorAssignmentId } from "@vrata/shared-types";
 import type { RoomSessionControlState } from "../storage-contracts.js";
-import { activeIdentity, assertIdentityProofDeadline, assertRoomActive, bumpAuthority, checkRevision, fail, identityIsActive, identityLifecycle, identityWasRemoved, portalGuest, validAccountSubject, validCounter, validId } from "./authority.js";
+import { activeIdentity, assertIdentityProofDeadline, assertRoomActive, bumpAuthority, checkRevision, fail, identityIsActive, identityLifecycle, identityWasRemoved, markIdentityRevoked, portalGuest, validAccountSubject, validCounter, validId } from "./authority.js";
 import { transitionIdentityAuthority } from "./transition.js";
 import { roomIdentityCapacityAvailable, waitingRequestCapacityAvailable } from "./admission-limits.js";
 import { projectScreenSourceAuthority } from "./media-source-authority.js";
@@ -47,9 +47,8 @@ export function emptyIdentityAuthority(scope: RoomIdentityScope, legacy?: RoomSe
 }
 
 export function revokeIdentityInTransaction(state: IdentityTransaction, target: RoomIdentityRecord, expectedAuthEpoch: number, at: string): RoomIdentityRecord {
-  if (target.revokedAt || target.authEpoch !== expectedAuthEpoch || !validCounter(expectedAuthEpoch) || expectedAuthEpoch === 2_147_483_647) fail("identity_not_active");
-  target.authEpoch++;
-  target.revokedAt = at;
+  if (target.revokedAt || target.authEpoch !== expectedAuthEpoch) fail("identity_not_active");
+  markIdentityRevoked(state, target, at);
   let changed = false;
   for (const key of ["hostIdentityId", "presenterIdentityId", "ownerIdentityId"] as const) {
     if (state.authority[key] === target.identityId) { state.authority[key] = null; changed = true; }

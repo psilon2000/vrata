@@ -1,10 +1,23 @@
 import { TrackSource, type ParticipantInfo, type ParticipantPermission } from "livekit-server-sdk";
-import { verifyUserMediaIdentity, type UserMediaBinding, type UserMediaScope } from "@vrata/shared-types";
+import { createUserMediaIdentity, isRoomAdministratorAssignmentId, verifyUserMediaIdentity, type UserMediaBinding, type UserMediaIdentity, type UserMediaScope } from "@vrata/shared-types";
 import type { RoomScreenSourceAuthority } from "./identity/contracts.js";
 
-export function mayPublishScreen(authority: RoomScreenSourceAuthority | null, binding: UserMediaBinding): boolean {
+export type MediaSourceAttributes = UserMediaIdentity["attributes"] & { readonly roomAdministratorScreenAssignment?: string };
+export type MediaSourceBinding = UserMediaBinding & { readonly roomAdministratorScreenAssignment?: string };
+
+export async function createMediaSourceIdentity(room: string, binding: MediaSourceBinding): Promise<{
+  identity: string; attributes: MediaSourceAttributes;
+}> {
+  const media = await createUserMediaIdentity(room, binding);
+  const { roomAdministratorScreenAssignment } = binding;
+  if (roomAdministratorScreenAssignment === undefined) return media;
+  // Keep the address and binding readable by already-running v2/v3 clients.
+  return { ...media, attributes: { ...media.attributes, roomAdministratorScreenAssignment } };
+}
+
+export function mayPublishScreen(authority: RoomScreenSourceAuthority | null, binding: MediaSourceBinding): boolean {
   if (!authority?.roomActive) return false;
-  const assignment = binding.roomAdministratorAssignmentId;
+  const assignment = binding.roomAdministratorScreenAssignment;
   const assignments = authority.screenAdministratorAssignments;
   return assignment === undefined ? authority.publisherParticipantIds.includes(binding.participantId)
     : !!assignments && Object.hasOwn(assignments, binding.participantId) && assignments[binding.participantId] === assignment;
@@ -41,9 +54,14 @@ export function screenSourceLowering(scope: UserMediaScope): Partial<Participant
 }
 
 /** The immutable identity, not the participant's current source list, supplies its original credential ceiling. */
-export async function verifiedSourcePeer(room: string, peer: Pick<ParticipantInfo, "identity" | "attributes" | "kind" | "permission">): Promise<UserMediaBinding | null> {
+export async function verifiedSourcePeer(room: string, peer: Pick<ParticipantInfo, "identity" | "attributes" | "kind" | "permission">): Promise<MediaSourceBinding | null> {
   if (peer.kind !== 0 || peer.permission?.canUpdateMetadata !== false) return null;
-  return verifyUserMediaIdentity(room, peer.identity, peer.attributes);
+  const binding = await verifyUserMediaIdentity(room, peer.identity, peer.attributes);
+  if (!binding) return null;
+  const assignment = peer.attributes.roomAdministratorScreenAssignment;
+  if (assignment === undefined) return binding;
+  return binding.scope !== "m" && isRoomAdministratorAssignmentId(assignment)
+    ? { ...binding, roomAdministratorScreenAssignment: assignment } : null;
 }
 
 /** An RPC acknowledgement alone is not evidence that the native server has retired a track. */

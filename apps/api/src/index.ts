@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { AccessToken, TrackSource } from "livekit-server-sdk";
 import { PDFDocument } from "pdf-lib";
 import { extractSceneBundleZipToTemp, normalizeSceneBundleRelativePath, validateSceneBundlePath, validateSceneBundleReference } from "@vrata/asset-pipeline";
-import { createRoomAccessDebugState, createUserMediaIdentity, userMediaScope, getRoomPermissions, hasRoomPermission, parseRoomRole,
+import { createRoomAccessDebugState, userMediaScope, getRoomPermissions, hasRoomPermission, parseRoomRole,
   isRemoteBrowserPublicHttpsBinding, REMOTE_BROWSER_ROOM_POLICY_PATH, type RemoteBrowserPublicHttpsBinding,
   isRoomAdministratorAssignmentId, roomAdministratorResourcePermissions, type RoomPermission, type RoomRole } from "@vrata/shared-types";
 import { getRoomSessionTokenSecret, isRotatedDevelopmentSession, signRoomSessionToken, verifyRoomSessionToken, type RoomSessionRoleSource, type RoomSessionTokenPayload, type RoomSessionTokenVerificationResult } from "@vrata/shared-types/session-token";
@@ -186,6 +186,7 @@ import {
   captureMediaCredentialPlan, releaseMediaCredential, resolveMediaTokenTtlSeconds, signMediaCredential,
   type MediaCredentialPlan, type PreparedMediaCredential, type MediaPublishSource
 } from "./media-credential.js";
+import { createMediaSourceIdentity } from "./media-source-permissions.js";
 
 export {
   isSpatialAudioFeatureEnabled,
@@ -3894,6 +3895,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         const updated = await applyRoomLifecycleWithMedia({ storage, room, actor,
           command: { type: "remove", targetParticipantId,
             ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}) }, expectedRevision: payload.expectedRevision });
+        if (room.managed?.kind === "custom") managedRoomEnforcer.kick();
         deletePresence(roomId, targetParticipantId);
         metrics.participantsRemovedTotal += 1;
         incrementHostActionMetric("remove", "allowed");
@@ -4596,9 +4598,9 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         return json(response, 503, { error: "media_unavailable", reason: "media_epoch_changed", requestId });
       }
     }
-    const mediaIdentity = boundary
-      ? await createUserMediaIdentity(mediaRoom, { participantId: proof.participantId, scope: userMediaScope(publishSources)!,
-        roomAdministratorAssignmentId,
+  const mediaIdentity = boundary
+      ? await createMediaSourceIdentity(mediaRoom, { participantId: proof.participantId, scope: userMediaScope(publishSources)!,
+        roomAdministratorScreenAssignment: roomAdministratorAssignmentId,
         ...(boundary.codec === 3 ? { epoch: proof.authEpoch } : {}) })
       : { identity: proof.participantId };
     const managedCutoff = managedRoomCutoffMs(initialRoom);

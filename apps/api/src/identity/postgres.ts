@@ -29,9 +29,10 @@ async function loadManagedRoomAdministratorAssignments(client: PoolClient, scope
     join integration_room_administrators a on a.room_id = i.room_id and a.subject = i.provenance->>'subject' and a.revoked_at is null
     join integration_grants g on g.room_id = i.room_id and g.tenant_id = i.tenant_id
       and g.grant_id::text = i.provenance->>'grantId' and g.subject = a.subject
-    where i.tenant_id = $1 and i.room_id = $2 and i.revoked_at is null and ($3::text[] is null or i.identity_id = any($3))
+    where i.tenant_id = $1 and i.room_id = $2 and i.revoked_at is null and g.revoked_at is null
+      and ($3::text[] is null or i.identity_id = any($3))
       and ((i.provenance->>'kind' = 'grant' and g.administrator_assignment_id is null)
-        or (i.provenance->>'kind' = 'managed-room-administrator' and g.revoked_at is null and g.administrator_assignment_id = a.assignment_id
+        or (i.provenance->>'kind' = 'managed-room-administrator' and g.administrator_assignment_id = a.assignment_id
           and i.provenance->>'assignmentId' = a.assignment_id::text))`,
   [scope.tenantId, scope.roomId, identityIds]);
   return new Map(rows.map(row => [row.identity_id, row.assignment_id]));
@@ -43,12 +44,11 @@ export async function revokeManagedAdministratorIdentities(client: PoolClient, s
   const { rows } = await client.query<{ identity_id: string }>(`select identity_id from room_identities_v2
     where tenant_id=$1 and room_id=$2 and revoked_at is null and provenance->>'kind'='managed-room-administrator'
       and provenance->>'assignmentId'=$3`, [scope.tenantId, scope.roomId, assignmentId]);
-  if (!rows.length) return false;
+  if (!rows.length) return;
   const state = await load(client, scope, { identityIds: rows.map(row => row.identity_id) }, false, revokedAt);
   if (!state) throw new IdentityStorageError("room_not_found");
   for (const identity of state.identities.values()) revokeIdentityInTransaction(state, identity, identity.authEpoch, revokedAt);
   await save(client, state);
-  return true;
 }
 
 /** Caller already holds the room fence on this same connection. The clock is read after the awaited load. */
@@ -175,6 +175,11 @@ async function save(client: PoolClient, state: IdentityTransaction): Promise<voi
       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict (tenant_id,room_id,identity_id)
       do update set auth_epoch=excluded.auth_epoch, revoked_at=excluded.revoked_at`, [identity.tenantId, identity.roomId, identity.identityId,
       identity.participantId, identity.displayName, identity.baseRole, JSON.stringify(identity.provenance), identity.authEpoch, identity.createdAt, identity.revokedAt]);
+  }
+  if (state.requestManagedMediaRotation) {
+    // Removing access and retiring already-issued media credentials must commit together.
+    await client.query("update integration_rooms set rotate_requested_at=clock_timestamp() where room_id=$1 and tenant_id=$2",
+      [state.room.roomId, state.room.tenantId]);
   }
   const a = state.authority;
   await client.query(`insert into room_identity_authority_v2 (tenant_id,room_id,revision,host_identity_id,owner_identity_id,presenter_identity_id,lifecycle)

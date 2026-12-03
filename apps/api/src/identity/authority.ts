@@ -10,6 +10,13 @@ export function portalGuest(identity: RoomIdentityRecord): boolean {
 }
 export const validCounter = (value: unknown): value is number => Number.isInteger(value) && Number(value) >= 0 && Number(value) <= 2_147_483_647;
 
+export function markIdentityRevoked(state: IdentityTransaction, target: RoomIdentityRecord, at: string): void {
+  if (!validCounter(target.authEpoch) || target.authEpoch === 2_147_483_647) fail("identity_not_active");
+  target.authEpoch++;
+  target.revokedAt = at;
+  if (target.provenance.kind === "managed-room-administrator") state.requestManagedMediaRotation = true;
+}
+
 export function identityLifecycle(input?: RoomSessionControlState | null): RoomIdentityLifecycle {
   const removed = input?.removedParticipants ?? {};
   if (typeof removed !== "object" || Array.isArray(removed) || !Object.keys(removed).every(validId)) fail("invalid_identity_input");

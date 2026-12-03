@@ -5,6 +5,7 @@ import { createUserMediaIdentity } from "@vrata/shared-types";
 import {
   captureMediaCredentialPlan, releaseMediaCredential, resolveMediaTokenTtlSeconds, signMediaCredential, type MediaCredentialPlan
 } from "./media-credential.js";
+import { createMediaSourceIdentity } from "./media-source-permissions.js";
 
 const apiKey = "media-credential-test-key";
 const apiSecret = "media-credential-test-secret";
@@ -154,4 +155,20 @@ test("v2 binds the immutable source class and protected mapping to the exact sig
     assert.rejects(signMediaCredential(captured, nowMs), /media_credential_claims_mismatch/));
   assert.throws(() => plan(exp, { ...binding }), /invalid_media_credential_plan/);
   await assert.rejects(signMediaCredential(plan(exp, { ...binding, grant: { ...captured.grant, room: "other" } }), nowMs), /invalid_media_credential_plan/);
+});
+
+test("the signed screen grant carries the assignment in a separate immutable attribute", async () => {
+  const nowMs = Date.now(), exp = Math.floor(nowMs / 1000) + 60;
+  const media = await createMediaSourceIdentity(grant.room, { participantId: "member", scope: "s", epoch: 1,
+    roomAdministratorScreenAssignment: "00000000-0000-4000-8000-000000000001" });
+  const captured = plan(exp, { ...media, grant: { ...grant, canPublishSources: ["screen_share", "screen_share_audio"] } });
+  const signed = await signMediaCredential(captured, nowMs);
+  assert.ok(signed);
+  const verified = await new TokenVerifier(apiKey, apiSecret).verify(signed.token, 0);
+  assert.deepEqual(verified.attributes, media.attributes);
+  assert.equal(verified.video?.canUpdateOwnMetadata, false);
+  await withSigner((token, sign) => {
+    token.attributes = { vrataMediaBinding: media.attributes.vrataMediaBinding };
+    return sign();
+  }, () => assert.rejects(signMediaCredential(captured, nowMs), /media_credential_claims_mismatch/));
 });

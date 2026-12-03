@@ -1,5 +1,3 @@
-import { isRoomAdministratorAssignmentId } from "./access.js";
-
 /** A media address fixes a source ceiling, not the current role or a JWT lifetime. */
 export type UserMediaScope = "m" | "s" | "ms";
 export interface UserMediaBinding {
@@ -7,8 +5,6 @@ export interface UserMediaBinding {
   readonly scope: UserMediaScope;
   /** Codec 3 only: the authEpoch of the original RS2 proof. Absent means codec 2, which has no lineage. */
   readonly epoch?: number;
-  /** Screen capture authorized by one specific administrator assignment. */
-  readonly roomAdministratorAssignmentId?: string;
 }
 export interface UserMediaIdentity {
   readonly identity: string;
@@ -34,12 +30,9 @@ export function userMediaCodec(binding: Pick<UserMediaBinding, "epoch">): 2 | 3 
 }
 
 function serialize(binding: UserMediaBinding): string {
-  return JSON.stringify({ v: userMediaCodec(binding), participantId: binding.participantId, scope: binding.scope,
-    epoch: binding.epoch, roomAdministratorAssignmentId: binding.roomAdministratorAssignmentId });
-}
-
-function validScreenAssignment(scope: UserMediaScope, assignment: unknown): assignment is string | undefined {
-  return assignment === undefined || scope !== "m" && isRoomAdministratorAssignmentId(assignment);
+  return binding.epoch === undefined
+    ? JSON.stringify({ v: 2, participantId: binding.participantId, scope: binding.scope })
+    : JSON.stringify({ v: 3, participantId: binding.participantId, scope: binding.scope, epoch: binding.epoch });
 }
 
 /** JSON preserves recovered IDs, including UTF-16 escapes, across Go/JS string transport. */
@@ -53,19 +46,16 @@ export function parseUserMediaBinding(identity: string, attributes: Readonly<Rec
     const codec = Number(match[1]);
     if (!parsed || parsed.v !== codec || !validParticipant(parsed.participantId) || parsed.scope !== match[2]) return null;
     if (codec === 3 && !validEpoch(parsed.epoch)) return null;
-    const scope = parsed.scope as UserMediaScope;
-    if (!validScreenAssignment(scope, parsed.roomAdministratorAssignmentId)) return null;
-    const binding: UserMediaBinding = Object.freeze({ participantId: parsed.participantId, scope,
-      ...(codec === 3 ? { epoch: parsed.epoch as number } : {}),
-      ...(parsed.roomAdministratorAssignmentId ? { roomAdministratorAssignmentId: parsed.roomAdministratorAssignmentId } : {}) });
+    const binding: UserMediaBinding = Object.freeze(codec === 3
+      ? { participantId: parsed.participantId, scope: parsed.scope as UserMediaScope, epoch: parsed.epoch as number }
+      : { participantId: parsed.participantId, scope: parsed.scope as UserMediaScope });
     return serialize(binding) === value ? binding : null;
   } catch { return null; }
 }
 
 export async function createUserMediaIdentity(room: string, binding: UserMediaBinding): Promise<UserMediaIdentity> {
   if (typeof room !== "string" || room.length === 0 || room.length > 1024 || !validParticipant(binding.participantId)
-    || !scopes.includes(binding.scope) || binding.epoch !== undefined && !validEpoch(binding.epoch)
-    || !validScreenAssignment(binding.scope, binding.roomAdministratorAssignmentId)) throw new Error("invalid_user_media_binding");
+    || !scopes.includes(binding.scope) || binding.epoch !== undefined && !validEpoch(binding.epoch)) throw new Error("invalid_user_media_binding");
   const codec = userMediaCodec(binding);
   const serialized = serialize(binding);
   const input = new TextEncoder().encode(JSON.stringify([`vrata.media-identity.v${codec}`, room, serialized]));

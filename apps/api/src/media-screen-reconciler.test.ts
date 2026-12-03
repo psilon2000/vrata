@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ParticipantInfo, ParticipantPermission, Room, TrackInfo, TrackSource } from "livekit-server-sdk";
-import { createUserMediaIdentity } from "@vrata/shared-types";
+import { createUserMediaIdentity, verifyUserMediaIdentity } from "@vrata/shared-types";
 import { roomMediaGrantName } from "./identity/media-room.js";
 import { managedMediaRoomName } from "./managed-media-names.js";
 import { createMediaScreenReconciler, type MediaScreenAuthority } from "./media-screen-reconciler.js";
-import { screenSourceLowering } from "./media-source-permissions.js";
+import { createMediaSourceIdentity, screenSourceLowering } from "./media-source-permissions.js";
 
 const namespace = "a".repeat(32), prefix = "vrata-", roomId = "room", mediaRoom = roomMediaGrantName(roomId, prefix, namespace);
 const incarnation = "1".repeat(32), recreated = "2".repeat(32), v3Room = roomMediaGrantName(roomId, prefix, namespace, incarnation);
-async function peer(participantId: string, scope: "m" | "s" | "ms", room = mediaRoom, epoch?: number, roomAdministratorAssignmentId?: string) {
-  const media = await createUserMediaIdentity(room, { participantId, scope, epoch, roomAdministratorAssignmentId });
+async function peer(participantId: string, scope: "m" | "s" | "ms", room = mediaRoom, epoch?: number, roomAdministratorScreenAssignment?: string) {
+  const media = await createMediaSourceIdentity(room, { participantId, scope, epoch, roomAdministratorScreenAssignment });
   const sources = scope === "m" ? [TrackSource.MICROPHONE] : scope === "s" ? [TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO]
     : [TrackSource.MICROPHONE, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO];
   return new ParticipantInfo({ ...media, sid: `sid-${participantId}-${scope}`, permission: new ParticipantPermission({
@@ -104,12 +104,21 @@ test("reassignment does not restore an older screen source or affect the indepen
   const oldScreen = await peer("member", "s", v3Room, 1, oldAssignment);
   const newScreen = await peer("member", "s", v3Room, 1, newAssignment);
   const microphone = await peer("member", "m", v3Room, 1);
-  h.rooms.set(v3Room, [oldScreen, newScreen, microphone]);
+  const canonical = await createUserMediaIdentity(v3Room, { participantId: "member", scope: "s", epoch: 1 });
+  assert.equal(newScreen.attributes.vrataMediaBinding, canonical.attributes.vrataMediaBinding);
+  assert.equal(newScreen.identity, canonical.identity);
+  assert.deepEqual(await verifyUserMediaIdentity(v3Room, newScreen.identity, newScreen.attributes),
+    { participantId: "member", scope: "s", epoch: 1 });
+  h.rooms.set(v3Room, [oldScreen, microphone]);
   h.setDesired({ tenantId: "tenant", authority: { revision: 3, roomActive: true, publisherParticipantIds: [],
     mediaIncarnation: incarnation, screenAdministratorAssignments: { member: newAssignment } } });
   await h.reconciler.runOnce();
   assert.deepEqual(h.updates.map(change => change.identity), [oldScreen.identity]);
   assert.deepEqual(oldScreen.tracks.map(track => track.source), []);
+  // LiveKit keeps one connection per address. The fresh credential replaces the old peer.
+  h.rooms.set(v3Room, [newScreen, microphone]);
+  await h.reconciler.runOnce();
+  assert.equal(h.updates.length, 1);
   assert.deepEqual(newScreen.tracks.map(track => track.source), [TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO]);
   assert.deepEqual(microphone.tracks.map(track => track.source), [TrackSource.MICROPHONE]);
   assert.deepEqual(h.removals, []);

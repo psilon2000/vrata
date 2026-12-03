@@ -175,6 +175,7 @@ export interface IdentityTransaction {
   roomAdministratorRevision?: number;
   managedAccess?: IdentityManagedAccessWindow;
   managedAdministratorAdmission?: boolean;
+  requestManagedMediaRotation?: boolean;
   identityCount: number | null;
   recovery: RoomIdentityRecovery | null;
   invite: RoomInviteRecord | null;
