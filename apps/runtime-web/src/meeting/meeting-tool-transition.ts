@@ -109,7 +109,7 @@ export function createMeetingToolTransition<Screen extends { assertActive(): voi
   current(): MeetingToolContext;
   capture(plan: MeetingToolPlan): Promise<MediaStream>;
   prepareScreen?(plan: MeetingToolPlan, stream: MediaStream): Promise<Screen | void>;
-  stop(plan: MeetingToolPlan, assertActive: () => void, markStopped: () => void): Promise<{ accepted: boolean; blockedReason?: string | null }>;
+  stop(plan: MeetingToolPlan, assertActive: () => void, markStopped: () => void, assertContext: () => void): Promise<{ accepted: boolean; blockedReason?: string | null }>;
   start(plan: MeetingToolPlan, stream: MediaStream | undefined, assertActive: () => void, markStopped: () => void, screen: Screen | void): Promise<boolean>;
   changed(state: MeetingToolTransitionState): void;
   failed?(error: unknown, plan: MeetingToolPlan): void;
@@ -137,10 +137,8 @@ export function createMeetingToolTransition<Screen extends { assertActive(): voi
       try { checkPrevious(plan); } catch { invalidate("surface-changed"); }
     }
   }
-  function check(plan: MeetingToolPlan, ticket: number): void {
-    sync();
-    const current = input.current();
-    if (ticket !== generation || plan.leaseKey !== current.leaseKey || plan.surfaceId !== current.selectedSurfaceId
+  function checkContext(plan: MeetingToolPlan, current: MeetingToolContext): void {
+    if (plan.leaseKey !== current.leaseKey || plan.surfaceId !== current.selectedSurfaceId
       || authorize(current, plan.intent)) throw new MeetingToolTransitionError("context-changed");
     if (plan.replace && (!current.stopRevisionSupported || current.xrActive)) throw new MeetingToolTransitionError("context-changed");
     if (plan.keepsWhiteboardStrokes && !current.whiteboardResumeSupported) throw new MeetingToolTransitionError("context-changed");
@@ -149,7 +147,6 @@ export function createMeetingToolTransition<Screen extends { assertActive(): voi
     if (current.objectAllowed?.(type) === false) throw new MeetingToolTransitionError("context-changed");
     if (!surface || !current.physicalSurfaceIds.has(plan.surfaceId) || surface.visible === false || !surface.allowedObjectTypes.includes(type)
       || surface.lockedByParticipantId && surface.lockedByParticipantId !== current.participantId) throw new MeetingToolTransitionError("surface-changed");
-    if (captured && !captured.getVideoTracks().some(track => track.readyState === "live")) throw new MeetingToolTransitionError("capture-ended");
   }
   function checkPrevious(plan: MeetingToolPlan): void {
     const current = input.current(), id = current.surfaces?.[plan.surfaceId]?.activeObjectId ?? null;
@@ -163,7 +160,14 @@ export function createMeetingToolTransition<Screen extends { assertActive(): voi
     let screen: Screen | void = undefined;
     let stoppedPrevious = false;
     const markStopped = () => { stoppedPrevious = true; };
-    const assertActive = () => { check(plan, ticket); screen?.assertActive(); };
+    const assertContext = () => checkContext(plan, input.current());
+    const assertActive = () => {
+      sync();
+      if (ticket !== generation) throw new MeetingToolTransitionError("context-changed");
+      assertContext();
+      if (captured && !captured.getVideoTracks().some(track => track.readyState === "live")) throw new MeetingToolTransitionError("capture-ended");
+      screen?.assertActive();
+    };
     try {
       assertActive(); checkPrevious(plan);
       if (plan.intent.kind === "screen") {
@@ -179,7 +183,7 @@ export function createMeetingToolTransition<Screen extends { assertActive(): voi
       }
       if (plan.replace && plan.intent.kind !== "document") {
         publish("stopping", plan); assertActive(); checkPrevious(plan);
-        const stopped = await input.stop(plan, assertActive, markStopped);
+        const stopped = await input.stop(plan, assertActive, markStopped, assertContext);
         if (!stopped.accepted) throw new MeetingToolTransitionError(["revision-mismatch", "missing-object", "object-surface-mismatch"].includes(stopped.blockedReason ?? "") ? "surface-changed" : "stop-unconfirmed");
         markStopped();
         assertActive();

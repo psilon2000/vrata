@@ -916,8 +916,8 @@ const mediaSurfaceCommands = createMediaSurfaceCommandClient({
   createConnectionError: () => createFaultError("ConnectionError", "room_state_failed")
 });
 const deferredScreenShareStops = createDeferredMediaStopQueue({
-  session: () => spaceLeaving || sessionControlBlocked || roomPageSuspended || runtimeSessionGate.reason || roomStateRenewal.expired()
-    ? null : showSession(),
+  session: screenShareStopSession,
+  connection: showSession,
   connected: () => Boolean(roomStateClient && roomStateConnected && roomStateOccupancySeen),
   participantId: () => participantId,
   activeObject: surfaceId => activeMediaObjectForSurface(surfaceId),
@@ -4833,6 +4833,11 @@ function showSession(): string {
   return JSON.stringify([roomId, participantId, roomStateConnectionGeneration]);
 }
 
+function screenShareStopSession(): string | null {
+  return spaceLeaving || sessionControlBlocked || roomPageSuspended || runtimeSessionGate.reason || roomStateRenewal.expired()
+    ? null : JSON.stringify([roomId, participantId]);
+}
+
 function localShowEntry(address: SurfaceObjectAddress): ScreenShareRuntimeEntry | null {
   if (address.type !== SCREEN_SHARE_OBJECT_TYPE || address.ownerParticipantId !== participantId) return null;
   const entry = screenShareEntryForObject(address.objectId);
@@ -4893,6 +4898,7 @@ async function stopMeetingShow(address: ShowAddress, ownOnly = true): Promise<vo
   const label = getMediaSurfaceLabel(surfaceId);
   pendingShowStops.add(surfaceId);
   const authorization = meetingToolsCurrent?.().leaseKey;
+  const cleanupSession = screenShareStopSession();
   const releasedLocal = releaseLocalShow(address);
   meetingActiveShows?.sync();
   const check = () => {
@@ -4908,7 +4914,10 @@ async function stopMeetingShow(address: ShowAddress, ownOnly = true): Promise<vo
     if (isDocumentSurfaceType(address.type)) await documentSurfaceTransaction.stopAndUnlink(object, check);
     else {
       const stopped = await stopAddressedObject(address, "show-stop").catch(() => {
-        if (releasedLocal && session === showSession()) deferredScreenShareStops.enqueue(address.objectId, surfaceId, true);
+        if (releasedLocal && cleanupSession && cleanupSession === screenShareStopSession()) {
+          deferredScreenShareStops.enqueue(address.objectId, surfaceId, session);
+          void deferredScreenShareStops.flush();
+        }
         throw new DocumentSurfaceFailure("stop-unconfirmed");
       });
       if (!stopped.accepted) throw new DocumentSurfaceFailure("stop-rejected");
@@ -4984,12 +4993,16 @@ function initializeMeetingTools(): void {
         }
       } };
     },
-    stop: async (plan, check, markStopped) => {
+    stop: async (plan, check, markStopped, assertContext) => {
       const previous = plan.previous!;
       const object = activeMediaObjectForSurface(plan.surfaceId);
       if (!object || !sameSurfaceObject(previous, object)) throw new MeetingToolTransitionError("surface-changed");
       if (isDocumentSurfaceType(object.type)) {
-        await documentSurfaceTransaction.stopAndUnlink(object, check, markStopped);
+        // The confirmed Stop still needs to finish unlinking if the capture was cancelled.
+        await documentSurfaceTransaction.stopAndUnlink(object, check, markStopped, () => {
+          assertContext();
+          if (!hasStopAuthority(previous)) throw new DocumentSurfaceFailure("surface-changed");
+        });
         return { accepted: true };
       }
       return stopAddressedObject(previous, "meeting-replace").catch(() => { throw new MeetingToolTransitionError("stop-unconfirmed"); });
@@ -6343,6 +6356,7 @@ async function ensureBaseMediaRoom(): Promise<Room> {
     return livekitRoom;
   }
   const room = await mediaRoomConnection.ensure();
+  mediaRoomConnection.release(room);
   if (sessionControlBlocked || spaceLeaving) {
     mediaLifecycle.invalidate(room, "session-blocked");
     await room.disconnect();
@@ -6390,6 +6404,7 @@ function roomPermitsScreenShare(room: Room): boolean {
 const mediaSourceUpgrade = createMediaSourceUpgrade<Room, Awaited<ReturnType<typeof planVoiceSession>>>({
   current: () => livekitRoom,
   ensureBase: ensureBaseMediaRoom,
+  ownsBase: room => mediaRoomConnection.owns(room),
   connected: room => room.state === ConnectionState.Connected,
   permitsShare: roomPermitsScreenShare,
   assertActive: () => {
@@ -7097,20 +7112,24 @@ async function refreshPresence(): Promise<void> {
 }
 
 function setupAudio(room: Room): void {
+  const sessionActive = () => !spaceLeaving && !sessionControlBlocked && !roomPageSuspended && !runtimeSessionGate.reason;
   const invalidatePreparedScreen = () => {
     const phase = meetingTools?.snapshot().phase;
-    if (!shareMockEnabled && isCurrentAudioRoom(room) && (phase === "preparing" || phase === "stopping" || phase === "starting")) {
+    if (!shareMockEnabled && (phase === "preparing" || phase === "stopping" || phase === "starting")) {
       meetingTools?.invalidateScreen();
     }
   };
+  const connectionLost = () => {
+    if (sessionActive() && mediaSourceUpgrade.ownsRoom(room)) invalidatePreparedScreen();
+  };
   room.on(RoomEvent.Disconnected, () => {
-    invalidatePreparedScreen();
+    connectionLost();
     mediaLifecycle.invalidate(room, "disconnected");
     clearMediaRoomReference(room, "livekit_disconnected");
   });
   const reconnecting = (republish: boolean) => {
+    connectionLost();
     if (!isCurrentAudioRoom(room)) return;
-    invalidatePreparedScreen();
     audioReconnecting = true;
     // A signal resume can retain its publication. A full reconnect must prove it again.
     microphoneAwaitingPublication = republish;
@@ -7137,8 +7156,9 @@ function setupAudio(room: Room): void {
     if (isCurrentAudioRoom(room) && isMicrophonePublication(publication)) refreshLocalMicrophone(room);
   });
   room.on(RoomEvent.ParticipantPermissionsChanged, (previous, participant) => {
-    if (participant !== room.localParticipant || !mediaSourceUpgrade.noteShareDowngrade(room, liveKitPermissionsAllowScreenShare(previous))) return;
-    if (!shareMockEnabled) meetingTools?.invalidateScreen();
+    if (!sessionActive() || participant !== room.localParticipant
+      || !mediaSourceUpgrade.noteShareDowngrade(room, liveKitPermissionsAllowScreenShare(previous))) return;
+    invalidatePreparedScreen();
     if (livekitRoom !== room) return;
     for (const entry of screenShareRuntimeByObjectId.values()) {
       if (entry.remote || entry.stopping || entry.publishedTracks.length === 0) continue;

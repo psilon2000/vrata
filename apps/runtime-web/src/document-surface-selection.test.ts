@@ -238,3 +238,36 @@ for (const lost of [false, true]) test(`unlink uses the guard before an exact co
   assert.deepEqual(h.writes(), lost ? [] : [{ action: "unlink", generation: "2", stamp: "original-stamp",
     binding: "original-binding", assignment: null, stopCommandId: "stop-1" }]);
 });
+
+for (const outcome of ["lost-before-stop", "lost-after-stop", "rights-revoked", "binding-changed"] as const) {
+  test(`document Stop completion is fenced separately from screen preparation (${outcome})`, async () => {
+    const object = previous("image", "selected"), h = fixture("image", object);
+    h.state.library = [h.bound];
+    h.state.assignment = "original-assignment";
+    let mediaConnected = true;
+    const assertPrepared = () => { h.assertActive(); if (!mediaConnected) throw new Error("media-disconnected"); };
+    const read = h.hooks.read, write = h.hooks.write;
+    h.hooks.read = async () => {
+      const guard = await read();
+      if (outcome === "lost-before-stop") mediaConnected = false;
+      return guard;
+    };
+    h.hooks.stop = async () => {
+      mediaConnected = false;
+      h.state.object = null;
+      if (outcome === "rights-revoked") h.state.allowed = false;
+      if (outcome === "binding-changed") h.state.assignment = "newer-assignment";
+      return true;
+    };
+    h.hooks.write = request => request.action === "unlink" && request.assignment !== h.state.assignment
+      ? Promise.reject(new DocumentSurfaceGuardRejection(409, "surface_guard_changed")) : write(request);
+    const pending = h.actions.stopAndUnlink(object, assertPrepared, () => h.calls.push(["previous-stopped"]), h.assertActive);
+    if (outcome === "lost-after-stop") await pending;
+    else await assert.rejects(pending, { message: outcome === "lost-before-stop" ? "media-disconnected" : "stopped-binding-unconfirmed" });
+    assert.equal(h.names().includes("stop"), outcome !== "lost-before-stop");
+    const writes = outcome === "lost-after-stop" || outcome === "binding-changed";
+    assert.deepEqual(h.writes(), writes ? [{ action: "unlink", generation: "2", stamp: "original-stamp",
+      binding: "original-binding", assignment: "original-assignment", stopCommandId: "stop-1" }] : []);
+    assert.equal(h.state.library[0].linkedSurfaceId, outcome === "lost-after-stop" ? null : "screen");
+  });
+}

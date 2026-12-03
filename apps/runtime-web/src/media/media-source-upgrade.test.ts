@@ -18,9 +18,17 @@ function fixture(initialShare = false) {
     prepare: async share => { events.push(`prepare:${share}`); await gates.prepare(); return share; },
     create: () => ({ id: ++id, share: false }),
     retire: async room => { events.push(`retire:${room.id}`); current = null; await gates.retire(); events.push("retired"); },
-    connect: async (room, share) => { events.push(`connect:${room.id}:${share}`); await gates.connect(); room.share = share; },
+    connect: async (room, share): Promise<void> => {
+      assert.equal(controller.ownsRoom(room), true);
+      events.push(`connect:${room.id}:${share}`); await gates.connect(); room.share = share;
+    },
     install: room => { events.push(`install:${room.id}`); current = room; },
-    dispose: async room => { events.push(`dispose:${room.id}`); if (current === room) current = null; await gates.dispose(); },
+    dispose: async (room): Promise<void> => {
+      events.push(`dispose:${room.id}`);
+      if (current === room) current = null;
+      assert.equal(controller.ownsRoom(room), false);
+      await gates.dispose();
+    },
     restoreMicrophone: async () => { events.push(`mic:${joined}:${muted}`); await gates.restore(); },
     transition: value => { events.push(`transition:${value}`); },
     recoveryFailed: () => { events.push("recovery-failed"); joined = false; },

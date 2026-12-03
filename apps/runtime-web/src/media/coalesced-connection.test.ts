@@ -5,11 +5,12 @@ import { createCoalescedConnection } from "./coalesced-connection.js";
 
 test("concurrent callers share one connection promise and result", async () => {
   let created = 0;
+  const room = { id: 1 };
   let releaseConnection!: () => void;
   const connectionGate = new Promise<void>((resolve) => { releaseConnection = resolve; });
   const connector = createCoalescedConnection({
-    create: () => ({ id: ++created }),
-    connect: async () => connectionGate,
+    create: () => { created++; return room; },
+    connect: async (resource): Promise<void> => { assert.equal(connector.owns(resource), true); await connectionGate; },
     cleanupFailed: () => undefined
   });
 
@@ -24,6 +25,9 @@ test("concurrent callers share one connection promise and result", async () => {
   assert.equal(firstResult, secondResult);
   assert.equal(firstResult.id, 1);
   assert.equal(connector.hasInFlight(), false);
+  assert.equal(connector.owns(room), true);
+  connector.release(room);
+  assert.equal(connector.owns(room), false);
 });
 
 test("failed connection cleans its resource and permits a fresh retry", async () => {
@@ -69,7 +73,7 @@ test("invalidating an in-flight connection cleans it and prevents delivery", asy
         await connectionGate;
       }
     },
-    cleanupFailed: (resource) => { cleaned.push(resource.id); },
+    cleanupFailed: (resource): void => { assert.equal(connector.owns(resource), false); cleaned.push(resource.id); },
     createInvalidatedError: () => new Error("session_blocked")
   });
 

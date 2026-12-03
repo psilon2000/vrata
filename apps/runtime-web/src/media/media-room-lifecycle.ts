@@ -15,6 +15,7 @@ export interface MediaRoomIdleScheduler<Room> {
 
 export function createDeferredMediaStopQueue(options: {
   session(): string | null;
+  connection(): string;
   connected(): boolean;
   participantId(): string;
   activeObject(surfaceId: string): MediaObjectInstance | null;
@@ -23,35 +24,40 @@ export function createDeferredMediaStopQueue(options: {
   send(objectId: string, surfaceId: string, revision?: number): Promise<"done" | "retry">;
   scheduleRetry(callback: () => void): void;
 }) {
-  type Stop = { surfaceId: string; inFlight: boolean; retried: boolean; lastSession?: string };
+  type Stop = { surfaceId: string; session: string; inFlight: boolean; retried: boolean; lastConnection?: string; requireRevision: boolean };
   const pending = new Map<string, Stop>();
 
-  function scheduleRetry(objectId: string, stop: Stop, session: string): void {
+  function scheduleRetry(objectId: string, stop: Stop, connection: string): void {
     if (stop.retried) return;
     stop.retried = true;
     options.scheduleRetry(() => {
-      if (options.session() === session && pending.get(objectId) === stop) void send(objectId, stop, true);
+      if (options.connection() === connection && pending.get(objectId) === stop) void send(objectId, stop, true);
     });
   }
 
   async function send(objectId: string, stop: Stop, retry = false): Promise<void> {
-    const session = options.session();
-    if (!session || !options.connected() || stop.inFlight || (!retry && stop.lastSession === session)) return;
+    if (options.session() !== stop.session) {
+      pending.delete(objectId);
+      return;
+    }
+    const connection = options.connection();
+    if (!options.connected() || stop.inFlight || (!retry && stop.lastConnection === connection)) return;
     const { surfaceId } = stop;
     const object = options.activeObject(surfaceId);
+    const revisionSupported = options.revisionSupported();
     // The surface can still point to a failed publication until the addressed stop succeeds.
     if (!object || object.objectId !== objectId || object.surfaceId !== surfaceId
       || object.type !== SCREEN_SHARE_OBJECT_TYPE || object.ownerParticipantId !== options.participantId()
-      || !options.hasStopAuthority(object)) {
+      || !options.hasStopAuthority(object) || (stop.requireRevision && !revisionSupported)) {
       pending.delete(objectId);
       return;
     }
 
     stop.inFlight = true;
-    stop.lastSession = session;
+    stop.lastConnection = connection;
     let result: "done" | "retry";
     try {
-      result = await options.send(objectId, surfaceId, options.revisionSupported() ? object.revision : undefined);
+      result = await options.send(objectId, surfaceId, revisionSupported ? object.revision : undefined);
     } catch {
       result = "retry";
     } finally {
@@ -59,19 +65,19 @@ export function createDeferredMediaStopQueue(options: {
     }
     if (pending.get(objectId) !== stop) return;
     if (result === "done") pending.delete(objectId);
-    else if (options.session() === session) scheduleRetry(objectId, stop, session);
+    else if (options.connection() === connection) scheduleRetry(objectId, stop, connection);
     else await send(objectId, stop); // A reconnect snapshot may have arrived while this send was pending.
   }
 
   return {
-    enqueue(objectId: string, surfaceId: string, afterFailure = false): void {
+    enqueue(objectId: string, surfaceId: string, failedConnection?: string): void {
       const session = options.session();
       if (!session || pending.has(objectId)) return;
-      const stop: Stop = { surfaceId, inFlight: false, retried: false };
+      const stop: Stop = { surfaceId, session, inFlight: false, retried: false,
+        lastConnection: failedConnection, requireRevision: failedConnection !== undefined };
       pending.set(objectId, stop);
-      if (afterFailure) {
-        stop.lastSession = session;
-        scheduleRetry(objectId, stop, session);
+      if (failedConnection !== undefined && options.connection() === failedConnection) {
+        scheduleRetry(objectId, stop, failedConnection);
       }
     },
     clear: () => pending.clear(),

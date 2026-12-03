@@ -335,13 +335,13 @@ test("media-room events are accepted only from the current room generation", () 
 });
 
 function stopQueueFixture() {
-  const state = { session: "socket-1" as string | null, connected: true, authority: true, revisionSupported: true };
+  const state = { session: "admission" as string | null, connection: "socket-1", connected: true, authority: true, revisionSupported: true };
   const active: MediaObjectInstance = { objectId: "share-1", surfaceId: "surface-1", ownerParticipantId: "self",
     type: "screen-share", status: "active", roomId: "room", revision: 1, state: {}, createdAtMs: 0, updatedAtMs: 0 };
   const timers: (() => void)[] = [], sent: [string, string, number | undefined][] = [];
   const hooks = { activeObject: () => active as MediaObjectInstance | null, send: async (): Promise<"done" | "retry"> => "done" };
   const queue = createDeferredMediaStopQueue({
-    session: () => state.session, connected: () => state.connected, participantId: () => "self",
+    session: () => state.session, connection: () => state.connection, connected: () => state.connected, participantId: () => "self",
     activeObject: surfaceId => { assert.equal(surfaceId, "surface-1"); return hooks.activeObject(); },
     hasStopAuthority: () => state.authority, revisionSupported: () => state.revisionSupported,
     send: (object, surface, revision) => { sent.push([object, surface, revision]); return hooks.send(); },
@@ -382,7 +382,7 @@ test("deferred media stop retries once with the fresh revision and then waits fo
   await f.queue.flush();
   assert.equal(f.sent.length, 2);
 
-  f.state.session = "socket-2";
+  f.state.connection = "socket-2";
   f.hooks.send = async () => "done";
   await f.queue.flush();
   assert.equal(f.sent.length, 3);
@@ -408,7 +408,7 @@ for (const change of ["surface", "object", "owner", "authority", "exit", "new so
     if (change === "owner") f.active.ownerParticipantId = "another-participant";
     if (change === "authority") f.state.authority = false;
     if (change === "exit") f.state.session = null;
-    if (change === "new socket") f.state.session = "socket-2";
+    if (change === "new socket") f.state.connection = "socket-2";
     f.timers.shift()!();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(f.sent, [["share-1", "surface-1", 1]]);

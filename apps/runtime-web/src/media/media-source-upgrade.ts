@@ -14,6 +14,7 @@ export function permitsScreenShare(permission: { canPublish?: boolean; canPublis
 export function createMediaSourceUpgrade<Room, Plan>(options: {
   current: () => Room | null;
   ensureBase: () => Promise<Room>;
+  ownsBase?: (room: Room) => boolean;
   connected: (room: Room) => boolean;
   permitsShare: (room: Room) => boolean;
   assertActive: () => void;
@@ -30,7 +31,9 @@ export function createMediaSourceUpgrade<Room, Plan>(options: {
 }) {
   let generation = 0, pending: Promise<Room> | null = null;
   let downgrade = 0, authorizedDowngrade = 0;
-  let candidate: Room | null = null;
+  let candidate: { room: Room; ticket: number } | null = null;
+  const ownsRoom = (room: Room): boolean => room === options.current() || options.ownsBase?.(room) === true
+    || (candidate !== null && candidate.room === room && candidate.ticket === generation);
   const assertActive = (ticket: number) => {
     options.assertActive();
     if (generation !== ticket) throw options.invalidatedError();
@@ -38,7 +41,7 @@ export function createMediaSourceUpgrade<Room, Plan>(options: {
   const connect = async (plan: Plan, ticket: number, shareAuthorization?: number): Promise<Room> => {
     assertActive(ticket);
     const room = options.create();
-    candidate = room;
+    candidate = { room, ticket };
     try {
       await options.connect(room, plan);
       assertActive(ticket);
@@ -49,6 +52,7 @@ export function createMediaSourceUpgrade<Room, Plan>(options: {
       assertActive(ticket);
       return room;
     } catch (error) {
+      candidate = null;
       // Cleanup must complete before another same-identity connection is attempted.
       try { await options.dispose(room); }
       catch { throw new MediaUpgradeCleanupError(); }
@@ -117,8 +121,9 @@ export function createMediaSourceUpgrade<Room, Plan>(options: {
       try { return await request; }
       finally { if (pending === request) pending = null; }
     },
+    ownsRoom,
     noteShareDowngrade(room: Room, previouslyPermitted: boolean): boolean {
-      if ((room !== options.current() && room !== candidate) || !previouslyPermitted || options.permitsShare(room)) return false;
+      if (!ownsRoom(room) || !previouslyPermitted || options.permitsShare(room)) return false;
       downgrade++;
       return true;
     },
