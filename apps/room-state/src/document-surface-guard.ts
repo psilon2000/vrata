@@ -22,7 +22,7 @@ export interface DelegatedSurfaceEffect {
 interface Mark {
   surfaceId: string; stamp: string; previousStamp: string; transition?: Transition; selection?: Selection; cleanupBinding?: string;
 }
-interface PendingSelection {
+interface PendingDocumentChange {
   finish: () => Promise<unknown>;
   retry?: ReturnType<typeof setTimeout>;
 }
@@ -77,7 +77,7 @@ function content(room: RoomState | undefined, surfaceId: string): string {
 
 /** One process registration and one ordered queue per room while it has work.
  * The next read can re-stamp a mark that only changes guard metadata. A delegated
- * selection also changes a document binding, so it must settle before later work. */
+ * selection or stop can change a document binding and must settle before later work. */
 export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: string | null; fetch?: typeof fetch; onReplaced?: () => void }) {
   const instanceId = randomUUID();
   let observedGeneration: string | undefined;
@@ -88,17 +88,17 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
   const stamps = new Map<string, Map<string, string>>();
   const dirty = new Map<string, Set<string>>();
   const queues = new Map<string, { tail: Promise<unknown>; size: number }>();
-  const pendingSelections = new Map<string, PendingSelection>();
+  const pendingDocumentChanges = new Map<string, PendingDocumentChange>();
   const endpoint = options.baseUrl && new URL(surfaceGuardInternalPath, options.baseUrl);
 
-  function clearSelection(roomId: string): void {
-    const timer = pendingSelections.get(roomId)?.retry;
+  function clearDocumentChange(roomId: string): void {
+    const timer = pendingDocumentChanges.get(roomId)?.retry;
     if (timer) clearTimeout(timer);
-    pendingSelections.delete(roomId);
+    pendingDocumentChanges.delete(roomId);
   }
 
   function dispose(): void {
-    for (const roomId of pendingSelections.keys()) clearSelection(roomId);
+    for (const roomId of pendingDocumentChanges.keys()) clearDocumentChange(roomId);
   }
 
   function superseded(): never {
@@ -160,7 +160,7 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
     entry.size += 1;
     queues.set(roomId, entry);
     const result = entry.tail.then(async () => {
-      const pending = pendingSelections.get(roomId);
+      const pending = pendingDocumentChanges.get(roomId);
       if (!pending) return work();
       try {
         await pending.finish();
@@ -189,10 +189,13 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
   async function sendMark(body: Record<string, unknown>): Promise<boolean> {
     try {
       const result = await request(body);
-      const { status } = await result.json() as { status?: string };
+      const { status, error } = await result.json() as { status?: string; error?: string };
       if (result.status === 409 && status === "stale") superseded();
       if (result.status === 409 && status === "selection_changed") throw new SurfaceSelectionChanged();
       if (result.status === 409 && status === "administrator_denied") throw new SurfaceAdministratorDenied();
+      if (result.status === 400 && body.action === "mark-administrator" && error === "invalid_surface_guard") {
+        throw new SurfaceAdministratorDenied();
+      }
       if (!result.ok) throw new Error("surface_guard_mark_unavailable");
       if (status === "virtual") return false;
       if (status !== "marked") throw new Error("surface_guard_mark_unavailable");
@@ -204,7 +207,7 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
   }
 
   function markBody(current: string, roomId: string, changes: Mark[], selectionAuthority?: SelectionAuthority, delegatedEffect?: DelegatedSurfaceEffect) {
-    return { action: "mark", generation: current, instanceId, roomId, ordinal: String(++ordinal), changes,
+    return { action: delegatedEffect ? "mark-administrator" : "mark", generation: current, instanceId, roomId, ordinal: String(++ordinal), changes,
       selectionAuthority: delegatedEffect ? undefined : selectionAuthority, delegatedEffect };
   }
 
@@ -221,15 +224,15 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
     }
   }
 
-  function retrySelection(roomId: string, selection: PendingSelection, delay = 1000): void {
-    selection.retry = setTimeout(() => {
+  function retryDocumentChange(roomId: string, change: PendingDocumentChange, delay = 1000): void {
+    change.retry = setTimeout(() => {
       void serial(roomId, () => undefined).catch(() => {
-        if (pendingSelections.get(roomId) === selection) retrySelection(roomId, selection, Math.min(delay * 2, 30_000));
+        if (pendingDocumentChanges.get(roomId) === change) retryDocumentChange(roomId, change, Math.min(delay * 2, 30_000));
       });
     }, delay).unref();
   }
 
-  async function confirmSelection<T>(roomId: string, changes: Mark[], delegated: DelegatedSurfaceEffect, commit: () => T,
+  async function confirmDocumentChange<T>(roomId: string, changes: Mark[], delegated: DelegatedSurfaceEffect, commit: () => T,
     alive?: () => boolean): Promise<T | undefined> {
     const current = await authority().catch(error => {
       if (error instanceof SurfaceHandlerReplaced) throw error;
@@ -243,13 +246,13 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
       try {
         persisted = await sendMark(body);
       } catch (error) {
-        if (!(error instanceof SurfaceGuardUnavailable)) clearSelection(roomId);
+        if (!(error instanceof SurfaceGuardUnavailable)) clearDocumentChange(roomId);
         throw error;
       }
-      clearSelection(roomId);
+      clearDocumentChange(roomId);
       if (replaced) throw new SurfaceHandlerReplaced();
       if (!persisted) throw new SurfaceSelectionChanged();
-      // The confirmed binding is already visible to readers. Finish publication
+      // The change to the binding is already visible to readers. Finish publication
       // even if the initiating socket closed while the transaction was in flight.
       const result = commit();
       adopt(roomId, changes, true);
@@ -260,8 +263,8 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
     } catch (error) {
       if (!(error instanceof SurfaceGuardUnavailable)) throw error;
       const pending = { finish };
-      pendingSelections.set(roomId, pending);
-      retrySelection(roomId, pending);
+      pendingDocumentChanges.set(roomId, pending);
+      retryDocumentChange(roomId, pending);
       throw error;
     }
   }
@@ -298,6 +301,7 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
     mutate<T>(roomId: string, get: () => RoomState | undefined,
       project: (before: RoomState | undefined) => RoomState | undefined,
       commit: () => T, options?: { alive?: () => boolean; command?: TransitionCommand; changedSurface?: string;
+        publishAfterReceipt?: boolean;
         deferEmptySurfaceMarks?: boolean;
         delegatedEffect?: () => DelegatedSurfaceEffect | undefined;
         guardedSelection?: { actorId: string; assignment: string; authority: SelectionAuthority };
@@ -312,6 +316,7 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
         if (options?.alive?.() === false) return undefined;
         const before = get();
         const after = project(before);
+        const delegated = options?.delegatedEffect?.();
         const changes: Mark[] = [];
         if (before !== after) {
           const surfaces = new Set([...Object.keys(before?.mediaObjects.surfaces ?? {}), ...Object.keys(after?.mediaObjects.surfaces ?? {})]);
@@ -331,6 +336,7 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
               && [command.actorId, command.commandId, changedObject.objectId, document ?? "none"]
                 .every(value => value.length <= 512 && !value.includes("\0"))
               ? { ...command, objectId: changedObject.objectId, documentId: document } : undefined;
+            if (delegated && command?.kind === "stop" && document && !transition) throw new SurfaceSelectionChanged();
             let selection: Selection | undefined;
             if (acceptedChange && next && options?.guardedSelection) {
               const selected = documentId(next);
@@ -346,15 +352,16 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
             changes.push({ surfaceId, stamp: randomUUID(), previousStamp: stamp(roomId, surfaceId), transition, selection, cleanupBinding: cleanup?.binding });
           }
         }
-        const delegated = options?.delegatedEffect?.();
         if (!changes.length && !delegated) return commit();
-        if (delegated && changes.some(change => change.selection)) return confirmSelection(roomId, changes, delegated, commit, options?.alive);
+        if (delegated && changes.some(change => change.selection || (change.transition?.kind === "stop" && change.transition.documentId))) {
+          return confirmDocumentChange(roomId, changes, delegated, commit, options?.alive);
+        }
         const persisted = await mark(roomId, changes, guardedEffect?.authority, delegated);
         if (replaced) throw new SurfaceHandlerReplaced();
         if (guardedEffect && changes.length > 0 && !persisted) throw new SurfaceGuardUnavailable("surface_guard_unavailable");
         // A memory API has no persisted handler and still checks the current assignment.
         if (delegated && !persisted) await authorizeAdministrator(roomId, delegated);
-        if (options?.alive?.() === false) {
+        if (!(delegated && options?.publishAfterReceipt && persisted) && options?.alive?.() === false) {
           if (persisted) unresolved(roomId, changes);
           return undefined;
         }

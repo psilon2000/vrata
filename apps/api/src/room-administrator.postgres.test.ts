@@ -510,7 +510,7 @@ test("room admin revocation: shared resources, plugin authoring and screen crede
   const instanceId = randomUUID();
   const generation = await storage.activateSurfaceHandler(await storage.readSurfaceHandlerGeneration(), instanceId);
   assert.ok(generation);
-  const mark = (id: string, ordinal: number) => guard({ action: "mark", roomId: room.roomId, generation, instanceId,
+  const mark = (id: string, ordinal: number) => guard({ action: "mark-administrator", roomId: room.roomId, generation, instanceId,
     ordinal: String(ordinal), changes: [{ surfaceId: "debug-main", previousStamp: "00000000-0000-0000-0000-000000000000", stamp: randomUUID() }],
     delegatedEffect: delegatedEffect(id, "surface.create-object") });
   assert.deepEqual(await (await mark(assignmentId, 1)).json(), { status: "marked" });

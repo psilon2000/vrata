@@ -32,14 +32,17 @@ export type VerifiedParticipantAuthority = VerifiedAdministrator & Pick<Verified
 
 /** Roster changes do not increment the leading/presenting revision. Order both snapshots separately. */
 function latestAdministrator(previous: VerifiedAdministrator, incoming: VerifiedAdministrator): VerifiedAdministrator {
+  if (incoming.roomAdministratorRevision === undefined) {
+    // A previous API version cannot verify a cached assignment.
+    return previous.roomAdministratorRevision === undefined ? {}
+      : { roomAdministratorRevision: undefined, roomAdministratorAssignmentId: undefined };
+  }
   const before = previous.roomAdministratorRevision ?? -1, after = incoming.roomAdministratorRevision ?? -1;
   if (before === after && previous.roomAdministratorAssignmentId !== incoming.roomAdministratorAssignmentId) {
     throw new SocketAuthorityError(1013, "identity_authority_unavailable");
   }
   const latest = after < before ? previous : incoming;
-  return latest.roomAdministratorRevision === undefined ? {} : {
-    roomAdministratorRevision: latest.roomAdministratorRevision, roomAdministratorAssignmentId: latest.roomAdministratorAssignmentId
-  };
+  return { roomAdministratorRevision: latest.roomAdministratorRevision, roomAdministratorAssignmentId: latest.roomAdministratorAssignmentId };
 }
 
 /** Session continuity is checked per socket; effective access is ordered across all of its participant's sockets. */

@@ -144,7 +144,7 @@ test("delegated document binding commits only with the current assignment's surf
     return f.prepare(next, { selection });
   };
   const confirm = (pending: Awaited<ReturnType<typeof prepare>>, generation: string) => f.internal({
-    ...pending.mark, selectionAuthority: undefined,
+    ...pending.mark, action: "mark-administrator", selectionAuthority: undefined,
     delegatedEffect: { actorId: f.actorId, permission: "document.present", authority: { ...authority, roomAdministratorAssignmentId: generation } }
   });
   const first = await prepare(f.nextDoc, current);
@@ -163,6 +163,23 @@ test("delegated document binding commits only with the current assignment's surf
   const reassigned = await assign(2);
   assert.deepEqual((await confirm(delayed, reassigned)).json(), { status: "selection_changed" });
   assert.deepEqual([await f.linked(f.nextDoc), await f.linked(f.otherDoc)], [surfaceId, null]);
+
+  const basis = await f.snapshot(f.nextDoc);
+  const stop = f.prepare(null, f.transition("stop", "stop-selected", first.publication.object!));
+  const stopMark = { ...stop.mark, action: "mark-administrator", delegatedEffect: {
+    actorId: f.actorId, permission: "surface.stop-object", authority: { ...authority, roomAdministratorAssignmentId: reassigned }
+  } };
+  assert.equal((await f.internal({ ...stopMark, action: "mark" })).status, 400);
+  assert.equal((await f.internal({ ...stopMark, delegatedEffect: undefined })).status, 400);
+  assert.deepEqual((await f.internal(stopMark)).json(), { status: "marked" });
+  f.publish(stop.publication);
+  assert.equal(await f.linked(f.nextDoc), null, "stopping removes the public binding before the browser sends unlink");
+  assert.deepEqual((await f.unlink(f.nextDoc, basis, "stop-selected")).json<Applied>().document.linkedSurfaceId, null);
+  assert.equal((await f.h.request(`${roster}/${reassigned}/revoke`, "POST", ownerHeaders, { expectedRevision: 3 })).status, 200);
+  assert.deepEqual((await f.internal(stopMark)).json(), { status: "marked" }, "an already committed stop survives revocation");
+  assert.equal((await f.unlink(f.nextDoc, basis, "stop-selected")).status, 403);
+  assert.deepEqual((await f.h.request(`${root}/documents/${f.nextDoc}/presentation`, "GET", delegateHeaders)).json(),
+    { error: "presentation_not_active" });
 });
 
 test("handler activation is idempotent and two contenders cannot claim the same generation", postgres, async t => {

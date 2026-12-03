@@ -43,7 +43,7 @@ import {
   type WaitingRoomRequestRecord
 } from "./storage.js";
 import { parseSurfaceGuardInternal, parseSurfaceGuardWrite, readPublishedDocumentSurface, surfaceGuardInternalPath } from "./document-surface-guard-http.js";
-import { DocumentSurfaceCleanupPending } from "./document-surface-guard-storage.js";
+import { changesDocumentBinding, DocumentSurfaceCleanupPending } from "./document-surface-guard-storage.js";
 
 import {
   isDevRoleQueryAllowed,
@@ -2575,8 +2575,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       }
       throw error;
     });
-    if (status === "administrator_denied" && input.changes.some(change => change.selection)
-      && await storage.readSurfaceSelectionReceipt(input)) return json(response, 200, { status: "marked" });
+    if (status === "administrator_denied" && input.changes.some(changesDocumentBinding)
+      && await storage.readSurfaceDocumentReceipt(input)) return json(response, 200, { status: "marked" });
     return json(response, status === "stale" || status === "selection_changed" || status === "administrator_denied" ? 409 : 200, { status });
   }
 

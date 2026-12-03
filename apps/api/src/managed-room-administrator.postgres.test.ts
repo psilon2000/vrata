@@ -372,7 +372,7 @@ test("room admin revocation: assignment-only visits, sessions and private delive
   const instanceId = randomUUID();
   const observed = await surfaceGuard({ action: "observe" });
   const activated = await surfaceGuard({ action: "activate", observedGeneration: observed.body.generation, instanceId });
-  const mark = { action: "mark", roomId, instanceId, generation: activated.body.generation, ordinal: "1", changes: [],
+  const mark = { action: "mark-administrator", roomId, instanceId, generation: activated.body.generation, ordinal: "1", changes: [],
     delegatedEffect: { actorId: confirmed.body.participantId, permission: "room.join", authority: confirmed.body } };
   assert.deepEqual((await surfaceGuard(mark)).body, { status: "marked" });
   assert.equal((await pool.query("select ordinal from room_surface_guards where room_id=$1 and surface_id=''", [roomId])).rows[0]?.ordinal, "1");
@@ -508,6 +508,10 @@ test("room admin revocation: assignment-only visits, sessions and private delive
     const freshGrant = await entry(firstSubject, replacementId);
     assert.equal(freshGrant.status, 201);
     await restartApi(rollbackApi);
+    const incompatibleMark = await surfaceGuard({ ...mark, ordinal: "2",
+      delegatedEffect: { ...mark.delegatedEffect, permission: "surface.create-object" },
+      changes: [{ surfaceId: "debug-main", previousStamp: "00000000-0000-0000-0000-000000000000", stamp: randomUUID() }] });
+    assert.deepEqual([incompatibleMark.status, incompatibleMark.body.error], [400, "invalid_surface_guard"]);
     const ordinary = await call("POST", `${roomPath}/grants`, {
       key: newKey(), body: { role: "host", purpose: "visit", subject: ownerSubject }
     });

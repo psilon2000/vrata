@@ -93,6 +93,18 @@ test("the personal-room owner can grant, revoke live and revoke after the admini
     expect((await receipt.json()).document.linkedSurfaceId).toBeNull();
     await expect.poll(async () => (await privateHttp(origin, `${file}/content`, "GET", bearer(token))).status).toBe(200);
 
+    const activeShows = member.locator("#meeting-active-shows");
+    if (await activeShows.getAttribute("open") === null) await activeShows.locator("summary").click();
+    const unlink = member.waitForResponse(response => response.request().method() === "POST"
+      && new URL(response.url()).pathname === `${file}/surface-guard`
+      && response.request().postDataJSON().action === "unlink");
+    void unlink.catch(() => undefined);
+    await activeShows.locator('button[data-stop-surface="workspace-main"]').click();
+    const stopped = await unlink;
+    expect(stopped.status()).toBe(200);
+    expect((await stopped.json()).document.linkedSurfaceId).toBeNull();
+    expect((await privateHttp(origin, `${file}/content`, "GET", bearer(token))).status).toBe(404);
+
     await openMeetingPanel(member, "room");
     const locked = member.waitForResponse(response => new URL(response.url()).pathname === `${resource}/session-control/lock`);
     void locked.catch(() => undefined);

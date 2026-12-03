@@ -32,7 +32,7 @@ import {
   mapWaitingRoomRequestRow
 } from "./storage-row-mappers.js";
 import { activateSurfaceHandler, advanceDocumentBinding, applyDocumentSurfaceGuard, lockRoomDocumentAssignments, markSurfaceChanges,
-  readSurfaceHandlerGeneration, readSurfaceSelectionReceipt, rejectLegacyBindAfterCleanup, type SurfaceGuardInput, type SurfaceGuardResult } from "./document-surface-guard-storage.js";
+  readSurfaceHandlerGeneration, readSurfaceDocumentReceipt, rejectLegacyBindAfterCleanup, type SurfaceGuardInput, type SurfaceGuardResult } from "./document-surface-guard-storage.js";
 
 import type {
   AssetRecord,
@@ -2436,8 +2436,8 @@ export class PostgresStorage implements Storage {
       : roomFenceTransaction(this.pool, {}, client => applyDocumentSurfaceGuard(client, input));
   }
   readSurfaceHandlerGeneration() { return readSurfaceHandlerGeneration(this.pool); }
-  readSurfaceSelectionReceipt(input: Parameters<typeof readSurfaceSelectionReceipt>[1]) {
-    return readSurfaceSelectionReceipt(this.pool, input);
+  readSurfaceDocumentReceipt(input: Parameters<typeof readSurfaceDocumentReceipt>[1]) {
+    return readSurfaceDocumentReceipt(this.pool, input);
   }
   activateSurfaceHandler(observedGeneration: string, instanceId: string) {
     return activateSurfaceHandler(this.pool, observedGeneration, instanceId);

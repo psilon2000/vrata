@@ -82,7 +82,8 @@ test("stale socket verification cannot overwrite the assignment snapshot at the 
   const assigned = { ...member, roomAdministratorRevision: 1, roomAdministratorAssignmentId: assignmentId };
   const revoked = { ...member, roomAdministratorRevision: 2 };
   const live = latestVerifiedParticipantAuthority(undefined, assigned);
-  assert.equal(latestVerifiedParticipantAuthority(live, member).roomAdministratorAssignmentId, assignmentId);
+  assert.equal(latestVerifiedParticipantAuthority(live, member).roomAdministratorAssignmentId, undefined);
+  assert.equal(latestVerifiedRoomSession(assigned, member).roomAdministratorAssignmentId, undefined);
   assert.equal(latestVerifiedRoomSession(assigned, revoked).roomAdministratorAssignmentId, undefined);
   assert.equal(latestVerifiedRoomSession(revoked, assigned).roomAdministratorAssignmentId, undefined);
   const projected = latestVerifiedParticipantAuthority(live, revoked);

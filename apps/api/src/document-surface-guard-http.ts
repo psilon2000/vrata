@@ -49,7 +49,8 @@ export function parseSurfaceGuardInternal(value: unknown): { action: "observe" }
     return { action, observedGeneration, instanceId };
   }
   if (!counter(generation) || !uuid(instanceId)) return null;
-  if (action !== "mark" || !identifier(roomId) || !counter(ordinal) || !Array.isArray(changes) || changes.length > 256) return null;
+  if ((action !== "mark" && action !== "mark-administrator") || !identifier(roomId) || !counter(ordinal)
+    || !Array.isArray(changes) || changes.length > 256) return null;
   const parsed: SurfaceMark[] = [];
   const seen = new Set<string>();
   let effect: { actorId: string; permission: SurfaceEffectPermission } | null = null;
@@ -71,23 +72,26 @@ export function parseSurfaceGuardInternal(value: unknown): { action: "observe" }
       if ((kind !== "create" && kind !== "stop") || !identifier(actorId) || !identifier(commandId) || !identifier(objectId)
         || (documentId !== null && !identifier(documentId))) return null;
       const mark = { surfaceId, stamp, previousStamp, transition: { kind, actorId, commandId, objectId, documentId } } satisfies SurfaceMark;
-      if (cleanupBinding !== undefined) {
-        if (effect || kind !== "stop" || documentId !== null || !uuid(cleanupBinding) || commandId !== `vrata-cleanup:${cleanupBinding}`) return null;
+      if (cleanupBinding !== undefined || (action === "mark-administrator" && kind === "stop" && documentId !== null)) {
+        if (effect || kind !== "stop") return null;
         effect = { actorId, permission: "surface.stop-object" };
+      }
+      if (cleanupBinding !== undefined) {
+        if (documentId !== null || !uuid(cleanupBinding) || commandId !== `vrata-cleanup:${cleanupBinding}`) return null;
         parsed.push({ ...mark, cleanupBinding });
       } else {
         parsed.push(mark);
       }
     }
   }
-  const mark = { action, generation, instanceId, roomId, ordinal, changes: parsed } as const;
-  if (delegatedEffect !== undefined) {
+  const mark = { action: "mark", generation, instanceId, roomId, ordinal, changes: parsed } as const;
+  if (action === "mark-administrator") {
     const guard = parseDelegatedSurfaceEffect(roomId, delegatedEffect, parsed.length === 0);
     if (!guard || (effect && (guard.participantId !== effect.actorId || guard.permission !== effect.permission))
       || selectionAuthority !== undefined) return null;
     return { ...mark, effect: { guard } };
   }
-  if (!parsed.length) return null;
+  if (delegatedEffect !== undefined || !parsed.length) return null;
   if (!effect) return selectionAuthority === undefined ? { ...mark, effect: null } : null;
   const { legacyRole, tenantId, identityId, authEpoch, expiresAtSeconds } = record(selectionAuthority);
   if (isRoomRole(legacyRole) && tenantId === undefined && identityId === undefined) {

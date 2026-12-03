@@ -1477,6 +1477,7 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
         if (payload.type === "scene_effect_set") {
           if (!verified?.sceneEffectVersionId) return;
           let delegated: DelegatedSurfaceEffect | undefined;
+          let switches: RoomState["sceneEffectSwitches"];
           const reduce = (room: RoomState | undefined, roomAdministrator: boolean) => {
             const liveAccess = authority.socketParticipants.get(socket)?.access;
             if (!room || !liveAccess || verified.expiresAtSeconds <= Date.now() / 1000) return room;
@@ -1487,6 +1488,7 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           };
           await guardedMutation(roomId, room => {
             const independent = reduce(room, false);
+            switches = independent?.sceneEffectSwitches;
             if (verified.roomAdministratorAdmission && independent !== room && pin) {
               delegated = { actorId: participantId, permission: "room.join", authority: pin };
               return independent;
@@ -1494,14 +1496,14 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
             if (!pin || independent !== room) return independent;
             const next = reduce(room, true);
             if (next !== room) delegated = { actorId: participantId, permission: "room.join", authority: pin };
+            switches = next?.sceneEffectSwitches;
             return next;
           }, () => {
             const room = authority.rooms.get(roomId);
-            const next = reduce(room, !!delegated);
-            if (!next || next === room) return;
-            authority.rooms.set(roomId, next);
+            if (!room || room.sceneEffectSwitches === switches) return;
+            authority.rooms.set(roomId, { ...room, sceneEffectSwitches: switches });
             broadcastRoom(authority, roomId);
-          }, { alive, delegatedEffect: pin ? () => delegated : undefined }).catch(error => {
+          }, { alive, publishAfterReceipt: true, delegatedEffect: pin ? () => delegated : undefined }).catch(error => {
             if (!(error instanceof SurfaceAdministratorDenied)) throw error;
           });
           return;
@@ -1563,7 +1565,7 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
             preview = projected.result;
             return projected.room;
           }, () => applyMediaObjectCreateCommand(authority, roomId, participantId, input, process.env, commandPermissions),
-          { alive, delegatedEffect, command: { kind: "create", actorId: participantId, commandId: input.commandId } })
+           { alive, publishAfterReceipt: true, delegatedEffect, command: { kind: "create", actorId: participantId, commandId: input.commandId } })
             .catch(error => administratorDenial(error, preview));
           if (!result) return;
           sendToSocket(socket, {
@@ -1589,7 +1591,7 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
             return projected.room;
           },
             () => applyMediaObjectStopCommand(authority, roomId, participantId, input, commandPermissions),
-            { alive, delegatedEffect, command: { kind: "stop", actorId: participantId, commandId: input.commandId },
+            { alive, publishAfterReceipt: true, delegatedEffect, command: { kind: "stop", actorId: participantId, commandId: input.commandId },
               guardedCleanup: cleanup ? { surfaceId: input.surfaceId, binding: cleanup, authority: surfaceEffectAuthority() } : undefined }
           ).catch(error => {
             if (!(error instanceof SurfaceSelectionChanged) || !preview) return administratorDenial(error, preview);
@@ -1631,7 +1633,8 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
             if (delegated && selectsDocument && !assignment) throw new SurfaceSelectionChanged();
             return projected.room;
           }, () => applyMediaObjectPatchCommand(authority, roomId, participantId, input, process.env, commandPermissions, authorizeBrowserStart()),
-          { alive, delegatedEffect, changedSurface, guardedSelection: assignment ? { actorId: participantId, assignment, authority: surfaceEffectAuthority() } : undefined }).catch(error => {
+           { alive, publishAfterReceipt: true, delegatedEffect, changedSurface,
+             guardedSelection: assignment ? { actorId: participantId, assignment, authority: surfaceEffectAuthority() } : undefined }).catch(error => {
             if (!(error instanceof SurfaceSelectionChanged) || !preview) return administratorDenial(error, preview);
             return { ...preview, accepted: false, blockedReason: "revision-mismatch", revision: input.expectedRevision ?? null };
           });

@@ -12,13 +12,15 @@ import { createDocumentSurfaceGuard, SurfaceHandlerReplaced, surfaceGuardInterna
 const token = "local-surface-guard-wire";
 const roomId = "guarded-wire-room";
 const surfaceId = "debug-main";
+const sceneEffectVersionId = "guarded-wire-scene";
 
 interface Mark {
+  action: string;
   generation: string;
   ordinal: string;
   changes: Array<{ surfaceId: string; stamp: string; previousStamp: string;
     cleanupBinding?: string;
-    transition?: { kind: "create" | "stop"; commandId: string; objectId: string };
+    transition?: { kind: "create" | "stop"; commandId: string; objectId: string; documentId: string | null };
     selection?: { assignment: string; documentId: string; checksum: string; actorId: string; objectId: string } }>;
 }
 interface Message {
@@ -27,6 +29,7 @@ interface Message {
   room?: {
     participants: Array<{ participantId: string }>;
     mediaObjects: { surfaces: Record<string, { activeObjectId: string | null }>; objects: Record<string, { state: { documentId?: string } }> };
+    sceneEffectSwitches?: { switches: Array<{ enabled: boolean }> };
   };
 }
 
@@ -53,7 +56,7 @@ async function fixture(t: TestContext, administratorAssignmentId?: string) {
   let rejectSelect = false;
   let rejectedCleanupBinding: string | undefined;
   let failuresRemaining = 0;
-  let loseSelectionReply = false;
+  let loseDocumentReply = false;
   const authority = createServer((request, response) => {
     void (async () => {
       assert.equal(request.headers["x-vrata-internal-token"], token);
@@ -70,7 +73,8 @@ async function fixture(t: TestContext, administratorAssignmentId?: string) {
           roomId, participantId, tenantId: "tenant", identityId: `identity-${participantId}`, sessionId: sessionToken,
           displayName: participantId, authEpoch: 1, expiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
           authorityRevision: 0, role: "member", permissions: getRoomPermissions("member"), roomAdministratorRevision: 1,
-          roomAdministratorAssignmentId: participantId === "delegate" ? administratorAssignmentId : undefined
+          roomAdministratorAssignmentId: participantId === "delegate" ? administratorAssignmentId : undefined,
+          sceneEffectVersionId, sceneEffectSwitches: { versionId: sceneEffectVersionId, switches: [{ id: "hearth", enabled: false }] }
         });
         return;
       }
@@ -88,7 +92,7 @@ async function fixture(t: TestContext, administratorAssignmentId?: string) {
         send(200, { generation: current });
         return;
       }
-      assert.equal(input.action, "mark");
+      assert.equal(input.action, "delegatedEffect" in input ? "mark-administrator" : "mark");
       marks.push(input);
       if (hold) {
         const pending = hold;
@@ -106,8 +110,8 @@ async function fixture(t: TestContext, administratorAssignmentId?: string) {
         send(503, { error: "temporarily_unavailable" });
         return;
       }
-      if (loseSelectionReply && input.changes.some(change => change.selection)) {
-        loseSelectionReply = false;
+      if (loseDocumentReply && input.changes.some(change => change.selection || (change.transition?.kind === "stop" && change.transition.documentId))) {
+        loseDocumentReply = false;
         response.destroy();
         return;
       }
@@ -163,9 +167,26 @@ async function fixture(t: TestContext, administratorAssignmentId?: string) {
     rejectSelect: () => { rejectSelect = true; },
     rejectCleanup: (binding: string) => { rejectedCleanupBinding = binding; },
     failMarks(count: number) { failuresRemaining = count; },
-    loseNextSelectionReply() { loseSelectionReply = true; }
+    loseNextDocumentReply() { loseDocumentReply = true; }
   };
 }
+
+test("an accepted delegated scene switch publishes after the initiating socket closes", async t => {
+  const f = await fixture(t, randomUUID());
+  const base = await f.service();
+  const delegate = await f.connect(base, "delegate");
+  const observer = await f.connect(base, "observer");
+  const switchEnabled = () => observer.latestRoom()?.sceneEffectSwitches?.switches[0]?.enabled;
+  assert.equal(switchEnabled(), false);
+  const waiting = f.pauseNextMark();
+  delegate.send("switch", { type: "scene_effect_set", versionId: sceneEffectVersionId, effectId: "hearth", enabled: true });
+  const pending = await waiting;
+  const closing = once(delegate.socket, "close");
+  delegate.socket.close();
+  await closing;
+  pending.release!();
+  await waitFor(() => switchEnabled() || undefined, "observer sees the accepted scene switch");
+});
 
 for (const losesReply of [false, true]) {
   test(`delegated document selection publishes after disconnect ${losesReply ? "and a lost receipt" : "with an acknowledged receipt"}`, async t => {
@@ -184,7 +205,7 @@ for (const losesReply of [false, true]) {
     assert.equal((await f.read(base)).object?.documentId, null);
 
     const waiting = f.pauseNextMark();
-    if (losesReply) f.loseNextSelectionReply();
+    if (losesReply) f.loseNextDocumentReply();
     delegate.send(`vrata-bind:${randomUUID()}`, select);
     const pending = await waiting;
     assert.equal(pending.seen!.changes[0]?.selection?.documentId, "document-a");
@@ -200,6 +221,34 @@ for (const losesReply of [false, true]) {
       losesReply ? [pending.seen, pending.seen] : [pending.seen]);
   });
 }
+
+test("a delegated document stop publishes after disconnect and a lost receipt", async t => {
+  const f = await fixture(t, randomUUID());
+  const base = await f.service();
+  const delegate = await f.connect(base, "delegate");
+  const observer = await f.connect(base, "observer");
+  delegate.send("create", { type: "surface_create_object", objectType: "pdf-presentation", probeOnly: false });
+  const created = await delegate.result("create");
+  const selectId = `vrata-bind:${randomUUID()}`;
+  delegate.send(selectId, { type: "surface_patch_object_state", objectId: created.objectId, expectedRevision: created.revision,
+    patch: { type: "select-document", documentId: "document-a", filename: "A.pdf", checksum: `sha256:${"a".repeat(64)}`,
+      pageCount: 2, inputEventId: "select-input" } });
+  const selected = await delegate.result(selectId);
+  assert.equal(selected.accepted, true);
+
+  const waiting = f.pauseNextMark();
+  f.loseNextDocumentReply();
+  delegate.send("stop", { type: "surface_stop_object", objectId: created.objectId, expectedRevision: selected.revision });
+  const pending = await waiting;
+  assert.equal(pending.seen!.changes[0]?.transition?.documentId, "document-a");
+  const closing = once(delegate.socket, "close");
+  delegate.socket.close();
+  await closing;
+  pending.release!();
+  await waitFor(() => observer.active() === null || undefined, "observer sees the approved stop");
+  assert.equal((await f.read(base)).stamp, pending.seen!.changes[0]?.stamp);
+  assert.deepEqual(f.marks.filter(mark => mark.changes.some(change => change.transition?.kind === "stop")), [pending.seen, pending.seen]);
+});
 
 test("legacy WebSocket commands persist before observation; guarded selection refuses a replaced binding", async t => {
   const f = await fixture(t);

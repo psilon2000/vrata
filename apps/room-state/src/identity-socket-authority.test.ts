@@ -123,7 +123,7 @@ test("room admin revocation: sockets fence applying commands and never rebase qu
       if (effect) effects.push(effect);
       const finish = () => effect && effect.authority.roomAdministratorAssignmentId !== assignmentId
         ? json(response, 409, { status: "administrator_denied" })
-        : json(response, 200, { status: body.action === "mark" ? "marked" : "authorized" });
+        : json(response, 200, { status: body.action === "authorize-administrator" ? "authorized" : "marked" });
       if (effect && holdNextEffect) { holdNextEffect = false; releaseHeldEffect = finish; return; }
       finish();
     });

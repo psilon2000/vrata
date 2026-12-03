@@ -21,6 +21,7 @@ interface Transition {
   objectId: string;
   documentId: string | null;
   previousStamp: string;
+  unlinkedDocument?: { previousAssignment: string | null; assignment: string };
 }
 
 export interface SurfaceMark {
@@ -153,21 +154,24 @@ async function readSurfaceMarks(client: PoolClient, { roomId, generation, change
   [roomId, changes.map(change => change.surfaceId), generation])).rows;
 }
 
-function matchesSelectionReceipt(input: SurfaceMarkBatch, rows: StoredMark[]): boolean {
-  return input.changes.some(change => change.selection !== undefined)
-    && rows.length === input.changes.length
+export function changesDocumentBinding({ selection, transition }: SurfaceMark): boolean {
+  return selection !== undefined || (transition?.kind === "stop" && transition.documentId !== null);
+}
+
+function matchesDocumentReceipt(input: SurfaceMarkBatch, rows: StoredMark[]): boolean {
+  return rows.length === input.changes.length
     && input.changes.every(change => rows.some(row =>
       row.surface_id === change.surfaceId && row.ordinal === input.ordinal && row.stamp === change.stamp));
 }
 
-/** Recover a committed selection even if its initiating assignment is no longer valid. */
-export function readSurfaceSelectionReceipt(pool: Pool, input: SurfaceMarkBatch): Promise<boolean> {
+/** Recover a committed document change even if its initiating assignment is no longer valid. */
+export function readSurfaceDocumentReceipt(pool: Pool, input: SurfaceMarkBatch): Promise<boolean> {
   return roomFenceTransaction(pool, {}, async client => {
     const room = await client.query("select 1 from rooms where room_id = $1 for key share", [input.roomId]);
     if (!room.rowCount) return false;
     await lockRoomDocumentAssignments(client, input.roomId);
     if (!await isCurrentHandler(client, input.generation, input.instanceId)) return false;
-    return matchesSelectionReceipt(input, await readSurfaceMarks(client, input));
+    return matchesDocumentReceipt(input, await readSurfaceMarks(client, input));
   });
 }
 
@@ -195,10 +199,11 @@ export async function markSurfaceChanges(pool: Pool, input: SurfaceMarkBatch, ef
     }
     // Reject an entire delayed batch before touching any slot.
     const stored = await readSurfaceMarks(client, input);
-    if (roomAdministratorAssignmentId && matchesSelectionReceipt(input, stored)) return "marked";
+    if (roomAdministratorAssignmentId && changes.some(changesDocumentBinding) && matchesDocumentReceipt(input, stored)) return "marked";
     if (stored.some(row => BigInt(row.ordinal) >= BigInt(ordinal))) return "stale";
     const bySurface = new Map(stored.map(row => [row.surface_id, row]));
     let pendingSelection: { surfaceId: string; selection: NonNullable<SurfaceMark["selection"]> } | undefined;
+    const pendingUnlinks = new Map<string, NonNullable<Transition["unlinkedDocument"]>>();
     for (const { surfaceId, previousStamp, transition, selection, cleanupBinding } of changes) {
       const current = bySurface.get(surfaceId);
       if (cleanupBinding) {
@@ -206,6 +211,13 @@ export async function markSurfaceChanges(pool: Pool, input: SurfaceMarkBatch, ef
         if (current?.stamp !== previousStamp || current.binding !== cleanupBinding || created?.kind !== "create"
           || created.actorId !== transition?.actorId || created.objectId !== transition?.objectId) {
           return "selection_changed";
+        }
+      }
+      if (roomAdministratorAssignmentId && transition?.kind === "stop" && transition.documentId !== null) {
+        if ((current?.stamp ?? initialSurfaceStamp) !== previousStamp) return "selection_changed";
+        const document = await readDocument(client, roomId, transition.documentId);
+        if (document?.linked_surface_id === surfaceId) {
+          pendingUnlinks.set(surfaceId, { previousAssignment: document.assignment, assignment: randomUUID() });
         }
       }
       if (!selection) continue;
@@ -237,8 +249,14 @@ export async function markSurfaceChanges(pool: Pool, input: SurfaceMarkBatch, ef
     for (const change of changes) {
       const { surfaceId, stamp, previousStamp } = change;
       const current = bySurface.get(surfaceId);
-      const transition = change.transition && (current?.stamp ?? initialSurfaceStamp) === previousStamp
+      const transition: Transition | null = change.transition && (current?.stamp ?? initialSurfaceStamp) === previousStamp
         ? { ...change.transition, previousStamp } : null;
+      const unlink = pendingUnlinks.get(surfaceId);
+      if (transition?.documentId && unlink) {
+        // The document stops being public in the same commit that accepts the stop.
+        await writeBinding(client, roomId, transition.documentId, null, unlink.assignment);
+        transition.unlinkedDocument = unlink;
+      }
       const preceding = transition ? current?.transition ?? null : null;
       await client.query(`
         insert into room_surface_guards (room_id, surface_id, generation, ordinal, stamp, transition, preceding, binding)
@@ -247,7 +265,7 @@ export async function markSurfaceChanges(pool: Pool, input: SurfaceMarkBatch, ef
           generation = excluded.generation, ordinal = excluded.ordinal, stamp = excluded.stamp,
           transition = excluded.transition, preceding = excluded.preceding,
           undo = case when room_surface_guards.generation = $3 and not $9 then room_surface_guards.undo end
-      `, [roomId, surfaceId, generation, ordinal, stamp, transition, preceding, randomUUID(), Boolean(change.selection)]);
+      `, [roomId, surfaceId, generation, ordinal, stamp, transition, preceding, randomUUID(), Boolean(change.selection || unlink)]);
     }
     return "marked";
   };
@@ -327,6 +345,15 @@ export async function applyDocumentSurfaceGuard(client: PoolClient, input: Surfa
     return { kind: "snapshot", binding: row.binding, assignment: document.assignment, linkedSurfaceId: document.linked_surface_id ?? null };
   }
   if ("generation" in request && request.generation !== published.generation) return { kind: "changed" };
+  if (request.action === "unlink" && row.generation === published.generation && published.object === null
+    && request.binding === row.binding) {
+    const stop = stoppedBy(row.transition, request.stamp, actorId, request.stopCommandId);
+    const receipt = stop?.unlinkedDocument;
+    if (stop?.documentId === documentId && receipt && receipt.previousAssignment === request.assignment
+      && receipt.assignment === document.assignment && !document.linked_surface_id) {
+      return { kind: "applied", document: mapRoomDocumentRow(document), binding: row.binding, assignment: receipt.assignment, restored: null };
+    }
+  }
   const pending = request.action === "rollback" ? row.undo?.pendingAdministrator : undefined;
   if (pending ? pending.documentAssignment !== document.assignment : request.assignment !== document.assignment) return { kind: "changed" };
 
