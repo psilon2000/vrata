@@ -12,7 +12,7 @@ const postgres = { skip: !process.env.VRATA_TEST_POSTGRES_URL && !process.env.CI
 const surfaceId = "debug-main";
 const checksum = "fixture-sha";
 type Snapshot = PublishedSurface & { version: 1; assignment: string | null; binding: string; linkedSurfaceId: string | null };
-type Applied = { version: 1; assignment: string; binding: string; document: RoomDocumentRecord; restored: RoomDocumentRecord | null };
+type Applied = { version: 1; assignment: string; binding: string; document: RoomDocumentRecord; restored: RoomDocumentRecord | null; pendingSurfaceId?: string };
 
 async function fixture(t: TestContext, floor: 1 | 2 = 1, personal = false) {
   let published: PublishedSurface | null = null;
@@ -136,7 +136,10 @@ test("delegated document binding commits only with the current assignment's surf
   const prepare = async (documentId: string, object: NonNullable<PublishedSurface["object"]>) => {
     const reply = await f.bind(documentId, await f.snapshot(documentId), object);
     assert.equal(reply.status, 200, reply.bytes.toString());
-    const selection = { assignment: reply.json<Applied>().assignment, actorId: f.actorId, objectId: object.objectId, documentId, checksum };
+    const receipt = reply.json<Applied>();
+    assert.equal(receipt.pendingSurfaceId, surfaceId);
+    assert.equal(receipt.document.linkedSurfaceId, null);
+    const selection = { assignment: receipt.assignment, actorId: f.actorId, objectId: object.objectId, documentId, checksum };
     const next = { ...object, revision: object.revision + 1, documentId, checksum };
     return f.prepare(next, { selection });
   };
@@ -193,9 +196,11 @@ test("guarded HTTP: old room-state unavailable, old HTTP remains compatible, rol
   const b = await f.snapshot(f.nextDoc);
   const assigned = await f.bind(f.nextDoc, b, current);
   assert.equal(assigned.status, 200, assigned.bytes.toString());
-  const assignment = assigned.json<Applied>().assignment;
+  const { assignment, document, pendingSurfaceId } = assigned.json<Applied>();
+  assert.equal(pendingSurfaceId, undefined);
+  assert.equal(document.linkedSurfaceId, surfaceId);
   assert.deepEqual([await f.linked(f.oldDoc), await f.linked(f.nextDoc)], [null, surfaceId]);
-  assert.deepEqual(assigned.json<Applied>().document.metadata, { kind: "pdf", pageCount: 2 });
+  assert.deepEqual(document.metadata, { kind: "pdf", pageCount: 2 });
   const ordinary = await f.post(f.nextDoc, { action: "rollback", assignment });
   assert.equal(ordinary.status, 200);
   assert.equal(ordinary.json<Applied>().restored?.documentId, f.oldDoc);

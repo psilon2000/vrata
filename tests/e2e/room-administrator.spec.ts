@@ -3,19 +3,18 @@ import { confirmPersonAction, openMeetingPanel, personAction, personCard } from 
 import { bearer, privateHttp } from "./plugin-author-scenarios";
 import { startReferenceTemplateFixture } from "./reference-template-fixture";
 
-test.use({ trace: "off", screenshot: "off", video: "off" });
+test.use({ trace: "off", screenshot: "off", video: "off", deviceScaleFactor: 0.4 });
 
 test("the personal-room owner can grant, revoke live and revoke after the administrator leaves", async ({ page: owner, browser }) => {
   test.skip(!process.env.VRATA_TEST_POSTGRES_URL, "Requires an isolated PostgreSQL fixture");
   test.setTimeout(120_000);
   const fixture = await startReferenceTemplateFixture(process.env.VRATA_TEST_POSTGRES_URL!, {
     identityProtocol: 2,
-    // Keep both real room sessions responsive on software-rendered CI. This scenario exercises
-    // room authority and presence, which do not depend on rendering the reference scene or avatars.
-    extraEnv: () => ({ FEATURE_SCENE_BUNDLES: "false", FEATURE_AVATARS: "false" })
+    // Load the real presentation surface without rendering avatars.
+    extraEnv: () => ({ FEATURE_AVATARS: "false" })
   });
   const { origin, adminToken } = fixture;
-  const member = await browser.newPage();
+  const member = await browser.newPage({ deviceScaleFactor: 0.4 });
   try {
     const created = await privateHttp(origin, "/api/personal-room", "POST", {}, { identityProtocolVersion: 2, displayName: "Room owner" });
     expect(created.status).toBe(201);
@@ -56,6 +55,44 @@ test("the personal-room owner can grant, revoke live and revoke after the admini
     }
     await expect(personAction(member, memberId, "grant-presenter")).toHaveCount(0);
     await expect(personAction(member, memberId, "transfer-host")).toHaveCount(0);
+
+    await openMeetingPanel(member, "present");
+    const png = await member.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 32;
+      canvas.height = 18;
+      const drawing = canvas.getContext("2d")!;
+      drawing.fillStyle = "#145eac";
+      drawing.fillRect(0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+    const uploadButton = member.locator("#document-upload-button");
+    await expect(uploadButton).toBeEnabled();
+    await member.locator("#document-upload-input").setInputFiles({
+      name: "administrator.png", mimeType: "image/png", buffer: Buffer.from(png, "base64")
+    });
+    const documents = `${resource}/documents`;
+    const uploaded = member.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === documents);
+    void uploaded.catch(() => undefined);
+    await uploadButton.click();
+    const upload = await uploaded;
+    expect(upload.status()).toBe(201);
+    const { document } = await upload.json() as { document: { documentId: string; linkedSurfaceId: string | null } };
+    expect(document.linkedSurfaceId).toBeNull();
+    await expect(member.locator("#document-select")).toHaveValue(document.documentId);
+    await expect(member.locator("#media-surface-select")).toHaveValue("workspace-main");
+    const show = member.locator("#document-surface-button");
+    await expect(show).toBeEnabled();
+    const file = `${documents}/${document.documentId}`;
+    const bound = member.waitForResponse(response => response.request().method() === "POST"
+      && new URL(response.url()).pathname === `${file}/surface-guard`);
+    void bound.catch(() => undefined);
+    await show.click();
+    const receipt = await bound;
+    expect(receipt.status()).toBe(200);
+    expect((await receipt.json()).document.linkedSurfaceId).toBeNull();
+    await expect.poll(async () => (await privateHttp(origin, `${file}/content`, "GET", bearer(token))).status).toBe(200);
+
     await openMeetingPanel(member, "room");
     const locked = member.waitForResponse(response => new URL(response.url()).pathname === `${resource}/session-control/lock`);
     void locked.catch(() => undefined);

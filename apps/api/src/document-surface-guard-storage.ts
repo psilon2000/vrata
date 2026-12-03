@@ -84,7 +84,8 @@ type DocumentRow = Parameters<typeof mapRoomDocumentRow>[0] & { assignment: stri
 export type SurfaceGuardResult =
   | { kind: "unavailable" | "changed" | "missing" }
   | { kind: "snapshot"; binding: string; assignment: string | null; linkedSurfaceId: string | null }
-  | { kind: "applied"; document: RoomDocumentRecord; binding: string; assignment: string; restored: RoomDocumentRecord | null };
+  | { kind: "applied"; document: RoomDocumentRecord; binding: string; assignment: string; restored: RoomDocumentRecord | null;
+      pendingSurfaceId?: string };
 
 export async function installDocumentSurfaceGuards(client: PoolClient): Promise<void> {
   await client.query(`
@@ -400,5 +401,6 @@ export async function applyDocumentSurfaceGuard(client: PoolClient, input: Surfa
     stamp = $4, binding = $5, undo = $6, transition = case when generation = $3 then transition end,
     preceding = case when generation = $3 then preceding end where room_id = $1 and surface_id = $2`,
   [roomId, surfaceId, published.generation, stamp, binding, undo]);
-  return { kind: "applied", document: updated, binding, assignment, restored };
+  return { kind: "applied", document: updated, binding, assignment, restored,
+    pendingSurfaceId: undo?.pendingAdministrator ? surfaceId : undefined };
 }

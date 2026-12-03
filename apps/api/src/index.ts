@@ -3502,7 +3502,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         if (result.kind !== "applied") return json(response, 503, { error: "surface_guard_unavailable" });
         metrics.documentSurfaceSelectionsTotal += 1;
         return json(response, 200, { version: 1, binding: result.binding, assignment: result.assignment, document: serializeRoomDocument(request, result.document),
-          restored: result.restored ? serializeRoomDocument(request, result.restored) : null });
+          restored: result.restored ? serializeRoomDocument(request, result.restored) : null, pendingSurfaceId: result.pendingSurfaceId });
       }
 
       if (method === "POST" && actionPath === "surface") {
