@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { on, once } from "node:events";
 import { request } from "node:http";
 import test, { type TestContext } from "node:test";
 import { Pool } from "pg";
@@ -12,7 +13,7 @@ import { mustEvictUserMedia } from "./media-source-permissions.js";
 import { exchangeRoomGrant } from "./room-grant-exchange.js";
 import { createGrantCode, grantCodeHash } from "./room-grants.js";
 import { PostgresStorage } from "./storage.js";
-import { startApiProcess, type ApiProcess } from "./testing/api-process.js";
+import { startApiProcess, startRoomStateProcess, type ApiProcess } from "./testing/api-process.js";
 import { createIntegrationTestKey, integrationKeysEnv, signIntegrationAssertion } from "./testing/integration-assertions.js";
 
 const postgresUrl = process.env.VRATA_TEST_POSTGRES_URL;
@@ -121,8 +122,68 @@ async function fixture(t: TestContext, migrate = false) {
       req.end();
     });
   };
-  return { pool, storage, roomId, roomPath, otherRoomPath, rosterPath, call, asOwner, list, assign, revoke, headAsset, accessUntil, logs, restartApi };
+  return { pool, storage, roomId, roomPath, otherRoomPath, rosterPath, call, asOwner, list, assign, revoke, headAsset, accessUntil, logs, restartApi,
+    get baseUrl() { return api!.baseUrl; } };
 }
+
+test("room admin revocation: assignment-only WebSocket initializes surfaces on first entry and refuses reentry after revocation", postgres, async t => {
+  const { pool, storage, roomId, roomPath, call, assign, revoke, baseUrl } = await fixture(t);
+  const surface = { surfaceId: "custom-board", label: "Custom board", allowedObjectTypes: ["whiteboard"] };
+  const manifest = JSON.stringify({ schemaVersion: 1, mediaSurfaces: [surface] });
+  assert.ok(await storage.updateRoom(roomId, { sceneBundleUrl: `data:application/json,${encodeURIComponent(manifest)}` }));
+  const assigned = await assign(firstSubject, 0);
+  assert.equal(assigned.status, 201);
+  const { assignmentId } = assigned.body.assignment;
+  const visit = await call("POST", `${roomPath}/administration/entry-grants`, {
+    token: signIntegrationAssertion(portal, { sub: firstSubject }), key: newKey(), body: { expectedAssignmentId: assignmentId }
+  });
+  assert.equal(visit.status, 201);
+  const code = new URL(visit.body.entryUrl).hash.slice("#grant=".length);
+  const admitted = await call("POST", "/api/room-grants/exchange", { body: { roomId, code } });
+  assert.equal(admitted.status, 200);
+  const { participantId, sessionToken } = admitted.body;
+
+  const state = await startRoomStateProcess({ API_INTERNAL_URL: baseUrl, STATE_TOKEN_SECRET: stateSecret, VRATA_INTERNAL_SERVICE_TOKEN: internalToken });
+  t.after(() => state.stop());
+  const socketUrl = new URL(state.baseUrl);
+  socketUrl.protocol = "ws:";
+  socketUrl.search = new URLSearchParams({ roomId, participantId, accessToken: sessionToken }).toString();
+  const live = new WebSocket(socketUrl);
+  t.after(() => live.close());
+  const liveClosed = once(live, "close", { signal: t.signal });
+  const readMessage = async (...types: string[]) => {
+    for await (const [event] of on(live, "message", { close: ["close"], signal: t.signal })) {
+      const message = JSON.parse(String(event.data));
+      if (types.includes(message.type)) return message;
+    }
+    const [closed] = await liveClosed;
+    assert.fail(`WebSocket closed before ${types.join("/")}: ${closed.code} ${closed.reason}`);
+  };
+  const { room } = await readMessage("room_state");
+  assert.deepEqual(room.participants.map((participant: { participantId: string }) => participant.participantId), [participantId]);
+  const initialized = room.mediaObjects.surfaces[surface.surfaceId];
+  assert.deepEqual([initialized.label, initialized.activeObjectId], [surface.label, null]);
+  const marks = () => pool.query("select surface_id, ordinal, transition from room_surface_guards where room_id=$1 order by surface_id", [roomId]);
+  assert.deepEqual((await marks()).rows, [{ surface_id: "", ordinal: "1", transition: null }]);
+
+  const commandId = "create-on-initialized-surface";
+  live.send(JSON.stringify({ type: "surface_create_object", surfaceId: surface.surfaceId, commandId, objectType: "whiteboard", probeOnly: false }));
+  const { type, result } = await readMessage("surface_command_result", "access_denied");
+  assert.deepEqual([type, result.commandId, result.accepted], ["surface_command_result", commandId, true]);
+  const beforeRevoke = (await marks()).rows;
+  assert.equal(beforeRevoke.find(row => row.surface_id === surface.surfaceId)?.transition?.commandId, commandId);
+
+  assert.equal((await revoke(assignmentId, 1)).status, 200);
+  const retry = new WebSocket(socketUrl);
+  t.after(() => retry.close());
+  const retryMessages: string[] = [];
+  retry.addEventListener("message", event => retryMessages.push(JSON.parse(String(event.data)).type));
+  const [[existing], [reentry]] = await Promise.all([liveClosed, once(retry, "close", { signal: t.signal })]);
+  assert.deepEqual([existing.code, existing.reason], [1008, "invalid_session_token"]);
+  assert.deepEqual([reentry.code, reentry.reason], [1008, "invalid_session_token"]);
+  assert.ok(!retryMessages.includes("room_state"));
+  assert.deepEqual((await marks()).rows, beforeRevoke);
+});
 
 test("room admin compat: custom room roster is scoped to the signed owner and leaves existing entry unchanged", postgres, async t => {
   const { storage, roomId, roomPath, otherRoomPath, rosterPath, call, asOwner, list, assign, logs } = await fixture(t, true);

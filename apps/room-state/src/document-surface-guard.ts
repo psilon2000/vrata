@@ -213,6 +213,7 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
     mutate<T>(roomId: string, get: () => RoomState | undefined,
       project: (before: RoomState | undefined) => RoomState | undefined,
       commit: () => T, options?: { alive?: () => boolean; command?: TransitionCommand; changedSurface?: string;
+        deferEmptySurfaceMarks?: boolean;
         delegatedEffect?: () => DelegatedSurfaceEffect | undefined;
         guardedSelection?: { actorId: string; assignment: string; authority: SelectionAuthority };
         guardedCleanup?: { surfaceId: string; binding: string; authority: SelectionAuthority } }): Promise<T | undefined> {
@@ -230,6 +231,10 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
         if (before !== after) {
           const surfaces = new Set([...Object.keys(before?.mediaObjects.surfaces ?? {}), ...Object.keys(after?.mediaObjects.surfaces ?? {})]);
           for (const surfaceId of surfaces) {
+            // Admission may register an empty slot from server-owned scene context.
+            // Its first content change can use the initial stamp; room.join only records a room receipt.
+            if (options?.deferEmptySurfaceMarks && !Object.hasOwn(before?.mediaObjects.surfaces ?? {}, surfaceId)
+              && after?.mediaObjects.surfaces[surfaceId]?.activeObjectId === null && stamp(roomId, surfaceId) === initialStamp) continue;
             const previous = activeObject(before, surfaceId);
             const next = activeObject(after, surfaceId);
             const acceptedChange = options?.changedSurface === surfaceId && previous?.revision !== next?.revision;

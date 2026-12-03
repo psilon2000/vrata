@@ -1711,7 +1711,8 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
           return joinRoom(room, participantId, latest ? { ...admittedAccess, role: latest.role, permissions: [...latest.permissions],
             canKeepScreenShare: !!latest.roomAdministratorAssignmentId } : admittedAccess);
         }, () => connectParticipant(authority, roomId, participantId, socket, admittedAccess),
-        { alive: () => socket.readyState === socket.OPEN, delegatedEffect: admission ? () => admission : undefined });
+        { alive: () => socket.readyState === socket.OPEN, deferEmptySurfaceMarks: !!admission,
+          delegatedEffect: admission ? () => admission : undefined });
       } catch (error) {
         if (error instanceof SurfaceAdministratorDenied) throw new SocketAuthorityError(1008, "invalid_session_token");
         if (error instanceof SurfaceHandlerReplaced) throw new SocketAuthorityError(1012, "room_state_replaced");

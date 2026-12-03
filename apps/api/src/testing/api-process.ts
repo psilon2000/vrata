@@ -26,12 +26,20 @@ export interface ApiProcess {
 }
 
 // Starts the built API (dist/index.js) as its own process, so configuration is read exactly as in a deployment.
-export async function startApiProcess(env: Record<string, string>, entry = fileURLToPath(new URL("../index.js", import.meta.url))): Promise<ApiProcess> {
+export function startApiProcess(env: Record<string, string>, entry = fileURLToPath(new URL("../index.js", import.meta.url))): Promise<ApiProcess> {
+  return startProcess(env, entry, "API_PORT");
+}
+
+export function startRoomStateProcess(env: Record<string, string>): Promise<ApiProcess> {
+  return startProcess(env, fileURLToPath(new URL("../../../room-state/dist/index.js", import.meta.url)), "ROOM_STATE_PORT");
+}
+
+async function startProcess(env: Record<string, string>, entry: string, portVariable: string): Promise<ApiProcess> {
   const port = await reservePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   let output = "";
   const child: ChildProcess = spawn(process.execPath, [entry], {
-    env: { ...process.env, NODE_ENV: "development", API_PORT: String(port), FEATURE_REMOTE_BROWSER: "false", VRATA_DISABLE_AUTOSTART: "0", NOAH_DISABLE_AUTOSTART: "0", ...env },
+    env: { ...process.env, NODE_ENV: "development", [portVariable]: String(port), FEATURE_REMOTE_BROWSER: "false", VRATA_DISABLE_AUTOSTART: "0", NOAH_DISABLE_AUTOSTART: "0", ...env },
     stdio: ["ignore", "pipe", "pipe"]
   });
   child.stdout?.on("data", (chunk: Buffer) => { output += chunk.toString(); });
