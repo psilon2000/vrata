@@ -62,9 +62,11 @@ export function createHostControlsRuntime(context: HostControlsContext) {
     lockRoomButton, unlockRoomButton, endSessionButton,
     fetchRoomSessionControl, applyAccessDebug, applyAuthorityAccess, disableRuntimeForSessionBlock
   } = context;
-  // These four values belong to this session controller. External runtime
+  // These values belong to this session controller. External runtime
   // state stays live through context getters, including across awaits.
   let latestSessionControl: RuntimeSessionControlResponse["state"] | null = null;
+  let blockedRemovalTargets = new Set<string>();
+  let ownerTransferAvailable = true;
   let hostControlActionInFlight = false;
   let sessionControlRefreshInFlight = false;
   let lastSessionControlRefreshAtMs = 0;
@@ -192,10 +194,11 @@ export function createHostControlsRuntime(context: HostControlsContext) {
       case "unlock": return Boolean(state.lockedAt);
       case "end": return canEndSession();
       case "remove-participant": return present && target !== self
-        && (context.activeIdentityProtocolVersion !== 2 || target !== context.debugState.personalRoom.ownerParticipantId);
+        && (context.activeIdentityProtocolVersion !== 2 || target !== context.debugState.personalRoom.ownerParticipantId
+          && !blockedRemovalTargets.has(target));
       case "transfer-host": return present && target !== state.hostParticipantId;
       case "transfer-owner":
-        return canTransferRoomOwnership({ controlsVisible: true, identityProtocolVersion: context.activeIdentityProtocolVersion,
+        return canTransferRoomOwnership({ controlsVisible: ownerTransferAvailable, identityProtocolVersion: context.activeIdentityProtocolVersion,
           roomType: context.debugState.personalRoom.roomType, isOwner: context.debugState.personalRoom.isOwner,
           selectedParticipantId: target ?? "", localParticipantId: self, selectedIsPresent: present,
           authorityRevision: latestIdentityAuthorityRevision, actionInFlight: false });
@@ -301,6 +304,8 @@ export function createHostControlsRuntime(context: HostControlsContext) {
     if (slots) latestAuthoritySlots = slots;
     projectOwner(payload, projection ?? undefined);
     if (projection) {
+      blockedRemovalTargets = new Set(Array.isArray(payload.removeProtectedParticipantIds) ? payload.removeProtectedParticipantIds : []);
+      ownerTransferAvailable = payload.canTransferRoomOwnership !== false;
       const changed = acceptAccess(projection, administratorRevision);
       rosterAvailable = payload.canManageRoomAdministrators === true && projection.isOwner && administratorRevision !== null;
       if (changed) applyAuthorityAccess(projection.access);
@@ -415,26 +420,16 @@ export function createHostControlsRuntime(context: HostControlsContext) {
     }
   }
 
-  function observeAdmissionRevision(revision: unknown, source?: {
+  function observeAdmissionRevision(revision: unknown, source: {
     participantId?: string; access: RoomAccessDebugState; isOwner?: boolean; guestWhiteboardDraw?: boolean;
     isRoomAdministrator?: boolean; roomAdministratorRevision?: number;
   }): RoomAccessDebugState | undefined {
-    if (context.activeIdentityProtocolVersion !== 2 || context.sessionControlBlocked) return;
     const parsed = parseAuthorityRevision(revision);
-    if (parsed === null || staleAuthorityResponse(latestIdentityAuthorityRevision, parsed)) return;
-    if (!source) {
-      latestIdentityAuthorityRevision = parsed;
-      return;
-    }
-    const projection = parseParticipantAuthority({ participantId: source.participantId, role: source.access.role,
+    if (parsed === null || !source.access.role) return;
+    return acceptRenewedAuthority({ participantId: source.participantId, role: source.access.role,
       permissions: source.access.permissions, guestWhiteboardDraw: source.guestWhiteboardDraw,
-      isOwner: source.isOwner === true, isRoomAdministrator: source.isRoomAdministrator, status: "active" }, parsed, context.participantId);
-    const administratorRevision = parseAuthorityRevision(source.roomAdministratorRevision);
-    if (!projection || !canAcceptAccess(projection, administratorRevision)) return;
-    acceptAccess(projection, administratorRevision);
-    projectOwner({ state: latestSessionControl ?? {} }, projection);
-    latestIdentityAuthorityRevision = parsed;
-    return projection.access;
+      isOwner: source.isOwner === true, isRoomAdministrator: source.isRoomAdministrator,
+      roomAdministratorRevision: source.roomAdministratorRevision, authorityRevision: parsed }) ?? undefined;
   }
 
   function acceptRenewedAuthority(value: { participantId?: string; role: RoomRole; permissions: RoomPermission[];

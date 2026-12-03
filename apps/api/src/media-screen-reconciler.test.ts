@@ -9,8 +9,8 @@ import { screenSourceLowering } from "./media-source-permissions.js";
 
 const namespace = "a".repeat(32), prefix = "vrata-", roomId = "room", mediaRoom = roomMediaGrantName(roomId, prefix, namespace);
 const incarnation = "1".repeat(32), recreated = "2".repeat(32), v3Room = roomMediaGrantName(roomId, prefix, namespace, incarnation);
-async function peer(participantId: string, scope: "m" | "s" | "ms", room = mediaRoom, epoch?: number) {
-  const media = await createUserMediaIdentity(room, { participantId, scope, ...(epoch === undefined ? {} : { epoch }) });
+async function peer(participantId: string, scope: "m" | "s" | "ms", room = mediaRoom, epoch?: number, roomAdministratorAssignmentId?: string) {
+  const media = await createUserMediaIdentity(room, { participantId, scope, epoch, roomAdministratorAssignmentId });
   const sources = scope === "m" ? [TrackSource.MICROPHONE] : scope === "s" ? [TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO]
     : [TrackSource.MICROPHONE, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO];
   return new ParticipantInfo({ ...media, sid: `sid-${participantId}-${scope}`, permission: new ParticipantPermission({
@@ -95,6 +95,24 @@ test("terminal user removal disconnects every source class instead of merely low
   assert.equal(h.updates.length, 0);
   assert.equal(h.rooms.get(mediaRoom)!.length, 0);
   assert.equal(h.status().state, "observed");
+});
+
+test("reassignment does not restore an older screen source or affect the independent microphone", async () => {
+  const h = harness({}, 3);
+  const oldAssignment = "00000000-0000-4000-8000-000000000001";
+  const newAssignment = "00000000-0000-4000-8000-000000000002";
+  const oldScreen = await peer("member", "s", v3Room, 1, oldAssignment);
+  const newScreen = await peer("member", "s", v3Room, 1, newAssignment);
+  const microphone = await peer("member", "m", v3Room, 1);
+  h.rooms.set(v3Room, [oldScreen, newScreen, microphone]);
+  h.setDesired({ tenantId: "tenant", authority: { revision: 3, roomActive: true, publisherParticipantIds: [],
+    mediaIncarnation: incarnation, screenAdministratorAssignments: { member: newAssignment } } });
+  await h.reconciler.runOnce();
+  assert.deepEqual(h.updates.map(change => change.identity), [oldScreen.identity]);
+  assert.deepEqual(oldScreen.tracks.map(track => track.source), []);
+  assert.deepEqual(newScreen.tracks.map(track => track.source), [TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO]);
+  assert.deepEqual(microphone.tracks.map(track => track.source), [TrackSource.MICROPHONE]);
+  assert.deepEqual(h.removals, []);
 });
 
 test("public removal evicts only its participant and never sends a competing source update", async () => {

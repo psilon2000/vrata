@@ -49,7 +49,7 @@ export function parseSurfaceGuardInternal(value: unknown): { action: "observe" }
     return { action, observedGeneration, instanceId };
   }
   if (!counter(generation) || !uuid(instanceId)) return null;
-  if (action !== "mark" || !identifier(roomId) || !counter(ordinal) || !Array.isArray(changes) || !changes.length || changes.length > 256) return null;
+  if (action !== "mark" || !identifier(roomId) || !counter(ordinal) || !Array.isArray(changes) || changes.length > 256) return null;
   const parsed: SurfaceMark[] = [];
   const seen = new Set<string>();
   let effect: { actorId: string; permission: SurfaceEffectPermission } | null = null;
@@ -82,11 +82,12 @@ export function parseSurfaceGuardInternal(value: unknown): { action: "observe" }
   }
   const mark = { action, generation, instanceId, roomId, ordinal, changes: parsed } as const;
   if (delegatedEffect !== undefined) {
-    const guard = parseDelegatedSurfaceEffect(roomId, delegatedEffect);
+    const guard = parseDelegatedSurfaceEffect(roomId, delegatedEffect, parsed.length === 0);
     if (!guard || (effect && (guard.participantId !== effect.actorId || guard.permission !== effect.permission))
       || selectionAuthority !== undefined) return null;
     return { ...mark, effect: { guard } };
   }
+  if (!parsed.length) return null;
   if (!effect) return selectionAuthority === undefined ? { ...mark, effect: null } : null;
   const { legacyRole, tenantId, identityId, authEpoch, expiresAtSeconds } = record(selectionAuthority);
   if (isRoomRole(legacyRole) && tenantId === undefined && identityId === undefined) {

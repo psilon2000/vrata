@@ -48,6 +48,7 @@ export interface RoomIdentityView {
   isOwner: boolean;
   roomAdministratorAssignmentId?: string;
   roomAdministratorRevision?: number;
+  removeProtectedParticipantIds?: string[];
   slots: { host: RoomAuthorityParticipant | null; presenter: RoomAuthorityParticipant | null; owner: RoomAuthorityParticipant | null };
 }
 
@@ -153,7 +154,7 @@ export interface RoomIdentityStorage {
   redeemRecovery(scope: RoomIdentityScope, recoveryId: string, secretHash: string): Promise<RoomIdentityRecord>;
 }
 
-export interface IdentitySelection { identityIds?: string[]; participantId?: string; participantIds?: readonly string[]; accountSubject?: string; managedAdministratorAssignmentId?: string; recoveryId?: string; inviteTokenHash?: string; pendingId?: string; admissionCount?: boolean; screenPublishers?: boolean; authoritySlots?: boolean; roomAdministrators?: boolean; roomAdministratorRevision?: boolean }
+export interface IdentitySelection { identityIds?: string[]; participantId?: string; participantIds?: readonly string[]; accountSubject?: string; managedAdministratorAssignmentId?: string; recoveryId?: string; inviteTokenHash?: string; pendingId?: string; admissionCount?: boolean; screenPublishers?: boolean; authoritySlots?: boolean; roomAdministrators?: boolean; roomAdministratorRevision?: boolean; administratorTargets?: boolean }
 export interface IdentityTransaction {
   room: IdentityRoomBinding;
   /** Volatile row/object observation token, not a credential or durable room incarnation. */
@@ -166,6 +167,7 @@ export interface IdentityTransaction {
   /** Active room assignments for the selected identities, from the same snapshot. */
   roomAdministratorAssignments?: ReadonlyMap<string, string>;
   roomAdministratorRevision?: number;
+  managedCustom?: boolean;
   managedAdministratorAdmission?: boolean;
   identityCount: number | null;
   recovery: RoomIdentityRecovery | null;

@@ -205,9 +205,12 @@ test("room admin revocation: moderation protects the roster and preserves indepe
   assert.equal(assigned.status, 201);
   const { assignment } = await assigned.json() as { assignment: RoomAdministratorItem };
   assert.equal((await assign(peer.participantId, 1)).status, 201);
+  assert.equal((await (await act("session-control", moderatorToken)).json()).removeProtectedParticipantIds, undefined);
+  assert.equal((await act(`presence/${peer.participantId}`, peerToken, { displayName: peer.displayName }, "PUT")).status, 200);
   const view = await act("session-control", moderatorToken);
   assert.equal(view.status, 200);
-  const { participant } = await view.json();
+  const { participant, removeProtectedParticipantIds } = await view.json();
+  assert.deepEqual(removeProtectedParticipantIds, [peer.participantId]);
   assert.equal(participant.role, "guest");
   assert.equal(participant.isOwner, false);
   assert.equal(participant.isRoomAdministrator, true);

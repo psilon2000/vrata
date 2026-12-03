@@ -38,8 +38,6 @@ export class RoomAdministratorNotFound extends Error {
   }
 }
 
-export { isRoomAdministratorAssignmentId as validRoomAdministratorAssignmentId } from "@vrata/shared-types";
-
 /** A command admitted by assignment may only execute under that same generation. */
 export function assertRoomAdministratorPin(assignmentId: string | undefined, currentAssignmentId: string | undefined): boolean {
   if (assignmentId === undefined) return false;

@@ -35,7 +35,7 @@ interface AdministrationScope {
 }
 
 interface OwnerRoster {
-  execute(command: RosterCommand): Promise<RosterResult>;
+  execute(): Promise<RosterResult>;
   operations: IntegrationOperationWriter;
 }
 
@@ -52,12 +52,12 @@ interface RoomAdministration {
 }
 
 export interface ManagedRoomAdministratorStorage {
-  withOwnerRoster<T>(scope: AdministrationScope, write: boolean, call: (roster: OwnerRoster) => Promise<T>): Promise<ScopedResult<T>>;
+  withOwnerRoster<T>(scope: AdministrationScope, command: RosterCommand, call: (roster: OwnerRoster) => Promise<T>): Promise<ScopedResult<T>>;
   withEntryAssignment<T>(scope: AdministrationScope, assignmentId: string, call: (entry: {
     operations: IntegrationOperationWriter;
     issue(input: GrantInput): Promise<ManagedRoomGrantIssueResult>;
   }) => Promise<T>): Promise<ScopedResult<T> | "scene_not_published">;
-  withAdministration<T>(scope: AdministrationScope, mutation: { expectedAssignmentId: string | null } | null,
+  withAdministration<T>(scope: AdministrationScope, options: { write?: boolean; expectedAssignmentId?: string | null },
     call: (administration: RoomAdministration) => Promise<T>): Promise<ScopedResult<T>>;
 }
 
@@ -148,15 +148,16 @@ export function createPostgresManagedRoomAdministrators(pool: Pool, storage: {
     operationId: string): UpdateGuestAccessResult;
 }): ManagedRoomAdministratorStorage {
   return {
-    withOwnerRoster(scope, write, call) {
+    withOwnerRoster(scope, command, call) {
       return roomFenceTransaction(pool, {}, async client => {
+        const write = command.type !== "list";
         if (write && !await lockRoomForWrite(client, scope)) return "room_not_found";
         const room = await lockAddressedRoom(client, scope, write);
         if (!room) return "room_not_found";
         if (room.owner_subject !== scope.accountSubject) return "room_administrator_forbidden";
         // Commit the roster and its saved response together, including on an uncertain commit or a retry.
         const value = await call({
-          execute: command => executeCommand(client, scope, command),
+          execute: () => executeCommand(client, scope, command),
           operations: operationWriter(client)
         });
         return { value };
@@ -172,19 +173,19 @@ export function createPostgresManagedRoomAdministrators(pool: Pool, storage: {
         return { value: await call({
           operations: operationWriter(client),
           issue: input => insertManagedRoomGrant(client, { ...input, roomId: scope.roomId, subject: scope.accountSubject,
-            administratorAssignmentId: assignmentId, role: "member", purpose: "visit", maxUses: 1 })
+            role: "member", purpose: "visit", maxUses: 1 }, assignmentId)
         }) };
       });
     },
-    withAdministration(scope, mutation, call) {
+    withAdministration(scope, options, call) {
       return roomFenceTransaction(pool, {}, async client => {
         const { roomId, accountSubject } = scope;
-        if (mutation && !await lockRoomForWrite(client, scope)) return "room_not_found";
-        const addressed = await lockAddressedRoom(client, scope, mutation !== null);
+        if (options.write && !await lockRoomForWrite(client, scope)) return "room_not_found";
+        const addressed = await lockAddressedRoom(client, scope, options.write === true);
         if (!addressed) return "room_not_found";
         const owner = addressed.owner_subject === accountSubject;
         const assignmentId = owner ? null : await activeAssignmentId(client, scope);
-        if ((!owner && !assignmentId) || (mutation && mutation.expectedAssignmentId !== assignmentId)) {
+        if ((!owner && !assignmentId) || (options.expectedAssignmentId !== undefined && options.expectedAssignmentId !== assignmentId)) {
           return "room_administrator_forbidden";
         }
         const room = await storage.getRoom(client, roomId);

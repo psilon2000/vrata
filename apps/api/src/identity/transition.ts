@@ -55,7 +55,7 @@ export function transitionIdentityAuthority(state: IdentityTransaction, actor: R
         if (target.identityId === state.authority.presenterIdentityId) revokePresenter();
         break;
       case "transfer-owner":
-        if (state.room.roomType !== "personal" || target.identityId === state.authority.ownerIdentityId) fail("identity_forbidden");
+        if (state.room.roomType !== "personal" || state.managedCustom || target.identityId === state.authority.ownerIdentityId) fail("identity_forbidden");
         state.authority.ownerIdentityId = target.identityId;
         break;
       case "remove":

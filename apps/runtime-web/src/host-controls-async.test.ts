@@ -19,10 +19,14 @@ test("administrator revocation supersedes old renewal without removing independe
     authorityRevision: 7, roomAdministratorRevision: 1
   };
   const view = { authorityRevision: 7, ownerParticipantId: "owner", state: { hostParticipantId: "self" } };
-  await h.respond({ ...view, roomAdministratorRevision: 1, participant: { ...granted, status: "active" } });
+  h.realtime([makeHostParticipant("peer", "Administrator"), makeHostParticipant("guest", "Guest")]);
+  await h.respond({ ...view, roomAdministratorRevision: 1, removeProtectedParticipantIds: ["peer"],
+    participant: { ...granted, status: "active" } });
   assert.equal(h.runtime.peopleAuthority().selfIsRoomAdministrator, true);
   assert.ok(h.runtime.commandSnapshot("end", null));
   assert.equal(h.runtime.commandSnapshot("transfer-owner", "peer"), null);
+  assert.equal(h.runtime.commandSnapshot("remove-participant", "peer"), null);
+  assert.ok(h.runtime.commandSnapshot("remove-participant", "guest"));
 
   await h.respond({ ...view, roomAdministratorRevision: 2,
     participant: { ...granted, isRoomAdministrator: undefined, permissions: hostPermissions, status: "active" } });

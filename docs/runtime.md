@@ -22,16 +22,20 @@
 - "Leave the space" (panel button, XR menu) ends XR, removes the presence, stops media and room-state and goes to the way back from the grant exchange (`returnUrls`, made by the platform from `VRATA_RETURN_TARGETS`, see `docs/integration-api.md`). Without one it shows the left screen with "Return to the space". The tab keeps the way back next to the room identity, so a reload or Back enters the same room again.
 - The XR menu opens with B or Y: microphone, "Back to screen" (ends only the XR session, the room stays), "Leave the space" (a second press within four seconds) and "Close". While it is open, locomotion gets a resting input sample. A system end of the XR session keeps the room as well.
 
+## Participants and room administrators
+
+The owner of a personal room can assign an administrator from a participant's card in **People**. The card remains available for revocation after that administrator leaves. The roster of an addressed custom room is managed in the portal. The room panel updates administration controls in an open session when the assignment changes. Only the owner can manage assignments or transfer ownership where the room supports it.
+
 ## PDF presentations
 
-- Hosts and assigned presenters can upload a validated PDF from the Documents panel and select an available room surface.
+- Hosts, assigned presenters and active room administrators can upload a validated PDF from the Documents panel and select an available room surface.
 - Page changes, large mode, and the selected document are authoritative `pdf-presentation` media-object state. Full room snapshots restore the current page for late joiners while the room-state process remains alive.
 - Participants render the active PDF through the authenticated presentation-content endpoint. Library download permission is not required to view the in-room surface.
 - Browser rendering uses PDF.js canvas textures. Thumbnails are lazy browser renders and the HUD caps the visible thumbnail strip at 50 pages; documents may contain up to `PDF_PRESENTATION_MAX_PAGES` pages, default `250`.
 
 ## Image and video surfaces
 
-- Hosts and assigned presenters can select validated PNG, JPEG, WebP, MP4, or WebM documents for any compatible media surface.
+- Hosts, assigned presenters and active room administrators can select validated PNG, JPEG, WebP, MP4, or WebM documents for any compatible media surface.
 - `image-viewer` state synchronizes document identity and `contain`/`cover` fit. `video-player` additionally synchronizes play, pause, seek, loop, duration, and a server-time playback anchor.
 - Viewers fetch active media through the authenticated content endpoint. Image and video bytes are converted to local Blob URLs; the renderer owns and revokes those URLs when media changes or stops.
 - Video clients compare local playback with the authoritative server anchor. Small drift is corrected with a bounded playback-rate adjustment, while seeks and large drift use a direct seek. Late joiners restore the current position from `serverTimeMs` in the room snapshot.

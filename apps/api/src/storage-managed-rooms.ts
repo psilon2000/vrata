@@ -103,7 +103,6 @@ export class MemoryManagedRooms {
   }
 
   async issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantIssueResult> {
-    if (input.administratorAssignmentId) throw new Error("managed_administrator_requires_postgres");
     const room = this.managedRoom(input.roomId);
     if (!room) return null;
     const block = managedRoomBlock({ status: room.managed!.status, cutoffMs: cutoffMs(room) }, this.now());
@@ -321,7 +320,8 @@ const BLOCK_SQL = `case when ir.status = 'closed' then 'room_closed'
   when ir.status = 'paused' then 'room_paused' else null end`;
 
 /** An assignment caller must already hold the integration room fence. */
-export async function insertManagedRoomGrant(client: PoolClient, input: ManagedRoomGrantInput): Promise<ManagedRoomGrantIssueResult> {
+export async function insertManagedRoomGrant(client: PoolClient, input: ManagedRoomGrantInput,
+  administratorAssignmentId?: string): Promise<ManagedRoomGrantIssueResult> {
   const { rows: [room] } = await client.query<{ tenant_id: string; block: ManagedRoomBlockReason | null; cutoff: Date;
     kind: ManagedRoomKind; guest_access: PrivateRoomGuestAccess; revision: number }>(
     `select ir.tenant_id, ir.kind, ir.guest_access, ir.revision, ${BLOCK_SQL} as block,
@@ -340,7 +340,7 @@ export async function insertManagedRoomGrant(client: PoolClient, input: ManagedR
      returning ${GRANT_COLUMNS}`,
     [input.grantId, input.roomId, room.tenant_id, input.codeHash, input.role, input.purpose, input.maxUses, input.expiresAt,
       room.cutoff, input.displayName ?? null, input.returnContext === undefined ? null : JSON.stringify(input.returnContext),
-      input.operationId, input.subject ?? null, input.administratorAssignmentId ?? null]
+       input.operationId, input.subject ?? null, administratorAssignmentId ?? null]
   );
   return mapGrant(grant);
 }
@@ -385,7 +385,6 @@ export class PostgresManagedRooms {
   }
 
   issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantIssueResult> {
-    if (input.administratorAssignmentId) throw new Error("managed_administrator_issue_requires_assignment_fence");
     return this.transaction(client => insertManagedRoomGrant(client, input));
   }
 

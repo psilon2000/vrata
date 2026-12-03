@@ -188,6 +188,19 @@ jobs:
           # HTTP room entry also needs the pinned runtime's index.html and SDK build.
           pnpm --dir .plugin-rollback --filter @vrata/shared-types --filter @vrata/templates --filter @vrata/asset-pipeline --filter @vrata/room-plugin-sdk --filter @vrata/runtime-web --filter @vrata/api build
 
+      - name: Checkout room administrator rollback base
+        uses: actions/checkout@v4
+        with:
+          ref: ed69fc4c86287c41139bee7b04b4e718c3188c57
+          path: .room-admin-rollback
+
+      - name: Build room administrator rollback base
+        run: |
+          pnpm --dir .room-admin-rollback install --frozen-lockfile
+          chmod 644 .room-admin-rollback/packages/asset-pipeline/bin/vrata.mjs
+          git -C .room-admin-rollback diff --exit-code HEAD
+          pnpm --dir .room-admin-rollback --filter '@vrata/api...' build
+
       - name: Test
         # Plugin rollback is checked out independently: the main checkout may be shallow.
         env:
@@ -197,6 +210,7 @@ jobs:
           VRATA_BOUNDARY_ROLLBACK_STORAGE_MODULE: ${{ github.workspace }}/.identity-boundary-rollback/apps/api/dist/storage.js
           VRATA_READER_ROLLBACK_STORAGE_MODULE: ${{ github.workspace }}/.room-record-reader-rollback/apps/api/dist/storage.js
           VRATA_PLUGIN_ROLLBACK_STORAGE_MODULE: ${{ github.workspace }}/.plugin-rollback/apps/api/dist/storage.js
+          VRATA_ROOM_ADMIN_ROLLBACK_API_ENTRY: ${{ github.workspace }}/.room-admin-rollback/apps/api/dist/index.js
         run: pnpm test
 
 

@@ -20,7 +20,7 @@ import { PDFDocument } from "pdf-lib";
 import { extractSceneBundleZipToTemp, normalizeSceneBundleRelativePath, validateSceneBundlePath, validateSceneBundleReference } from "@vrata/asset-pipeline";
 import { createRoomAccessDebugState, createUserMediaIdentity, userMediaScope, getRoomPermissions, hasRoomPermission, parseRoomRole,
   isRemoteBrowserPublicHttpsBinding, REMOTE_BROWSER_ROOM_POLICY_PATH, type RemoteBrowserPublicHttpsBinding,
-  roomAdministratorResourcePermissions, type RoomPermission, type RoomRole } from "@vrata/shared-types";
+  isRoomAdministratorAssignmentId, roomAdministratorResourcePermissions, type RoomPermission, type RoomRole } from "@vrata/shared-types";
 import { getRoomSessionTokenSecret, isRotatedDevelopmentSession, signRoomSessionToken, verifyRoomSessionToken, type RoomSessionRoleSource, type RoomSessionTokenPayload, type RoomSessionTokenVerificationResult } from "@vrata/shared-types/session-token";
 
 import {
@@ -69,7 +69,7 @@ import { createRoomIdentityCodec } from "@vrata/shared-types/identity-credential
 import { admitV2RoomSession, type V2AdmissionRequest } from "./identity/http-admission.js";
 import { currentSessionControlV2, ManagedRoomAccessBlocked, resolveRoomRequestV2, untrustedSessionRoom, type VerifiedRoomRequestV2 } from "./identity/http-authority.js";
 import { applyRoomLifecycleV2, lifecycleV2Error, roomIdentityActorFromHttp } from "./identity/http-lifecycle.js";
-import { RoomAdministratorNotFound, validRoomAdministratorAssignmentId, type RoomAdministratorCommand } from "./identity/room-administrators.js";
+import { RoomAdministratorNotFound, type RoomAdministratorCommand } from "./identity/room-administrators.js";
 import { createMediaScreenService } from "./media-screen-service.js";
 import { IdentityStorageError } from "./identity/contracts.js";
 import { PersonalOwnerRoomBlocked } from "./identity/personal-owner-response.js";
@@ -2519,7 +2519,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     if (input.action === "authorize-administrator") {
       try {
         await storage.withRoomIdentityEffect(input.guard, async scoped => {
-          if (input.guard.permission === "room.join" && getManagedAccessBlockReason(await scoped.getRoom(input.guard.roomId))) {
+          if (getManagedAccessBlockReason(await scoped.getRoom(input.guard.roomId))) {
             throw new IdentityStorageError("room_blocked");
           }
           scoped.releaseResponse(() => { json(response, 200, { status: "authorized" }); });
@@ -2547,7 +2547,9 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       if ("guard" in effect) {
         return storage.withRoomIdentityEffect(effect.guard, async scoped => {
           const room = await scoped.getRoom(input.roomId);
-          if (!room || getManagedAccessBlockReason(room)) return "selection_changed";
+          if (!room || getManagedAccessBlockReason(room)) {
+            return effect.guard.roomAdministratorAssignmentId ? "administrator_denied" : "selection_changed";
+          }
           return scoped.markSurfaceChanges(input);
         });
       }
@@ -3766,7 +3768,14 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       // A change hint for the plugin runtime refresh, not plugin authority: omitted on a plugin storage failure or a slow read.
       const pluginBindingsRevision = await readPluginBindingsRevisionHint(storage, { tenantId: room.tenantId, roomId });
       assertParticipantViewDeadline(expiresAtSeconds);
-      const send = () => json(response, 200, { ...view, mediaScreenReconciliation, ...(pluginBindingsRevision === undefined ? {} : { pluginBindingsRevision }) });
+      const send = () => {
+        const { removeProtectedParticipantIds, ...sessionView } = view;
+        const protectedTargets = removeProtectedParticipantIds && new Set(removeProtectedParticipantIds);
+        const present = protectedTargets && getPresence(roomId).map(item => item.participantId).filter(id => protectedTargets.has(id));
+        json(response, 200, { ...sessionView, mediaScreenReconciliation,
+          ...(present?.length ? { removeProtectedParticipantIds: present } : {}),
+          ...(pluginBindingsRevision === undefined ? {} : { pluginBindingsRevision }) });
+      };
       if (verified.identity.provenance.kind === "managed-room-administrator") {
         await runGuardedRoomEffect(storage, actorResult.actor, room, "room.join", async scoped => { scoped.releaseResponse(send); });
         return;
@@ -3971,7 +3980,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       if (!validCounter(payload?.expectedRevision)) return json(response, 400, { error: "invalid_identity_input" });
       const assignmentId = administratorsMatch[2];
       if (assignmentId) {
-        if (!validRoomAdministratorAssignmentId(assignmentId)) return json(response, 400, { error: "invalid_identity_input" });
+        if (!isRoomAdministratorAssignmentId(assignmentId)) return json(response, 400, { error: "invalid_identity_input" });
         command = { type: "revoke", assignmentId, expectedRevision: payload.expectedRevision };
       } else {
         if (!validId(payload.participantId)) return json(response, 400, { error: "invalid_identity_input" });
@@ -4014,6 +4023,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     if (actor.actorType !== "admin-token" && (actor.identityProtocolVersion !== 2 || actor.isOwner !== true)) {
       return json(response, 403, { error: "identity_forbidden" });
     }
+    if (room.managed?.kind === "custom") return json(response, 403, { error: "identity_forbidden" });
     const payload = (await parseBody<{ participantId?: unknown; expectedRevision?: unknown }>(request)) ?? {};
     const targetParticipantId = normalizeParticipantId(payload.participantId);
     if (!targetParticipantId || !Number.isSafeInteger(payload.expectedRevision) || (payload.expectedRevision as number) < 0) {
@@ -4498,7 +4508,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     }
     const proof = Object.freeze({ ...session.payload });
     const rawBearer = bodyToken ?? getBearerToken(request);
-    const roomAdministratorAssignmentId = requestedVideo && !hasRoomPermission(proof.permissions, "screen-share.start")
+    const roomAdministratorAssignmentId = process.env.VRATA_DELEGATED_SCREEN_SHARING !== "false"
+      && requestedVideo && !hasRoomPermission(proof.permissions, "screen-share.start")
       ? proof.roomAdministratorAssignmentId : undefined;
     const capture = proof.identityProtocolVersion === 2 ? captureV2MediaRelease(response, storage, initialRoom, proof, roomAdministratorAssignmentId)
       : captureLegacyMediaRelease(response, storage, roomId, initialRoom, proof,

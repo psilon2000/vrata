@@ -1270,7 +1270,7 @@ export class PostgresStorage implements Storage {
     this.roomIdentities = createPostgresRoomIdentities(pool, identityNow);
     this.roomAdministrators = createPostgresRoomAdministrators(pool, identityNow);
     this.managedRoomAdministrators = createPostgresManagedRoomAdministrators(pool, {
-      getRoom: (client, roomId) => new PostgresStorage(pool, identityNow, client).getRoom(roomId),
+      getRoom: (client, roomId) => this.getRoomFrom(client, roomId),
       updateGuestAccess: (client, roomId, revision, guestAccess, operationId) =>
         this.applyManagedRoomAccess(client, roomId, revision, { guestAccess }, operationId)
     });
@@ -1284,7 +1284,7 @@ export class PostgresStorage implements Storage {
     await roomFenceTransaction(this.pool, {}, async (client, checkAlive) => {
       const held = await client.query("select 1 from rooms where tenant_id=$1 and room_id=$2 for share", [proof.tenantId, proof.roomId]);
       if (!held.rowCount) throw new IdentityStorageError("room_not_found");
-      const room = await new PostgresStorage(this.pool, this.identityNow, client).getRoom(proof.roomId);
+      const room = await this.getRoomFrom(client, proof.roomId);
       const state = await loadPostgresPersonalOwner(client, proof);
       checkAlive();
       const identity = assertPersonalOwnerResponse(state, proof, this.identityNow());
@@ -1429,6 +1429,10 @@ export class PostgresStorage implements Storage {
         : "select 1 from rooms where tenant_id=$1 and room_id=$2 for share",
         [guard.tenantId, guard.roomId]);
       if (!room.rowCount) throw new IdentityStorageError("room_not_found");
+      if (guard.roomAdministratorAssignmentId) {
+        // The managed access window can change without updating the parent room.
+        await client.query("select 1 from integration_rooms where room_id=$1 for share", [guard.roomId]);
+      }
       if (guard.media) {
         // The locked row's generation; then policy FOR SHARE (rooms before policy, as in every
         // fence), so a concurrent codec raise waits for this release or refuses it afterwards.
@@ -1813,7 +1817,10 @@ export class PostgresStorage implements Storage {
     return result.rows.map(mapRoomRow);
   }
   async getRoom(roomId: string): Promise<RoomRecord | null> {
-    const row = await this.readRoomRow(roomId);
+    return this.getRoomFrom(this.effectDatabase, roomId);
+  }
+  private async getRoomFrom(database: Pool | PoolClient, roomId: string): Promise<RoomRecord | null> {
+    const row = await this.readRoomRow(roomId, database);
     return row ? mapRoomRow(row) : null;
   }
   async getRoomForRemoteBrowser(roomId: string): Promise<{ room: RoomRecord; policyRevision: string } | null> {
@@ -1821,8 +1828,8 @@ export class PostgresStorage implements Storage {
     return row ? { room: mapRoomRow(row), policyRevision: row.managed_browser_policy_revision
       ? `${row.remote_browser_policy_revision}:${row.managed_browser_policy_revision}` : row.remote_browser_policy_revision } : null;
   }
-  private async readRoomRow(roomId: string) {
-    const result = await this.effectDatabase.query<Parameters<typeof mapRoomRow>[0] & {
+  private async readRoomRow(roomId: string, database = this.effectDatabase) {
+    const result = await database.query<Parameters<typeof mapRoomRow>[0] & {
       remote_browser_policy_revision: string; managed_browser_policy_revision: string | null;
     }>(`
       select r.room_id, r.tenant_id, r.template_id, r.template_version, r.template_snapshot,
@@ -2775,8 +2782,7 @@ export class PostgresStorage implements Storage {
       if (!existing.rows[0]) return null;
       return existing.rows[0].status === "closed" ? "room_closed" : "revision_mismatch";
     }
-    const scoped = new PostgresStorage(this.pool, this.identityNow, client);
-    const room = await scoped.getRoom(roomId);
+    const room = await this.getRoomFrom(client, roomId);
     if (patch.guestAccess !== undefined) {
       if (room?.managed?.kind !== "custom") throw new Error("room_guest_access_not_supported");
       // The same integration room lock is held by issue and exchange. The durable enforcer finishes

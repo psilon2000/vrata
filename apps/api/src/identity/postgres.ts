@@ -99,10 +99,10 @@ async function load(client: PoolClient, scope: RoomIdentityScope, selection: Ide
   const personalV2 = protocol.minimum_protocol >= 2 && room.room_type === "personal";
   const managedCustom = personalV2 && room.managed_custom;
   const loadAssignments = managedCustom ? loadManagedRoomAdministratorAssignments : loadPostgresRoomAdministratorAssignments;
-  const screenAdministrators = selection.screenPublishers && personalV2
+  const selectedAdministrators = (selection.screenPublishers || selection.administratorTargets) && personalV2
     ? await loadAssignments(client, scope, null) : undefined;
   const ids = [...(selection.identityIds ?? []), ...(recovery?.targetIdentityId ? [recovery.targetIdentityId] : []),
-    ...(screenAdministrators?.keys() ?? []),
+    ...(selectedAdministrators?.keys() ?? []),
     ...(selection.screenPublishers || selection.authoritySlots ? [authority?.host_identity_id, authority?.presenter_identity_id].filter((id): id is string => typeof id === "string") : []),
     ...(selection.authoritySlots && typeof authority?.owner_identity_id === "string" ? [authority.owner_identity_id] : [])];
   const participantId = selection.participantId ?? recovery?.targetParticipantId ?? null;
@@ -119,7 +119,7 @@ async function load(client: PoolClient, scope: RoomIdentityScope, selection: Ide
     createdAt: iso(row.created_at), revokedAt: nullableIso(row.revoked_at)
   }]));
   const assignmentOnly = managedCustom && [...identities.values()].some(identity => identity.provenance.kind === "managed-room-administrator");
-  const roomAdministratorAssignments = screenAdministrators ?? ((selection.roomAdministrators && personalV2 || assignmentOnly) && identities.size
+  const roomAdministratorAssignments = selectedAdministrators ?? ((selection.roomAdministrators && personalV2 || assignmentOnly) && identities.size
     ? await loadAssignments(client, scope, [...identities.keys()]) : undefined);
   const roomAdministratorRevision = selection.roomAdministratorRevision && personalV2
     ? (managedCustom
@@ -144,7 +144,7 @@ async function load(client: PoolClient, scope: RoomIdentityScope, selection: Ide
       status: room.status, disabledAt: nullableIso(room.disabled_at), sessionControl: room.session_control },
     authority: authority ? { tenantId: authority.tenant_id, roomId: authority.room_id, revision: authority.revision, lifecycle: authority.lifecycle,
       hostIdentityId: authority.host_identity_id, ownerIdentityId: authority.owner_identity_id, presenterIdentityId: authority.presenter_identity_id } : emptyIdentityAuthority(scope, room.session_control),
-    identities, roomAdministratorAssignments, roomAdministratorRevision, managedAdministratorAdmission,
+    identities, roomAdministratorAssignments, roomAdministratorRevision, managedAdministratorAdmission, managedCustom: room.managed_custom,
     identityCount, recovery, invite: rawInvite ? mapRoomInviteRow(rawInvite) : null,
     pending, waitingRequest: rawWaiting ? mapWaitingRoomRequestRow(rawWaiting) : null, waitingRequestNew: false,
     pendingCapacity: open ? { room: open.room, invite: open.invite, lifetimeRoom: open.lifetime_room } : null

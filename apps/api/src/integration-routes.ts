@@ -553,9 +553,9 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
       command: parseRosterMutation(await readJsonBody(request), assignmentId)
     } : null;
     const scope = { tenantId, roomId, principal: principal.principal, accountSubject };
-    const result = await administrators.withOwnerRoster<OperationReply>(scope, write, async roster => {
+    const result = await administrators.withOwnerRoster<OperationReply>(scope, mutation?.command ?? { type: "list" }, async roster => {
       if (mutation === null) {
-        const rosterResult = await roster.execute({ type: "list" });
+        const rosterResult = await roster.execute();
         if (rosterResult.type !== "list") throw new Error("unexpected_room_administrator_result");
         return { status: 200, body: { revision: rosterResult.revision, items: rosterResult.items } };
       }
@@ -565,7 +565,7 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
         requestHash: integrationRequestHash("POST", route.path, { accountSubject, command }),
         resourceType: "room", resourceId: roomId, requestId
       }, async () => {
-        const result = await roster.execute(command);
+        const result = await roster.execute();
         switch (result.type) {
           case "assign":
             return { status: result.created ? 201 : 200, revision: result.revision, body: { assignment: result.assignment, revision: result.revision } };
@@ -608,7 +608,8 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
     }
     const parsed = parseGrantIssue({ role: "member", purpose: "visit", subject: accountSubject,
       expiresAt: body.expiresAt, returnContext: body.returnContext });
-    const result = await administrators.withEntryAssignment({ tenantId, roomId, accountSubject, principal: principal.principal },
+    const scope = { tenantId, roomId, accountSubject, principal: principal.principal };
+    const result = await administrators.withEntryAssignment(scope,
       expectedAssignmentId, entry => executeOperation(entry.operations, {
         principal, idempotencyKey, kind: "room.administrator.entry", requestHash: integrationRequestHash("POST", path, { accountSubject, body }),
         resourceType: "grant", resourceId: randomUUID(), requestId
@@ -629,7 +630,11 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
     if (result === "room_not_found") throw new IntegrationRequestError(result, "Room not found");
     if (result === "scene_not_published") throw new IntegrationRequestError("invalid_request", "The assigned version has not been published");
     if (result === "room_administrator_forbidden") throw new IntegrationRequestError(result, "An active room administrator assignment is required");
-    sendOperationReply(response, result.value);
+    const released = await administrators.withAdministration(scope, { expectedAssignmentId }, async () => {
+      sendOperationReply(response, result.value);
+    });
+    if (released === "room_not_found") throw new IntegrationRequestError(released, "Room not found");
+    if (released === "room_administrator_forbidden") throw new IntegrationRequestError(released, "An active room administrator assignment is required");
   }
 
   async function roomAdministratorCapability(response: ServerResponse, storage: Storage, principal: IntegrationPrincipal,
@@ -660,14 +665,16 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
 
     const body = action ? await readJsonBody(request) : null;
     const mutation = action ? { key: requireIdempotencyKey(request), command: parseAdministrationMutation(body, action) } : null;
-    const result = await administrators.withAdministration<OperationReply>(scope, mutation?.command ?? null, async administration => {
+    const options = mutation ? { write: true, expectedAssignmentId: mutation.command.expectedAssignmentId } : {};
+    const result = await administrators.withAdministration<OperationReply | null>(scope, options, async administration => {
       const { room, assignmentId, operations } = administration;
       const revision = room.managed!.revision;
       if (!mutation) {
-        return { status: 200, body: {
+        sendOperationReply(response, { status: 200, body: {
           roomId, access: assignmentId === null ? "owner" : "administrator", assignmentId,
           settings: { revision, ...(privateRoomGuestAccessApproved(room) ? { guestAccess: room.managed!.guestAccess ?? "owner" } : {}) }
-        } };
+        } });
+        return null;
       }
 
       const { command, key } = mutation;
@@ -716,8 +723,14 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
     });
     if (result === "room_not_found") throw new IntegrationRequestError(result, "Room not found");
     if (result === "room_administrator_forbidden") throw new IntegrationRequestError(result, "Current room administration authority is required");
+    if (!result.value || !mutation) return;
     if (action === "settings" && result.value.status === 200) context.accessChanged?.(roomId);
-    sendOperationReply(response, result.value);
+    const reply = result.value;
+    const released = await administrators.withAdministration(scope, { expectedAssignmentId: mutation.command.expectedAssignmentId }, async () => {
+      sendOperationReply(response, reply);
+    });
+    if (released === "room_not_found") throw new IntegrationRequestError(released, "Room not found");
+    if (released === "room_administrator_forbidden") throw new IntegrationRequestError(released, "Current room administration authority is required");
   }
 
   async function upsertTenant(request: IncomingMessage, response: ServerResponse, storage: Storage, principal: IntegrationPrincipal, tenantId: string, requestId: string): Promise<void> {

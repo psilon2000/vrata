@@ -258,10 +258,10 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
         }
         const delegated = options?.delegatedEffect?.();
         if (!changes.length && !delegated) return commit();
-        const persisted = changes.length > 0 && await mark(roomId, changes, guardedEffect?.authority, delegated);
+        const persisted = await mark(roomId, changes, guardedEffect?.authority, delegated);
         if (replaced) throw new SurfaceHandlerReplaced();
         if (guardedEffect && changes.length > 0 && !persisted) throw new SurfaceGuardUnavailable("surface_guard_unavailable");
-        // Non-stamped changes (or a memory API) still need the same fresh generation check.
+        // A memory API has no persisted handler and still checks the current assignment.
         if (delegated && !persisted) await authorizeAdministrator(roomId, delegated);
         if (options?.alive?.() === false) {
           if (persisted) unresolved(roomId, changes);

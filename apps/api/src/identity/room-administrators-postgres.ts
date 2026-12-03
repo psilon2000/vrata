@@ -1,10 +1,11 @@
 import type { Pool } from "pg";
+import { isRoomAdministratorAssignmentId } from "@vrata/shared-types";
 import { assertActorSession, fail } from "./authority.js";
 import { roomFenceTransaction } from "./fence-transaction.js";
 import { loadPostgresPersonalOwner } from "./postgres.js";
 import {
   assertRoomAdministratorOwner, assignRoomAdministrator, checkRosterRevision, revokeRoomAdministrator,
-  roomAdministratorItem, roomAdministratorTarget, validRoomAdministratorAssignmentId,
+  roomAdministratorItem, roomAdministratorTarget,
   type RoomAdministratorAssignment, type RoomAdministratorStorage
 } from "./room-administrators.js";
 
@@ -59,7 +60,7 @@ export function createPostgresRoomAdministrators(pool: Pool, now: () => number):
           }
           return result;
         }
-        if (!validRoomAdministratorAssignmentId(command.assignmentId)) fail("invalid_identity_input");
+        if (!isRoomAdministratorAssignmentId(command.assignmentId)) fail("invalid_identity_input");
         const { rows: [existing] } = await client.query<AssignmentRow>(`select assignment_id,identity_id,assigned_at,revoked_at
           from room_administrator_assignments_v2 where tenant_id=$1 and room_id=$2 and assignment_id=$3`,
         [...scope, command.assignmentId]);

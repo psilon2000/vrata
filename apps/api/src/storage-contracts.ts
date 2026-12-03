@@ -268,7 +268,6 @@ export interface ManagedRoomGrantInput {
   roomId: string;
   role: ManagedRoomGrantRole;
   subject?: string | null;
-  administratorAssignmentId?: string;
   purpose: ManagedRoomGrantPurpose;
   maxUses: number;
   expiresAt: string;

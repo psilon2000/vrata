@@ -5,6 +5,7 @@ import test, { type TestContext } from "node:test";
 import { Pool } from "pg";
 import { createRoomIdentityCodec } from "@vrata/shared-types/identity-credential";
 import { createRoomSessionV2Codec } from "@vrata/shared-types/room-session-v2";
+import { ROOM_ADMINISTRATOR_SCOPES } from "./integration-auth.js";
 import { createGrantCode, grantCodeHash } from "./room-grants.js";
 import { PostgresStorage } from "./storage.js";
 import { startApiProcess, type ApiProcess } from "./testing/api-process.js";
@@ -67,16 +68,22 @@ async function fixture(t: TestContext, migrate = false) {
     assert.equal(await storage.publishPrivateScene(id, scene.bundleVersionId, null, randomUUID()), true);
   }
   // API startup applies the additive schema even to rooms created before the table existed.
-  api = await startApiProcess({
+  const apiEnv = {
     POSTGRES_URL: connection.href, STATE_TOKEN_SECRET: stateSecret, VRATA_INTERNAL_SERVICE_TOKEN: internalToken,
     VRATA_PRIVATE_ASSET_ORIGIN: assetOrigin,
     VRATA_PORTAL_MANAGED: "true", VRATA_INTEGRATION_KEYS: integrationKeysEnv([portal, otherPortal]),
+    VRATA_ROOM_ADMINISTRATOR_SCOPES: JSON.stringify({ [portal.kid]: ROOM_ADMINISTRATOR_SCOPES, [otherPortal.kid]: ROOM_ADMINISTRATOR_SCOPES }),
     VRATA_PRIVATE_SCENE_APPROVAL: JSON.stringify({
       tenantId, ownerSubject, bundleId: bundle.bundleId, version: "v1", archiveSha256: bundle.archiveSha256, guestAccessRoomId: roomId
     }),
     RUNTIME_BASE_URL: "https://app.example.test", LIVEKIT_URL: ""
-  });
-  const { baseUrl, logs } = api;
+  };
+  const restartApi = async (entry?: string) => {
+    await api?.stop();
+    api = await startApiProcess(apiEnv, entry);
+  };
+  await restartApi();
+  const logs = () => api!.logs();
   const roomPath = `/integration/v1/tenants/${tenantId}/rooms/${roomId}`;
   const otherRoomPath = `/integration/v1/tenants/${tenantId}/rooms/${otherRoomId}`;
   const rosterPath = `${roomPath}/administrators`;
@@ -86,7 +93,7 @@ async function fixture(t: TestContext, migrate = false) {
     else if (input.token) headers.authorization = `Bearer ${input.token}`;
     if (path.startsWith("/api/internal/")) headers["x-vrata-internal-token"] = internalToken;
     if (input.key !== undefined) headers["idempotency-key"] = input.key;
-    const response = await fetch(`${baseUrl}${path}`, {
+    const response = await fetch(`${api!.baseUrl}${path}`, {
       method, headers, body: JSON.stringify(input.body), signal: AbortSignal.timeout(10_000)
     });
     return { status: response.status, headers: response.headers, body: await response.json() };
@@ -101,14 +108,14 @@ async function fixture(t: TestContext, migrate = false) {
     const url = new URL(manifestUrl);
     assert.equal(url.origin, assetOrigin);
     return new Promise((resolve, reject) => {
-      const req = request(new URL(url.pathname, baseUrl), {
+      const req = request(new URL(url.pathname, api!.baseUrl), {
         method: "HEAD", headers: { host: url.host }, signal: AbortSignal.timeout(10_000)
       }, response => { response.resume(); resolve(response.statusCode); });
       req.once("error", reject);
       req.end();
     });
   };
-  return { pool, storage, roomId, roomPath, otherRoomPath, rosterPath, call, asOwner, list, assign, revoke, headAsset, accessUntil, logs };
+  return { pool, storage, roomId, roomPath, otherRoomPath, rosterPath, call, asOwner, list, assign, revoke, headAsset, accessUntil, logs, restartApi };
 }
 
 test("room admin compat: custom room roster is scoped to the signed owner and leaves existing entry unchanged", postgres, async t => {
@@ -233,7 +240,7 @@ test("room admin compat: managed writes serialize on the roster and roll back wi
 });
 
 test("room admin revocation: assignment-only visits, sessions and private delivery are tied to the issuing generation", postgres, async t => {
-  const { storage, roomId, roomPath, otherRoomPath, call, assign, revoke, headAsset, accessUntil, logs } = await fixture(t);
+  const { pool, storage, roomId, roomPath, otherRoomPath, call, assign, revoke, headAsset, accessUntil, logs, restartApi } = await fixture(t);
   const apiRoom = `/api/rooms/${roomId}`;
   const scope = { tenantId, roomId };
   const codeOf = (entryUrl: string) => new URL(entryUrl).hash.slice("#grant=".length);
@@ -291,8 +298,20 @@ test("room admin revocation: assignment-only visits, sessions and private delive
   const confirmed = await verify(admitted.body);
   assert.deepEqual([confirmed.status, confirmed.body.roomAdministratorAssignmentId, confirmed.body.role], [200, assignmentId, "member"]);
   assert.deepEqual(confirmed.body.sceneEffectSwitches.switches, [{ id: "hearth", enabled: false }]);
+  const surfaceGuard = (body: object) => call("POST", "/api/internal/document-surface-guard", { body });
+  const instanceId = randomUUID();
+  const observed = await surfaceGuard({ action: "observe" });
+  const activated = await surfaceGuard({ action: "activate", observedGeneration: observed.body.generation, instanceId });
+  const mark = { action: "mark", roomId, instanceId, generation: activated.body.generation, ordinal: "1", changes: [],
+    delegatedEffect: { actorId: confirmed.body.participantId, permission: "room.join", authority: confirmed.body } };
+  assert.deepEqual((await surfaceGuard(mark)).body, { status: "marked" });
+  assert.equal((await pool.query("select ordinal from room_surface_guards where room_id=$1 and surface_id=''", [roomId])).rows[0]?.ordinal, "1");
   const current = await sessionControl(sessionToken);
   assert.deepEqual([current.status, current.body.participant.isRoomAdministrator, current.body.participant.isOwner], [200, true, false]);
+  const ownerView = await sessionControl(owner.body.sessionToken);
+  assert.equal(ownerView.body.canTransferRoomOwnership, false);
+  assert.equal((await call("POST", `${apiRoom}/owner/transfer`, { token: owner.body.sessionToken,
+    body: { expectedRevision: ownerView.body.authorityRevision, participantId: admitted.body.participantId } })).status, 403);
   const command = (action: "lock" | "unlock", token: string, expectedRevision: number) =>
     call("POST", `${apiRoom}/session-control/${action}`, { token, body: { expectedRevision } });
   assert.equal((await command("lock", sessionToken, current.body.authorityRevision)).status, 200);
@@ -348,6 +367,36 @@ test("room admin revocation: assignment-only visits, sessions and private delive
     assert.equal((await descriptor(session.sessionToken)).status, 403);
   }
   assert.equal((await verify(owner.body)).status, 200);
+
+  const rollbackApi = process.env.VRATA_ROOM_ADMIN_ROLLBACK_API_ENTRY;
+  if (process.env.CI) assert.ok(rollbackApi, "CI requires the API build from before room administrators");
+  if (rollbackApi) {
+    const freshGrant = await entry(firstSubject, replacementId);
+    assert.equal(freshGrant.status, 201);
+    await restartApi(rollbackApi);
+    const ordinary = await call("POST", `${roomPath}/grants`, {
+      key: newKey(), body: { role: "host", purpose: "visit", subject: ownerSubject }
+    });
+    assert.equal(ordinary.status, 201, logs());
+    const returnedOwner = await exchange(codeOf(ordinary.body.entryUrl));
+    assert.equal(returnedOwner.status, 200);
+    const returnedView = await sessionControl(returnedOwner.body.sessionToken);
+    assert.deepEqual([returnedView.status, returnedView.body.participant.isOwner], [200, true]);
+    assert.equal((await verify(newAdmission.body)).status, 401, "previous API must refuse a still-active assignment-only session");
+    assert.equal((await exchange(codeOf(freshGrant.body.entryUrl))).body.error.code, "grant_invalid");
+    await restartApi();
+    assert.equal((await verify(newAdmission.body)).status, 200);
+    assert.equal((await verify(admitted.body)).status, 401);
+    assertError(await exchange(codeOf(pending.body.entryUrl)), 410, "grant_revoked");
+  }
+  const currentRoom = await storage.getRoom(roomId);
+  assert.ok(currentRoom?.managed);
+  const replacementProof = await verify(newAdmission.body);
+  assert.equal(replacementProof.status, 200);
+  assert.ok(await storage.updateManagedRoomAccess(roomId, currentRoom.managed.revision, { status: "paused" }, randomUUID()));
+  const liveAssignmentEffect = { actorId: replacementProof.body.participantId, permission: "whiteboard.draw", authority: replacementProof.body };
+  const paused = await surfaceGuard({ action: "authorize-administrator", roomId, delegatedEffect: liveAssignmentEffect });
+  assert.deepEqual([paused.status, paused.body.status], [409, "administrator_denied"]);
 });
 
 test("room admin revocation: custom settings authorize the signed actor before writing or replaying", postgres, async t => {

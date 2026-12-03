@@ -149,6 +149,20 @@ export async function markSurfaceChanges(pool: Pool, input: SurfaceMarkBatch, ef
     await lockRoomDocumentAssignments(client, roomId);
     if (!await isCurrentHandler(client, generation, instanceId)) return "stale";
     if (!persisted.rowCount) return "virtual";
+    if (!changes.length) {
+      // The empty surface id cannot come from a surface request. It records
+      // acceptance of a room-state mutation that does not change a document binding.
+      const stamp = randomUUID();
+      const accepted = await client.query(`
+        insert into room_surface_guards (room_id, surface_id, generation, ordinal, stamp, binding)
+        values ($1,'',$2,$3,$4,$4)
+        on conflict (room_id, surface_id) do update
+          set generation=excluded.generation, ordinal=excluded.ordinal, stamp=excluded.stamp
+          where room_surface_guards.generation < excluded.generation
+             or (room_surface_guards.generation = excluded.generation and room_surface_guards.ordinal < excluded.ordinal)`,
+      [roomId, generation, ordinal, stamp]);
+      return accepted.rowCount === 1 ? "marked" : "stale";
+    }
     // Reject an entire delayed batch before touching any slot.
     const stored = await client.query<GuardRow & { surface_id: string }>(`select * from room_surface_guards
       where room_id = $1 and surface_id = any($2::text[]) and generation = $3`,

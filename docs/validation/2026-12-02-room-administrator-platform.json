@@ -7,7 +7,7 @@
     {
       "id": "local-suite", "kind": "command", "required": true,
       "description": "Полная сборка, PostgreSQL, unit и e2e: полномочия обоих типов комнаты, миграция и совместимость, отзыв в открытой сессии. Новые обязательные сценарии выполняются, а не пропускаются.",
-      "argv": ["bash", "-o", "pipefail", "-c", ": \"${VRATA_TEST_POSTGRES_URL:?Use an isolated PostgreSQL}\" \"${VRATA_TEMPLATE_ROLLBACK_STORAGE_MODULE:?Prepare rollback sources from CI}\" \"${VRATA_IDENTITY_ROLLBACK_API_ENTRY:?Prepare rollback sources from CI}\" \"${VRATA_BOUNDARY_ROLLBACK_STORAGE_MODULE:?Prepare rollback sources from CI}\" \"${VRATA_READER_ROLLBACK_STORAGE_MODULE:?Prepare rollback sources from CI}\" \"${VRATA_PLUGIN_ROLLBACK_STORAGE_MODULE:?Prepare rollback sources from CI}\" && pnpm build && pnpm test && pnpm test:e2e"],
+      "argv": ["bash", "-o", "pipefail", "-c", ": \"${VRATA_TEST_POSTGRES_URL:?Use an isolated PostgreSQL}\" \"${VRATA_TEMPLATE_ROLLBACK_STORAGE_MODULE:?Prepare rollback sources from CI}\" \"${VRATA_IDENTITY_ROLLBACK_API_ENTRY:?Prepare rollback sources from CI}\" \"${VRATA_BOUNDARY_ROLLBACK_STORAGE_MODULE:?Prepare rollback sources from CI}\" \"${VRATA_READER_ROLLBACK_STORAGE_MODULE:?Prepare rollback sources from CI}\" \"${VRATA_PLUGIN_ROLLBACK_STORAGE_MODULE:?Prepare rollback sources from CI}\" \"${VRATA_ROOM_ADMIN_ROLLBACK_API_ENTRY:?Prepare rollback sources from CI}\" && pnpm build && pnpm test && pnpm test:e2e"],
       "timeout_seconds": 14400
     }
   ]

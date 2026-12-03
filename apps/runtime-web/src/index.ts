@@ -496,6 +496,8 @@ export interface RuntimeSessionControlResponse {
   ownerParticipantId?: string | null;
   roomAdministratorRevision?: number;
   canManageRoomAdministrators?: boolean;
+  canTransferRoomOwnership?: boolean;
+  removeProtectedParticipantIds?: string[];
   slots?: AuthoritySlots;
   mediaScreenReconciliation?: {
     state: "pending" | "observed" | "unavailable";

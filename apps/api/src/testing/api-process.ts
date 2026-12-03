@@ -26,11 +26,11 @@ export interface ApiProcess {
 }
 
 // Starts the built API (dist/index.js) as its own process, so configuration is read exactly as in a deployment.
-export async function startApiProcess(env: Record<string, string>): Promise<ApiProcess> {
+export async function startApiProcess(env: Record<string, string>, entry = fileURLToPath(new URL("../index.js", import.meta.url))): Promise<ApiProcess> {
   const port = await reservePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   let output = "";
-  const child: ChildProcess = spawn(process.execPath, [fileURLToPath(new URL("../index.js", import.meta.url))], {
+  const child: ChildProcess = spawn(process.execPath, [entry], {
     env: { ...process.env, NODE_ENV: "development", API_PORT: String(port), FEATURE_REMOTE_BROWSER: "false", VRATA_DISABLE_AUTOSTART: "0", NOAH_DISABLE_AUTOSTART: "0", ...env },
     stdio: ["ignore", "pipe", "pipe"]
   });
