@@ -192,35 +192,6 @@ test("loss of the prepared media connection before Stop preserves the displayed 
   assert.equal(f.video.readyState, "ended");
 });
 
-for (const revoke of [false, true]) test(`after a confirmed Stop, media loss does not fence unlink but a changed lease does (revoked: ${revoke})`, async () => {
-  const f = fixture();
-  occupy(f.state, "main", "pdf-presentation");
-  let connected = true, unlink = 0;
-  const runtime = createMeetingToolTransition({
-    current: () => f.state,
-    capture: async () => f.stream,
-    prepareScreen: async () => ({ assertActive() { if (!connected) throw new MeetingToolTransitionError("context-changed"); } }),
-    stop: async (_plan, active, stopped, context) => {
-      active();
-      stopped();
-      connected = false;
-      runtime.invalidateScreen();
-      if (revoke) f.state.leaseKey = "revoked";
-      context();
-      unlink++;
-      return { accepted: true };
-    },
-    start: async () => { f.events.push("unexpected-start"); return true; }, changed() {}
-  });
-  await runtime.request({ kind: "screen" });
-  await runtime.confirm();
-  assert.equal(unlink, revoke ? 0 : 1);
-  assert.ok(!f.events.includes("unexpected-start"));
-  assert.equal(runtime.snapshot().message, "context-changed");
-  assert.equal(runtime.snapshot().afterStop, true);
-  assert.equal(f.video.readyState, "ended");
-});
-
 test("screen downgrade stops both captured tracks before the pending publish returns and cleans only its room", async () => {
   const f = fixture();
   const track = (id: string) => ({ id, readyState: "live", stop() { this.readyState = "ended"; } });

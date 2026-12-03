@@ -70,11 +70,13 @@ export function createDeferredMediaStopQueue(options: {
   }
 
   return {
-    enqueue(objectId: string, surfaceId: string, failedConnection?: string): void {
+    enqueue(objectId: string, surfaceId: string, { failedConnection, requireRevision = false }: {
+      failedConnection?: string; requireRevision?: boolean;
+    } = {}): void {
       const session = options.session();
       if (!session || pending.has(objectId)) return;
       const stop: Stop = { surfaceId, session, inFlight: false, retried: false,
-        lastConnection: failedConnection, requireRevision: failedConnection !== undefined };
+        lastConnection: failedConnection, requireRevision };
       pending.set(objectId, stop);
       if (failedConnection !== undefined && options.connection() === failedConnection) {
         scheduleRetry(objectId, stop, failedConnection);

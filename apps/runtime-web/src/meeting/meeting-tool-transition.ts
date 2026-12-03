@@ -109,7 +109,7 @@ export function createMeetingToolTransition<Screen extends { assertActive(): voi
   current(): MeetingToolContext;
   capture(plan: MeetingToolPlan): Promise<MediaStream>;
   prepareScreen?(plan: MeetingToolPlan, stream: MediaStream): Promise<Screen | void>;
-  stop(plan: MeetingToolPlan, assertActive: () => void, markStopped: () => void, assertContext: () => void): Promise<{ accepted: boolean; blockedReason?: string | null }>;
+  stop(plan: MeetingToolPlan, assertActive: () => void, markStopped: () => void): Promise<{ accepted: boolean; blockedReason?: string | null }>;
   start(plan: MeetingToolPlan, stream: MediaStream | undefined, assertActive: () => void, markStopped: () => void, screen: Screen | void): Promise<boolean>;
   changed(state: MeetingToolTransitionState): void;
   failed?(error: unknown, plan: MeetingToolPlan): void;
@@ -160,11 +160,10 @@ export function createMeetingToolTransition<Screen extends { assertActive(): voi
     let screen: Screen | void = undefined;
     let stoppedPrevious = false;
     const markStopped = () => { stoppedPrevious = true; };
-    const assertContext = () => checkContext(plan, input.current());
     const assertActive = () => {
       sync();
       if (ticket !== generation) throw new MeetingToolTransitionError("context-changed");
-      assertContext();
+      checkContext(plan, input.current());
       if (captured && !captured.getVideoTracks().some(track => track.readyState === "live")) throw new MeetingToolTransitionError("capture-ended");
       screen?.assertActive();
     };
@@ -183,7 +182,7 @@ export function createMeetingToolTransition<Screen extends { assertActive(): voi
       }
       if (plan.replace && plan.intent.kind !== "document") {
         publish("stopping", plan); assertActive(); checkPrevious(plan);
-        const stopped = await input.stop(plan, assertActive, markStopped, assertContext);
+        const stopped = await input.stop(plan, assertActive, markStopped);
         if (!stopped.accepted) throw new MeetingToolTransitionError(["revision-mismatch", "missing-object", "object-surface-mismatch"].includes(stopped.blockedReason ?? "") ? "surface-changed" : "stop-unconfirmed");
         markStopped();
         assertActive();

@@ -4,13 +4,16 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { getRoomPermissions, type MediaObjectInstance } from "@vrata/shared-types";
-import { DocumentSurfaceFailure } from "../document-surface-transaction.js";
+import { createDocumentSurfaceTransaction, DocumentSurfaceFailure, isDocumentSurfaceType } from "../document-surface-transaction.js";
+import type { DocumentSurfaceWrite } from "../document-surface-guard.js";
 import { sameSurfaceObject, surfaceObjectAddress } from "../meeting/meeting-surface-object.js";
-import { createMeetingToolTransition } from "../meeting/meeting-tool-transition.js";
+import { createMeetingToolTransition, MeetingToolTransitionError } from "../meeting/meeting-tool-transition.js";
+import { accepted, makeDocument, makeObject } from "../testing/document-surface-actions-harness.js";
 import { createCoalescedConnection } from "./coalesced-connection.js";
 import { createMediaLifecycleDiagnostics } from "./media-lifecycle-diagnostics.js";
 import { createDeferredMediaStopQueue } from "./media-room-lifecycle.js";
 import { createMediaSourceUpgrade, permitsScreenShare } from "./media-source-upgrade.js";
+import { captureScreenShareStream } from "./screen-share-capture.js";
 
 // Execute the actual composition-root callsites with inert SDK/render dependencies.
 // The regular tsc + runtime test path builds and discovers these tests.
@@ -53,6 +56,7 @@ function fixture(upgrade = false) {
     createUnavailableWebRtcDiagnostics: () => ({}), clearMediaRoomReference() {},
     createFaultError: (_name: string, reason: string) => new Error(reason),
     permitsScreenShare() {}, ensureBaseMediaRoom() {}, roomPermitsScreenShare() {}, installMediaRoom() {},
+    ConnectionState: { Connected: "connected", Disconnected: "disconnected" },
     mediaSourceUpgrade: { ownsRoom: (room: Room) => room === context.livekitRoom },
     disconnectMediaRoom() {},
     syncRemoteBrowserLiveKitTracks() { calls.push("browser-reconcile"); },
@@ -60,6 +64,7 @@ function fixture(upgrade = false) {
     reconcileRemoteAudioTracksWithPresence() { calls.push("audio-reconcile"); },
     refreshWebRtcDiagnostics: async () => {}, startShareButton: {}, canUseScreenShareControl: () => false
   };
+  context.cleanupFailedBaseMediaRoom = load("cleanupFailedBaseMediaRoom", context);
   const options = load<Connection>(upgrade ? "mediaSourceUpgrade" : "mediaRoomConnection", context);
   return { context, options, connect, devices, calls, mediaLifecycle, time: (value: number) => { now = value; } };
 }
@@ -115,7 +120,7 @@ for (const failOn of [1, 2]) test(`actual concurrent ensure callers retain both 
   const f = fixture(), room = f.options.create(), error = new Error("original reconciliation failure");
   let release!: (room: Room) => void, executions = 0;
   const pendingRoom = new Promise<Room>(resolve => { release = resolve; });
-  Object.assign(f.options, { ensure() { f.calls.push("ensure"); return pendingRoom; }, release() {} });
+  Object.assign(f.options, { ensure() { f.calls.push("ensure"); return pendingRoom; }, owns: () => true, release() {} });
   f.context.syncRemoteBrowserLiveKitTracks = () => { executions++; f.time(executions * 10 + 1); f.calls.push("browser-reconcile"); };
   f.context.syncScreenShareLiveKitTracks = () => {
     f.time(executions * 10 + 2); f.calls.push("screen-reconcile");
@@ -256,49 +261,66 @@ test("only the current room's reconnect and microphone events refresh local audi
   assert.deepEqual(f.calls, ["pending", "stop-old", "refresh", "refresh", "refresh"]);
 });
 
-for (const stage of ["base-downgrade", "base-reconnect", "upgrade-reconnect"] as const) {
-  test(`owned LiveKit events before install abort a captured show (${stage})`, async () => {
+for (const stage of ["capture-downgrade", "capture-reconnect", "base-downgrade", "base-reconnect", "upgrade-reconnect",
+  "base-disconnect", "upgrade-disconnect"] as const) {
+  test(`owned LiveKit events during a screen attempt (${stage})`, async t => {
     const f = fixture();
+    const capturing = stage.startsWith("capture");
+    const upgrading = stage.startsWith("upgrade");
+    const terminal = stage.endsWith("disconnect");
     const allowed = { canPublish: true, canPublishSources: ["microphone", "screen_share", "screen_share_audio"] };
     const limited = { canPublish: true, canPublishSources: ["microphone"] };
     const rooms: TestRoom[] = [];
+    const plans: boolean[] = [], restored: TestRoom[] = [];
     class TestRoom {
       state = "connected";
+      disconnects = 0;
       localParticipant = { permissions: allowed };
       handlers = new Map<string, (...args: unknown[]) => void>();
       constructor() { rooms.push(this); }
       on(event: string, handler: (...args: unknown[]) => void) { this.handlers.set(event, handler); }
       emit(event: string, ...args: unknown[]) { this.handlers.get(event)?.(...args); }
       connect() { return f.connect.promise; }
-      async disconnect() { this.emit("disconnected"); }
+      async disconnect() { this.disconnects++; this.state = "disconnected"; this.emit("disconnected"); }
     }
     const old = new TestRoom();
-    old.localParticipant.permissions = limited;
+    if (upgrading) old.localParticipant.permissions = limited;
     const ctx = { ...f.context };
     Object.assign(ctx, {
       Room: TestRoom, RoomEvent: { Disconnected: "disconnected", ParticipantPermissionsChanged: "permissions",
         SignalReconnecting: "signal-reconnecting", Reconnecting: "reconnecting", Reconnected: "reconnected" },
-      Track: { sourceFromProto: (value: string) => value }, ConnectionState: { Connected: "connected" },
+      Track: { sourceFromProto: (value: string) => value },
       createCoalescedConnection, createMediaSourceUpgrade, permitsScreenShare,
-      livekitRoom: stage.startsWith("upgrade") ? old : null,
+      livekitRoom: upgrading || capturing ? old : null,
       apiBaseUrl: "private-url", roomId: "room", participantId: "self",
-      planVoiceSession: async () => { f.calls.push("fresh-token"); return {}; },
-      audioMockEnabled: false, audioSessionJoined: false, mediaAudioAction: { settled: async () => {} }, screenShareRuntimeByObjectId: new Map(),
+      planVoiceSession: async (_api: string, _room: string, _id: string, _proof: string, options: { canPublishVideo: boolean }) => {
+        plans.push(options.canPublishVideo);
+        return {};
+      },
+      audioMockEnabled: false, audioSessionJoined: upgrading, mediaAudioAction: { settled: async () => {} }, screenShareRuntimeByObjectId: new Map(),
       disconnectLocalAudioTrack() {}, syncAudioControls() {}, clearMediaRoomIdleDisconnect() {}, reconcileMediaRoomIdleDisconnect() {},
-      disconnectMediaRoom: async (room: TestRoom) => { ctx.livekitRoom = null; await room.disconnect(); },
+      disconnectMediaRoom: async (room: TestRoom) => { ctx.clearMediaRoomReference(room); await room.disconnect(); },
+      clearMediaRoomReference: (room: TestRoom) => { if (ctx.livekitRoom === room) ctx.livekitRoom = null; },
       isCurrentAudioRoom: (room: TestRoom) => ctx.livekitRoom === room,
-      refreshLocalMicrophone: () => assert.fail("room is not installed")
+      refreshLocalMicrophone() {},
+      microphonePublicationOperation: { epoch: () => 1 }, microphoneWanted: true,
+      setLocalMicrophoneEnabled: async (room: TestRoom, wanted: boolean) => { assert.equal(wanted, true); restored.push(room); }
     });
     ctx.liveKitPermissionsAllowScreenShare = load("liveKitPermissionsAllowScreenShare", ctx);
     ctx.roomPermitsScreenShare = load("roomPermitsScreenShare", ctx);
     ctx.setupAudio = load("setupAudio", ctx);
     ctx.setupAudio(old);
+    ctx.cleanupFailedBaseMediaRoom = load("cleanupFailedBaseMediaRoom", ctx);
     ctx.mediaRoomConnection = load("mediaRoomConnection", ctx);
     ctx.installMediaRoom = load("installMediaRoom", ctx);
     ctx.ensureBaseMediaRoom = load("ensureBaseMediaRoom", ctx);
     ctx.mediaSourceUpgrade = load("mediaSourceUpgrade", ctx);
-    const video = { readyState: "live", stop() { this.readyState = "ended"; } };
-    const stream = { getTracks: () => [video], getVideoTracks: () => [video] } as unknown as MediaStream;
+    const track = () => ({ readyState: "live", stop() { this.readyState = "ended"; } });
+    const video = track(), audio = track();
+    const stream = { getTracks: () => [video, audio], getVideoTracks: () => [video] } as unknown as MediaStream;
+    const display = deferred();
+    const getDisplayMedia = t.mock.fn(async () => { await display.promise; return stream; });
+    if (capturing) t.mock.getter(globalThis, "navigator", () => ({ mediaDevices: { getDisplayMedia } }) as unknown as Navigator);
     const runtime = createMeetingToolTransition({
       current: () => ({ leaseKey: "lease", blocked: false, connected: true, participantId: "self",
         permissions: getRoomPermissions("host"), screenSupported: true, screenEnabled: true, documentsEnabled: true,
@@ -306,8 +328,9 @@ for (const stage of ["base-downgrade", "base-reconnect", "upgrade-reconnect"] as
         selectedDocumentChecksum: null, documents: [], physicalSurfaceIds: new Set(["screen"]), objects: {},
         surfaces: { screen: { surfaceId: "screen", roomId: "room", widthPx: 1, heightPx: 1, inputEnabled: false,
           mediaAudioEnabled: false, visible: true, allowedObjectTypes: ["screen-share"], activeObjectId: null, lockedByParticipantId: null } } }),
-      capture: async () => stream,
+      capture: capturing ? () => captureScreenShareStream(true) : async () => stream,
       prepareScreen: async () => {
+        f.calls.push("prepare");
         const room: TestRoom = await ctx.mediaSourceUpgrade.ensure(true);
         return { assertActive: () => assert.equal(room.state, "connected") };
       },
@@ -316,6 +339,24 @@ for (const stage of ["base-downgrade", "base-reconnect", "upgrade-reconnect"] as
     });
     ctx.meetingTools = runtime;
     const attempt = runtime.request({ kind: "screen" });
+    if (capturing) {
+      assert.equal(runtime.snapshot().phase, "capturing");
+      assert.equal(getDisplayMedia.mock.callCount(), 1);
+      old.state = "reconnecting";
+      old.emit("reconnecting");
+      old.state = "connected";
+      old.emit("reconnected");
+      if (stage === "capture-downgrade") {
+        old.localParticipant.permissions = limited;
+        old.emit("permissions", allowed, old.localParticipant);
+      }
+      assert.deepEqual(f.calls, []);
+      display.resolve();
+      await attempt;
+      assert.deepEqual(f.calls, stage === "capture-downgrade" ? [] : ["prepare", "start"]);
+      assert.deepEqual([video.readyState, audio.readyState], stage === "capture-downgrade" ? ["ended", "ended"] : ["live", "live"]);
+      return;
+    }
     await tick();
     f.connect.resolve();
     await tick();
@@ -328,6 +369,22 @@ for (const stage of ["base-downgrade", "base-reconnect", "upgrade-reconnect"] as
     room.emit("permissions", undefined, room.localParticipant); // initial/restricted grant is not a downgrade
     room.localParticipant.permissions = allowed;
     assert.equal(video.readyState, "live");
+    if (terminal) {
+      // Resolve the devices promise first; its continuation can finish before the terminal event.
+      f.devices.resolve();
+      queueMicrotask(() => { room.state = "disconnected"; room.emit("disconnected"); });
+      await attempt;
+      assert.equal(video.readyState, "ended");
+      assert.ok(!f.calls.includes("start"));
+      assert.equal(room.disconnects, 1);
+      assert.equal(f.mediaLifecycle.snapshot()!.generations.find(entry => entry.invalidationReason === "disconnected"
+        && entry.stages.devices.status === "succeeded")?.stages.install.status, "not-started");
+      assert.deepEqual(plans, upgrading ? [true, false] : []);
+      const recovery = upgrading ? rooms.at(-1)! : null;
+      assert.equal(ctx.livekitRoom, recovery);
+      assert.deepEqual(restored, recovery ? [recovery] : []);
+      return;
+    }
     if (stage === "base-downgrade") {
       room.localParticipant.permissions = limited;
       room.emit("permissions", allowed, room.localParticipant);
@@ -350,13 +407,96 @@ for (const stage of ["base-downgrade", "base-reconnect", "upgrade-reconnect"] as
   });
 }
 
-for (const order of ["reject first", "snapshot first", "snapshot denies stop", "participant changed", "session ended"] as const) {
+for (const change of ["surface", "downgrade", "revoked", "session"] as const) {
+  test(`a document Stop receipt only fences unlink by the original room session and authority (${change})`, async () => {
+    const f = fixture(), ctx = f.context, sent = deferred(), receipt = deferred();
+    const document = { ...makeDocument("pdf"), linkedSurfaceId: "screen" };
+    const object = makeObject("pdf", document.documentId);
+    const previous = { ...object, surfaceId: "screen", state: { ...object.state, checksum: document.checksum } };
+    let active: MediaObjectInstance | null = previous;
+    const writes: DocumentSurfaceWrite[] = [];
+    const video = { readyState: "live", stop() { this.readyState = "ended"; } };
+    const surface = { surfaceId: "screen", visible: true, allowedObjectTypes: ["pdf-presentation", "screen-share"] };
+    ctx.documentSurfaceTransaction = createDocumentSurfaceTransaction({
+      current: () => active, token: () => "proof", participantId: () => "self", refreshLibrary: async () => [],
+      inputEventId: () => assert.fail("no document input"),
+      commands: { createObjectOnSurface: async () => assert.fail("must not replace"),
+        patchObjectState: async () => assert.fail("must not replace") },
+      guard: {
+        read: async () => ({ version: 1, generation: "2", stamp: "stamp", binding: "binding", assignment: "original",
+          surfaceId: "screen", linkedSurfaceId: "screen", object: { ...surfaceObjectAddress(previous),
+            documentId: document.documentId, checksum: document.checksum } }),
+        write: async (_id, _surface, _token, request) => {
+          writes.push(request);
+          return { version: 1, binding: "unlinked", assignment: "new", document: { ...document, linkedSurfaceId: null }, restored: null };
+        }
+      },
+      stopObject: async address => {
+        sent.resolve();
+        await receipt.promise;
+        active = null;
+        return accepted({ ...address, commandId: "receipt" });
+      }
+    });
+    Object.assign(ctx, {
+      roomId: "room", participantId: "self", roomStateConnectionGeneration: 1, roomStateClient: { socket: { OPEN: 1, readyState: 1 } },
+      roomStateConnected: true, roomStateOccupancySeen: true, surfaceStopRevisionSupported: true,
+      roomStateRenewal: { expired: () => false, sync() {} }, authorityRevision: () => 1,
+      roomAdministratorAuthorityKey: () => null, roomMediaPolicy: undefined, roomDocumentsEnabled: () => true,
+      runtimeFlags: { screenShare: true }, browserMediaCapabilities: { screenShare: { supported: true } },
+      roomAllowsMediaObject: () => true, whiteboardResumeSupported: false, renderer: { xr: { isPresenting: false } },
+      selectedMediaSurfaceId: "screen", selectedDocument: () => null, roomDocuments: [], meetingToolsCurrent: null,
+      mediaSurfaceViews: new Map([["screen", { object: { visible: true } }]]),
+      roomMediaObjects: { surfaces: { screen: { ...surface, activeObjectId: previous.objectId } }, objects: { [previous.objectId]: previous } },
+      createMeetingToolTransition, MeetingToolTransitionError, DocumentSurfaceFailure, sameSurfaceObject, isDocumentSurfaceType,
+      SCREEN_SHARE_OBJECT_TYPE: "screen-share", REMOTE_BROWSER_OBJECT_TYPE: "remote-browser",
+      hasRoomPermission: (permissions: string[], permission: string) => permissions.includes(permission),
+      canPresentDocuments: () => ctx.debugState.access.permissions.includes("document.present"),
+      activeMediaObjectForSurface: () => active, captureScreenShareStream: async () => ({
+        getTracks: () => [video], getVideoTracks: () => [video] }),
+      shouldPublishMediaSurfaceAudio: () => false, ensureMediaRoom: async () => { ctx.livekitRoom = { state: "connected" }; return ctx.livekitRoom; },
+      roomPermitsScreenShare: () => true, screenShareActions: { start: () => assert.fail("must not start the new show") },
+      meetingToolUi: { render() {} }, renderDocumentsUi() {}, syncMediaCapabilityControls() {}, syncWhiteboardControls() {},
+      syncMarkdownBoardControls() {}, stopShareButton: {}, canStopLocalScreenShare: () => false, reconcileMediaRoomIdleDisconnect() {}
+    });
+    ctx.debugState.access.permissions = getRoomPermissions("host");
+    ctx.hasStopAuthority = load("hasStopAuthority", ctx, ["hasStopTransport", "hasStopPermission", "screenShareStopSession"]);
+    load<() => void>("initializeMeetingTools", ctx)();
+    const runtime: ReturnType<typeof createMeetingToolTransition> = ctx.meetingTools;
+    await runtime.request({ kind: "screen" });
+    const attempt = runtime.confirm();
+    await Promise.race([sent.promise, attempt.then(() => assert.fail(`Stop was not sent: ${runtime.snapshot().message}`))]);
+    assert.ok(active);
+    if (change === "surface") {
+      ctx.selectedMediaSurfaceId = "wall";
+      ctx.renderer.xr.isPresenting = true;
+      ctx.runtimeFlags.screenShare = false;
+    } else runtime.invalidateScreen();
+    if (change === "revoked") ctx.debugState.access.permissions = ctx.debugState.access.permissions.filter((permission: string) => permission !== "document.present");
+    if (change === "session") ctx.roomStateConnectionGeneration++;
+    receipt.resolve();
+    await attempt;
+    assert.equal(active, null);
+    assert.equal(video.readyState, "ended");
+    assert.equal(runtime.snapshot().afterStop, true);
+    const canUnlink = change === "surface" || change === "downgrade";
+    assert.equal(runtime.snapshot().message, canUnlink ? "context-changed" : "stopped-binding-unconfirmed");
+    assert.deepEqual(writes, canUnlink
+      ? [{ action: "unlink", generation: "2", stamp: "stamp", binding: "binding", assignment: "original", stopCommandId: "receipt" }] : []);
+  });
+}
+
+for (const order of ["reject first", "snapshot first", "snapshot denies stop", "participant changed", "session ended",
+  "closed socket", "before first snapshot", "first snapshot denies stop", "no revision support", "already forbidden", "final refusal"] as const) {
   test(`manual Stop recovery uses current snapshot after socket replacement (${order})`, async () => {
     const f = fixture(), ctx = f.context, rejected = deferred(), sends: number[] = [];
+    const unsent = ["closed socket", "before first snapshot", "first snapshot denies stop",
+      "no revision support", "already forbidden", "final refusal"].includes(order);
+    let released = 0, directSends = 0;
     const active: MediaObjectInstance = { roomId: "room", surfaceId: "screen", objectId: "share", type: "screen-share",
       ownerParticipantId: "self", revision: 1, status: "active", state: {}, createdAtMs: 1, updatedAtMs: 1 };
     Object.assign(ctx, {
-      roomId: "room", participantId: "self", roomStateConnectionGeneration: 1, roomStateClient: {},
+      roomId: "room", participantId: "self", roomStateConnectionGeneration: 1, roomStateClient: { socket: { OPEN: 1, readyState: 1 } },
       roomStateConnected: true, roomStateOccupancySeen: true, surfaceStopRevisionSupported: true, roomPageSuspended: false,
       roomStateRenewal: { expired: () => false },
       SCREEN_SHARE_OBJECT_TYPE: "screen-share", REMOTE_BROWSER_OBJECT_TYPE: "remote-browser",
@@ -364,12 +504,12 @@ for (const order of ["reject first", "snapshot first", "snapshot denies stop", "
       hasRoomPermission: (permissions: string[], permission: string) => permissions.includes(permission),
       activeMediaObjectForSurface: () => active, pendingShowStops: new Set(), unconfirmedSurfaceStops: new Map(),
       getMediaSurfaceLabel: () => "Screen", meetingTools: null, meetingToolsCurrent: null, meetingActiveShows: null,
-      releaseLocalShow: () => true, syncMediaObjectsDebugState() {}, lastScreenShareStoppedAtMs: 0,
+      releaseLocalShow: () => { released++; return true; }, syncMediaObjectsDebugState() {}, lastScreenShareStoppedAtMs: 0,
       mediaSurfaceCommands: {
-        stopObject: () => rejected.promise,
+        stopObject: () => { directSends++; return rejected.promise; },
         stopScreenShareObject: async (_objectId: string, _surfaceId: string, revision: number) => {
           sends.push(revision);
-          return { accepted: true };
+          return order === "final refusal" ? { accepted: false, blockedReason: "missing-permission" } : { accepted: true };
         }
       },
       window: { setTimeout: () => assert.fail("the old socket cannot schedule a retry") }
@@ -377,25 +517,42 @@ for (const order of ["reject first", "snapshot first", "snapshot denies stop", "
     ctx.debugState.access.permissions = ["surface.stop-object", "screen-share.stop"];
     ctx.showSession = load("showSession", ctx);
     ctx.screenShareStopSession = load("screenShareStopSession", ctx);
+    ctx.hasStopTransport = load("hasStopTransport", ctx);
+    ctx.hasStopPermission = load("hasStopPermission", ctx);
     ctx.hasStopAuthority = load("hasStopAuthority", ctx);
     ctx.deferredScreenShareStops = load("deferredScreenShareStops", ctx);
     const stop = load<(address: ReturnType<typeof surfaceObjectAddress> & { session: string }) => Promise<void>>(
       "stopMeetingShow", ctx, ["canStopMeetingShow", "localShowEntry", "canStopOnServer", "stopAddressedObject"]);
-    ctx.screenShareEntryForObject = () => null;
+    ctx.screenShareEntryForObject = () => unsent && !released ? { surfaceId: "screen", ownerParticipantId: "self" } : null;
+    if (unsent) {
+      if (order === "closed socket") ctx.roomStateClient.socket.readyState = 3; // onClose is still queued.
+      else ctx.roomStateOccupancySeen = ctx.surfaceStopRevisionSupported = false;
+      if (order === "already forbidden") ctx.debugState.access.permissions = ["surface.stop-object"];
+    }
     const pending = stop({ ...surfaceObjectAddress(active), session: ctx.showSession() });
-    ctx.roomStateConnectionGeneration++;
+    assert.equal(released, 1);
+    assert.equal(directSends, unsent ? 0 : 1);
+    if (!unsent || order === "closed socket") ctx.roomStateConnectionGeneration++;
     ctx.roomStateConnected = ctx.roomStateOccupancySeen = false;
-    if (order === "reject first") { rejected.reject(new Error("old-socket")); await pending; }
+    if (unsent) {
+      await pending;
+      assert.equal(ctx.deferredScreenShareStops.size(), order === "already forbidden" ? 0 : 1);
+    } else if (order === "reject first") { rejected.reject(new Error("old-socket")); await pending; }
     assert.deepEqual(sends, []);
     active.revision = 2;
-    if (order === "snapshot denies stop") ctx.debugState.access.permissions = ["surface.stop-object"];
+    if (order === "snapshot denies stop" || order === "first snapshot denies stop") {
+      ctx.debugState.access.permissions = ["surface.stop-object"];
+    }
+    if (order === "already forbidden") ctx.debugState.access.permissions = ["surface.stop-object", "screen-share.stop"];
     if (order === "participant changed") ctx.participantId = active.ownerParticipantId = "other";
     if (order === "session ended") ctx.sessionControlBlocked = true;
+    ctx.roomStateClient.socket.readyState = 1;
     ctx.roomStateConnected = ctx.roomStateOccupancySeen = true;
+    ctx.surfaceStopRevisionSupported = order !== "no revision support";
     await ctx.deferredScreenShareStops.flush(); // first snapshot of the replacement socket
-    if (order !== "reject first") { rejected.reject(new Error("old-socket")); await pending; }
+    if (!unsent && order !== "reject first") { rejected.reject(new Error("old-socket")); await pending; }
     await tick(); // The queued command may settle after the manual Stop handler returns.
-    assert.deepEqual(sends, order === "reject first" || order === "snapshot first" ? [2] : []);
+    assert.deepEqual(sends, ["reject first", "snapshot first", "closed socket", "before first snapshot", "final refusal"].includes(order) ? [2] : []);
     assert.equal(ctx.deferredScreenShareStops.size(), 0);
   });
 }
