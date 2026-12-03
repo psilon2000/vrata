@@ -22,6 +22,10 @@ export interface DelegatedSurfaceEffect {
 interface Mark {
   surfaceId: string; stamp: string; previousStamp: string; transition?: Transition; selection?: Selection; cleanupBinding?: string;
 }
+interface PendingSelection {
+  finish: () => Promise<unknown>;
+  retry?: ReturnType<typeof setTimeout>;
+}
 
 export class SurfaceHandlerReplaced extends Error {}
 export class SurfaceGuardUnavailable extends Error {}
@@ -72,8 +76,8 @@ function content(room: RoomState | undefined, surfaceId: string): string {
 }
 
 /** One process registration and one ordered queue per room while it has work.
- * An unacknowledged mark is never published. The next read can re-stamp the
- * still-live state; its higher ordinal excludes a delayed copy of that mark. */
+ * The next read can re-stamp a mark that only changes guard metadata. A delegated
+ * selection also changes a document binding, so it must settle before later work. */
 export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: string | null; fetch?: typeof fetch; onReplaced?: () => void }) {
   const instanceId = randomUUID();
   let observedGeneration: string | undefined;
@@ -84,10 +88,22 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
   const stamps = new Map<string, Map<string, string>>();
   const dirty = new Map<string, Set<string>>();
   const queues = new Map<string, { tail: Promise<unknown>; size: number }>();
+  const pendingSelections = new Map<string, PendingSelection>();
   const endpoint = options.baseUrl && new URL(surfaceGuardInternalPath, options.baseUrl);
+
+  function clearSelection(roomId: string): void {
+    const timer = pendingSelections.get(roomId)?.retry;
+    if (timer) clearTimeout(timer);
+    pendingSelections.delete(roomId);
+  }
+
+  function dispose(): void {
+    for (const roomId of pendingSelections.keys()) clearSelection(roomId);
+  }
 
   function superseded(): never {
     replaced = true;
+    dispose();
     options.onReplaced?.();
     throw new SurfaceHandlerReplaced();
   }
@@ -143,7 +159,16 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
     if (entry.size >= maxQueued) return Promise.reject(new SurfaceGuardUnavailable("surface_guard_queue_limit"));
     entry.size += 1;
     queues.set(roomId, entry);
-    const result = entry.tail.then(work);
+    const result = entry.tail.then(async () => {
+      const pending = pendingSelections.get(roomId);
+      if (!pending) return work();
+      try {
+        await pending.finish();
+      } catch (error) {
+        if (!(error instanceof SurfaceSelectionChanged || error instanceof SurfaceAdministratorDenied)) throw error;
+      }
+      return work();
+    });
     entry.tail = result.then(() => undefined, () => undefined).finally(() => {
       entry.size -= 1;
       if (entry.size === 0) queues.delete(roomId);
@@ -161,12 +186,9 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
     dirty.set(roomId, pending);
   }
 
-  async function mark(roomId: string, changes: Mark[], selectionAuthority?: SelectionAuthority, delegatedEffect?: DelegatedSurfaceEffect): Promise<boolean> {
+  async function sendMark(body: Record<string, unknown>): Promise<boolean> {
     try {
-      const current = await authority();
-      if (!current) return false;
-      const result = await request({ action: "mark", generation: current, instanceId, roomId, ordinal: String(++ordinal), changes,
-        selectionAuthority: delegatedEffect ? undefined : selectionAuthority, delegatedEffect });
+      const result = await request(body);
       const { status } = await result.json() as { status?: string };
       if (result.status === 409 && status === "stale") superseded();
       if (result.status === 409 && status === "selection_changed") throw new SurfaceSelectionChanged();
@@ -177,8 +199,70 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
       return true;
     } catch (error) {
       if (error instanceof SurfaceHandlerReplaced || error instanceof SurfaceSelectionChanged || error instanceof SurfaceAdministratorDenied) throw error;
-      unresolved(roomId, changes);
       throw new SurfaceGuardUnavailable("surface_guard_mark_unavailable", { cause: error });
+    }
+  }
+
+  function markBody(current: string, roomId: string, changes: Mark[], selectionAuthority?: SelectionAuthority, delegatedEffect?: DelegatedSurfaceEffect) {
+    return { action: "mark", generation: current, instanceId, roomId, ordinal: String(++ordinal), changes,
+      selectionAuthority: delegatedEffect ? undefined : selectionAuthority, delegatedEffect };
+  }
+
+  async function mark(roomId: string, changes: Mark[], selectionAuthority?: SelectionAuthority, delegatedEffect?: DelegatedSurfaceEffect): Promise<boolean> {
+    try {
+      const current = await authority();
+      if (!current) return false;
+      return await sendMark(markBody(current, roomId, changes, selectionAuthority, delegatedEffect));
+    } catch (error) {
+      if (error instanceof SurfaceHandlerReplaced || error instanceof SurfaceSelectionChanged || error instanceof SurfaceAdministratorDenied) throw error;
+      unresolved(roomId, changes);
+      if (error instanceof SurfaceGuardUnavailable) throw error;
+      throw new SurfaceGuardUnavailable("surface_guard_mark_unavailable", { cause: error });
+    }
+  }
+
+  function retrySelection(roomId: string, selection: PendingSelection, delay = 1000): void {
+    selection.retry = setTimeout(() => {
+      void serial(roomId, () => undefined).catch(() => {
+        if (pendingSelections.get(roomId) === selection) retrySelection(roomId, selection, Math.min(delay * 2, 30_000));
+      });
+    }, delay).unref();
+  }
+
+  async function confirmSelection<T>(roomId: string, changes: Mark[], delegated: DelegatedSurfaceEffect, commit: () => T,
+    alive?: () => boolean): Promise<T | undefined> {
+    const current = await authority().catch(error => {
+      if (error instanceof SurfaceHandlerReplaced) throw error;
+      throw new SurfaceGuardUnavailable("surface_guard_mark_unavailable", { cause: error });
+    });
+    if (!current) throw new SurfaceGuardUnavailable("surface_guard_unavailable");
+    if (alive?.() === false) return undefined;
+    const body = markBody(current, roomId, changes, undefined, delegated);
+    const finish = async () => {
+      let persisted: boolean;
+      try {
+        persisted = await sendMark(body);
+      } catch (error) {
+        if (!(error instanceof SurfaceGuardUnavailable)) clearSelection(roomId);
+        throw error;
+      }
+      clearSelection(roomId);
+      if (replaced) throw new SurfaceHandlerReplaced();
+      if (!persisted) throw new SurfaceSelectionChanged();
+      // The confirmed binding is already visible to readers. Finish publication
+      // even if the initiating socket closed while the transaction was in flight.
+      const result = commit();
+      adopt(roomId, changes, true);
+      return result;
+    };
+    try {
+      return await finish();
+    } catch (error) {
+      if (!(error instanceof SurfaceGuardUnavailable)) throw error;
+      const pending = { finish };
+      pendingSelections.set(roomId, pending);
+      retrySelection(roomId, pending);
+      throw error;
     }
   }
 
@@ -209,6 +293,7 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
 
   return {
     warmUp: authority,
+    dispose,
     authorizeAdministrator,
     mutate<T>(roomId: string, get: () => RoomState | undefined,
       project: (before: RoomState | undefined) => RoomState | undefined,
@@ -263,6 +348,7 @@ export function createDocumentSurfaceGuard(options: { baseUrl?: string; token: s
         }
         const delegated = options?.delegatedEffect?.();
         if (!changes.length && !delegated) return commit();
+        if (delegated && changes.some(change => change.selection)) return confirmSelection(roomId, changes, delegated, commit, options?.alive);
         const persisted = await mark(roomId, changes, guardedEffect?.authority, delegated);
         if (replaced) throw new SurfaceHandlerReplaced();
         if (guardedEffect && changes.length > 0 && !persisted) throw new SurfaceGuardUnavailable("surface_guard_unavailable");

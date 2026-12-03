@@ -183,6 +183,7 @@ Use the roster's `revision` as `expectedRevision`. A stale roster produces `409 
 - `POST /api/rooms/:roomId/documents` requires `document.upload`. PDF, PNG, JPEG, WebP, MP4, and WebM uploads are validated before storage. Images use server-read dimensions; video containers are sniffed and browser-read dimensions/duration are bounded by the server.
 - `GET /api/rooms/:roomId/documents/:documentId/download` requires `document.download` and returns an attachment.
 - `POST /api/rooms/:roomId/documents/:documentId/surface` requires `document.present`; only validated PDF, image, and video documents can be bound.
+- An action authorized by a room administrator assignment uses `surface-guard` instead of `surface`. The binding changes when room-state confirms the selection for the current assignment; the legacy endpoint returns `409 surface_guard_required`.
 - `GET /api/rooms/:roomId/documents/:documentId/presentation` requires `surface.view`, returns an inline PDF only while the document is bound, and is used by in-room viewers including guests.
 - `GET /api/rooms/:roomId/documents/:documentId/content` requires `surface.view` and returns bounded image/video bytes only while the document is bound.
 - `DELETE /api/rooms/:roomId/documents/:documentId` requires `document.delete`, removes matching active PDF/image/video objects through the internal room-state API, deletes the blob, and soft-deletes metadata.

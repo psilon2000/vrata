@@ -128,6 +128,8 @@ test("delegated document binding commits only with the current assignment's surf
   const authority = verify.json<Record<string, unknown>>();
   const assignmentId = await assign(0);
   assert.equal((await f.h.request(`${root}/documents/${f.oldDoc}/surface`, "POST", ownerHeaders, { surfaceId })).status, 200);
+  assert.deepEqual((await f.legacy(f.nextDoc, surfaceId)).json(), { error: "surface_guard_required" });
+  assert.deepEqual((await f.legacy(f.oldDoc, null)).json(), { error: "surface_guard_required" });
   await f.start();
   const current = f.object(f.oldDoc, 2);
   await f.change(current);
@@ -146,11 +148,14 @@ test("delegated document binding commits only with the current assignment's surf
   assert.deepEqual([await f.linked(f.oldDoc), await f.linked(f.nextDoc)], [surfaceId, null]);
   assert.equal((await f.h.request(`${root}/documents/${f.nextDoc}/presentation`, "GET", delegateHeaders)).status, 404);
   assert.equal((await confirm(first, assignmentId)).status, 200);
+  assert.deepEqual((await confirm(first, assignmentId)).json(), { status: "marked" });
   f.publish(first.publication);
   assert.deepEqual([await f.linked(f.oldDoc), await f.linked(f.nextDoc)], [null, surfaceId]);
 
   const delayed = await prepare(f.otherDoc, first.publication.object!);
   assert.equal((await f.h.request(`${roster}/${assignmentId}/revoke`, "POST", ownerHeaders, { expectedRevision: 1 })).status, 200);
+  assert.deepEqual((await confirm(first, assignmentId)).json(), { status: "marked" },
+    "revocation does not discard an already committed selection receipt");
   assert.equal((await confirm(delayed, assignmentId)).status, 409);
   const reassigned = await assign(2);
   assert.deepEqual((await confirm(delayed, reassigned)).json(), { status: "selection_changed" });

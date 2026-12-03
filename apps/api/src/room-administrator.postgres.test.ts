@@ -464,9 +464,11 @@ test("room admin revocation: shared resources, plugin authoring and screen crede
   const documentPath = `documents/${document.documentId}`;
   assert.equal((await op("documents")).status, 200);
   assert.deepEqual(Buffer.from(await (await op(`${documentPath}/download`)).arrayBuffer()), pdfBytes);
-  assert.equal((await op(`${documentPath}/surface`, "POST", { surfaceId: "debug-main" })).status, 200);
+  assert.equal((await op(`${documentPath}/surface`, "POST", { surfaceId: "debug-main" })).status, 409);
+  assert.equal((await op(`${documentPath}/presentation`)).status, 404);
+  assert.equal((await op(`${documentPath}/surface`, "POST", { surfaceId: "debug-main" }, ownerToken)).status, 200);
   assert.equal((await op(`${documentPath}/presentation`)).status, 200);
-  assert.equal((await op(`${documentPath}/surface`, "POST", { surfaceId: null })).status, 200);
+  assert.equal((await op(`${documentPath}/surface`, "POST", { surfaceId: null }, ownerToken)).status, 200);
 
   const artifact = createRoomPluginArtifact({ schemaVersion: 1, sdkApiVersion: 1, id: "fixture", version: "1.0.0",
     displayName: "Fixture", requestedCapabilities: [], configSchema: {} }, "export function init() {}");

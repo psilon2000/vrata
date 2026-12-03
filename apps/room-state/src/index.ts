@@ -1628,6 +1628,7 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
             const room = roomOrDefault(previous, roomId);
             const projected = project(room, permissions => projectMediaPatch(room, participantId, input, process.env, permissions));
             preview = projected.result;
+            if (delegated && selectsDocument && !assignment) throw new SurfaceSelectionChanged();
             return projected.room;
           }, () => applyMediaObjectPatchCommand(authority, roomId, participantId, input, process.env, commandPermissions, authorizeBrowserStart()),
           { alive, delegatedEffect, changedSurface, guardedSelection: assignment ? { actorId: participantId, assignment, authority: surfaceEffectAuthority() } : undefined }).catch(error => {
@@ -1761,6 +1762,7 @@ export function startRoomStateService(port = Number.parseInt(process.env.ROOM_ST
     });
   });
 
+  httpServer.once("close", surfaceGuard.dispose);
   return httpServer.listen(port, () => {
     logEvent({ service: "room-state", event: "listening", env: process.env.NODE_ENV ?? "development", port, timestamp: new Date().toISOString() });
   });

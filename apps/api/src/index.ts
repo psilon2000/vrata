@@ -2575,6 +2575,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       }
       throw error;
     });
+    if (status === "administrator_denied" && input.changes.some(change => change.selection)
+      && await storage.readSurfaceSelectionReceipt(input)) return json(response, 200, { status: "marked" });
     return json(response, status === "stale" || status === "selection_changed" || status === "administrator_denied" ? 409 : 200, { status });
   }
 
@@ -3466,6 +3468,9 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         return;
       }
 
+      const verified = v2SessionsByRequest.get(request);
+      const guardActor = actor.actorType === "room-session" && verified?.identity.provenance.kind === "managed-room-administrator"
+        ? { ...actor, roomAdministratorAssignmentId: verified.identity.provenance.assignmentId } : actor;
       if ((method === "GET" || method === "POST") && actionPath === "surface-guard") {
         if (!(storage instanceof PostgresStorage)) return json(response, 503, { error: "surface_guard_unavailable" });
         if (!isPresentableDocument(document)) return json(response, 422, { error: "document_not_presentable" });
@@ -3476,9 +3481,6 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         // Do not use a cached capability or call room-state from the identity transaction.
         const published = await readPublishedDocumentSurface(process.env.ROOM_STATE_INTERNAL_URL?.trim(), getInternalServiceHeaders(), roomId, surfaceId);
         if (!published) return json(response, 503, { error: "surface_guard_unavailable" });
-        const verified = v2SessionsByRequest.get(request);
-        const guardActor = actor.actorType === "room-session" && verified?.identity.provenance.kind === "managed-room-administrator"
-          ? { ...actor, roomAdministratorAssignmentId: verified.identity.provenance.assignmentId } : actor;
         const result = await audit.effect(() => runGuardedRoomEffect(storage, guardActor, room, permission, async scoped => {
           await requireRoomDocumentMode(scoped, room, document.contentType);
           const current = await scoped.getRoom(roomId);
@@ -3504,6 +3506,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       }
 
       if (method === "POST" && actionPath === "surface") {
+        if (guardActor.roomAdministratorAssignmentId) return json(response, 409, { error: "surface_guard_required" });
         if (!isPresentableDocument(document)) return json(response, 422, { error: "document_not_presentable" });
         const payload = (await parseBody<{ surfaceId?: unknown }>(request)) ?? {};
         const surfaceId = normalizeDocumentSurfaceId(payload.surfaceId);
@@ -4180,10 +4183,11 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     if (room.roomId!==descriptorMatch[1] || m?.kind!=="custom" || !m.publishedVersionId) return json(response,404,{error:"room_not_found"});
     if (provenance.kind !== "grant" && provenance.kind !== "managed-room-administrator") return json(response,403,{error:"forbidden"});
     const guest = provenance.kind === "grant" && provenance.role === "guest";
-    const assignmentId = !session.isOwner && !guest ? session.roomAdministratorAssignmentId : undefined;
-    if (!session.isOwner && !guest && !assignmentId) return json(response,403,{error:"forbidden"});
     const version=await storage.getPrivateSceneVersion(room.tenantId,m.publishedVersionId);
     const grant=await storage.getManagedRoomGrant(provenance.grantId);
+    const owner = session.isOwner && !guest && privateSceneViewAllowed(room, grant);
+    const assignmentId = !owner && !guest ? session.roomAdministratorAssignmentId : undefined;
+    if (!owner && !guest && !assignmentId) return json(response,403,{error:"forbidden"});
     if (!version || !grant || !privateSceneViewAllowed(room, grant, !!assignmentId)) return json(response,403,{error:"forbidden"});
     await runGuardedRoomEffect(storage,{ ...actor.actor, roomAdministratorAssignmentId: assignmentId },room,"room.join",async scoped=>{
       const current=await scoped.getRoom(room.roomId);
@@ -4191,7 +4195,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
         privateDescriptor(current,version,grant.grantId,session.expiresAtSeconds,getStateTokenSecret(),
           { guest: guest ? identity : undefined, administrator: assignmentId ? true : undefined });
       scoped.releaseResponse(()=>result ? json(response,200,result) : json(response,403,{error:"forbidden"}));
-    },{ownerOnly:session.isOwner});
+    },{ownerOnly:owner});
     return;
   }
   const manifestMatch = url.pathname.match(/^\/api\/rooms\/([^/]+)\/manifest$/);

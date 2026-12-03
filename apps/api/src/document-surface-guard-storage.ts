@@ -144,6 +144,32 @@ async function isCurrentHandler(client: PoolClient, generation: string, instance
 
 export type SurfaceMarkResult = "marked" | "virtual" | "stale" | "selection_changed";
 
+type StoredMark = GuardRow & { surface_id: string };
+
+async function readSurfaceMarks(client: PoolClient, { roomId, generation, changes }: SurfaceMarkBatch) {
+  return (await client.query<StoredMark>(`select * from room_surface_guards
+    where room_id = $1 and surface_id = any($2::text[]) and generation = $3`,
+  [roomId, changes.map(change => change.surfaceId), generation])).rows;
+}
+
+function matchesSelectionReceipt(input: SurfaceMarkBatch, rows: StoredMark[]): boolean {
+  return input.changes.some(change => change.selection !== undefined)
+    && rows.length === input.changes.length
+    && input.changes.every(change => rows.some(row =>
+      row.surface_id === change.surfaceId && row.ordinal === input.ordinal && row.stamp === change.stamp));
+}
+
+/** Recover a committed selection even if its initiating assignment is no longer valid. */
+export function readSurfaceSelectionReceipt(pool: Pool, input: SurfaceMarkBatch): Promise<boolean> {
+  return roomFenceTransaction(pool, {}, async client => {
+    const room = await client.query("select 1 from rooms where room_id = $1 for key share", [input.roomId]);
+    if (!room.rowCount) return false;
+    await lockRoomDocumentAssignments(client, input.roomId);
+    if (!await isCurrentHandler(client, input.generation, input.instanceId)) return false;
+    return matchesSelectionReceipt(input, await readSurfaceMarks(client, input));
+  });
+}
+
 export async function markSurfaceChanges(pool: Pool, input: SurfaceMarkBatch, effectClient?: PoolClient): Promise<SurfaceMarkResult> {
   const { generation, instanceId, roomId, ordinal, changes, roomAdministratorAssignmentId } = input;
   const apply = async (client: PoolClient) => {
@@ -167,11 +193,10 @@ export async function markSurfaceChanges(pool: Pool, input: SurfaceMarkBatch, ef
       return accepted.rowCount === 1 ? "marked" : "stale";
     }
     // Reject an entire delayed batch before touching any slot.
-    const stored = await client.query<GuardRow & { surface_id: string }>(`select * from room_surface_guards
-      where room_id = $1 and surface_id = any($2::text[]) and generation = $3`,
-    [roomId, changes.map(change => change.surfaceId), generation]);
-    if (stored.rows.some(row => BigInt(row.ordinal) >= BigInt(ordinal))) return "stale";
-    const bySurface = new Map(stored.rows.map(row => [row.surface_id, row]));
+    const stored = await readSurfaceMarks(client, input);
+    if (roomAdministratorAssignmentId && matchesSelectionReceipt(input, stored)) return "marked";
+    if (stored.some(row => BigInt(row.ordinal) >= BigInt(ordinal))) return "stale";
+    const bySurface = new Map(stored.map(row => [row.surface_id, row]));
     let pendingSelection: { surfaceId: string; selection: NonNullable<SurfaceMark["selection"]> } | undefined;
     for (const { surfaceId, previousStamp, transition, selection, cleanupBinding } of changes) {
       const current = bySurface.get(surfaceId);

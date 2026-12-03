@@ -406,6 +406,12 @@ test("room admin revocation: assignment-only visits, sessions and private delive
   const beforeTransfer = (await sessionControl(owner.body.sessionToken)).body.authorityRevision;
   assert.equal((await transferOwnership(independent.body.participantId, beforeTransfer, owner.body.sessionToken)).status, 200);
   assert.equal((await sessionControl(independent.body.sessionToken)).body.participant.isOwner, true);
+  assert.equal((await descriptor(independent.body.sessionToken)).status, 403, "the owner slot alone is not an account grant");
+  const independentAssignment = (await assign(secondSubject, 1)).body.assignment.assignmentId;
+  assert.equal((await call("GET", `${apiRoom}/manifest`, { token: independent.body.sessionToken })).status, 200);
+  const delegatedFiles = await descriptor(independent.body.sessionToken);
+  assert.equal(delegatedFiles.status, 200, logs());
+  assert.equal(await headAsset(delegatedFiles.body.manifestUrl), 200);
   const removeOwner = await call("POST", `${apiRoom}/participants/${owner.body.participantId}/remove`, {
     token: sessionToken, body: { expectedRevision: beforeTransfer + 1 }
   });
@@ -413,7 +419,6 @@ test("room admin revocation: assignment-only visits, sessions and private delive
   assert.equal((await sessionControl(owner.body.sessionToken)).body.authorityRevision, beforeTransfer + 1);
   assert.equal((await transferOwnership(owner.body.participantId, beforeTransfer + 1)).status, 200);
   assert.equal((await sessionControl(owner.body.sessionToken)).body.participant.isOwner, true);
-  const independentAssignment = (await assign(secondSubject, 1)).body.assignment.assignmentId;
   const independentVisit = await entry(secondSubject, independentAssignment);
   const resumed = await exchange(codeOf(independentVisit.body.entryUrl));
   assert.deepEqual([resumed.status, resumed.body.participantId], [200, independent.body.participantId]);

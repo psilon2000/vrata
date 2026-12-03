@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { getRoomPermissions } from "@vrata/shared-types";
 import { WebSocket } from "ws";
 import { startRoomStateService } from "./index.js";
 import { createDocumentSurfaceGuard, SurfaceHandlerReplaced, surfaceGuardInternalPath } from "./document-surface-guard.js";
@@ -25,7 +26,7 @@ interface Message {
   result?: { commandId: string; objectId: string; accepted: boolean; revision: number; blockedReason?: string };
   room?: {
     participants: Array<{ participantId: string }>;
-    mediaObjects: { surfaces: Record<string, { activeObjectId: string | null }> };
+    mediaObjects: { surfaces: Record<string, { activeObjectId: string | null }>; objects: Record<string, { state: { documentId?: string } }> };
   };
 }
 
@@ -44,7 +45,7 @@ async function origin(server: Server) {
   return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, administratorAssignmentId?: string) {
   const marks: Mark[] = [];
   let current = "0";
   let instanceId: string | undefined;
@@ -52,17 +53,28 @@ async function fixture(t: TestContext) {
   let rejectSelect = false;
   let rejectedCleanupBinding: string | undefined;
   let failuresRemaining = 0;
+  let loseSelectionReply = false;
   const authority = createServer((request, response) => {
     void (async () => {
-      assert.equal(request.url, surfaceGuardInternalPath);
       assert.equal(request.headers["x-vrata-internal-token"], token);
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
       const input = JSON.parse(Buffer.concat(chunks).toString()) as {
-        action: string; observedGeneration?: string; instanceId?: string;
+        action: string; observedGeneration?: string; instanceId?: string; participantId: string; sessionToken: string;
       } & Mark;
       const send = (status: number, value: unknown) =>
         response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+      if (administratorAssignmentId && request.url === "/api/internal/identity-session/verify") {
+        const { participantId, sessionToken } = input;
+        send(200, {
+          roomId, participantId, tenantId: "tenant", identityId: `identity-${participantId}`, sessionId: sessionToken,
+          displayName: participantId, authEpoch: 1, expiresAtSeconds: Math.floor(Date.now() / 1000) + 60,
+          authorityRevision: 0, role: "member", permissions: getRoomPermissions("member"), roomAdministratorRevision: 1,
+          roomAdministratorAssignmentId: participantId === "delegate" ? administratorAssignmentId : undefined
+        });
+        return;
+      }
+      assert.equal(request.url, surfaceGuardInternalPath);
       if (input.action === "observe") { send(200, { generation: current }); return; }
       if (input.action === "activate") {
         if (instanceId !== input.instanceId && input.observedGeneration !== current) {
@@ -94,6 +106,11 @@ async function fixture(t: TestContext) {
         send(503, { error: "temporarily_unavailable" });
         return;
       }
+      if (loseSelectionReply && input.changes.some(change => change.selection)) {
+        loseSelectionReply = false;
+        response.destroy();
+        return;
+      }
       send(200, { status: "marked" });
     })().catch(() => response.writeHead(500).end());
   }).listen(0, "127.0.0.1");
@@ -111,12 +128,15 @@ async function fixture(t: TestContext) {
     for (const [key, value] of Object.entries(prior)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
   });
   async function service() {
-    const server = startRoomStateService(0, { readIdentityPolicy: async () => ({ minimumProtocolVersion: 1, roomRequiresV2: false }) });
+    const server = startRoomStateService(0, { readIdentityPolicy: async () => ({
+      minimumProtocolVersion: administratorAssignmentId ? 2 : 1, roomRequiresV2: !!administratorAssignmentId
+    }) });
     services.push(server);
     return origin(server);
   }
   async function connect(base: string, participantId: string) {
-    const socket = new WebSocket(`${base.replace("http:", "ws:")}?roomId=${roomId}&participantId=${participantId}&role=host`);
+    const access = administratorAssignmentId ? `accessToken=rs2.${participantId}` : "role=host";
+    const socket = new WebSocket(`${base.replace("http:", "ws:")}?roomId=${roomId}&participantId=${participantId}&${access}`);
     sockets.push(socket);
     const messages: Message[] = [];
     socket.on("message", data => messages.push(JSON.parse(String(data))));
@@ -142,8 +162,43 @@ async function fixture(t: TestContext) {
   return { marks, service, connect, read, pauseNextMark,
     rejectSelect: () => { rejectSelect = true; },
     rejectCleanup: (binding: string) => { rejectedCleanupBinding = binding; },
-    failMarks(count: number) { failuresRemaining = count; }
+    failMarks(count: number) { failuresRemaining = count; },
+    loseNextSelectionReply() { loseSelectionReply = true; }
   };
+}
+
+for (const losesReply of [false, true]) {
+  test(`delegated document selection publishes after disconnect ${losesReply ? "and a lost receipt" : "with an acknowledged receipt"}`, async t => {
+    const f = await fixture(t, randomUUID());
+    const base = await f.service();
+    const delegate = await f.connect(base, "delegate");
+    const observer = await f.connect(base, "observer");
+    delegate.send("create", { type: "surface_create_object", objectType: "pdf-presentation", probeOnly: false });
+    const created = await delegate.result("create");
+    assert.equal(created.accepted, true);
+    const select = { type: "surface_patch_object_state", objectId: created.objectId, expectedRevision: created.revision,
+      patch: { type: "select-document", documentId: "document-a", filename: "A.pdf", checksum: `sha256:${"a".repeat(64)}`,
+        pageCount: 2, inputEventId: "select-input" } };
+    delegate.send("unconfirmed-select", select);
+    assert.equal((await delegate.result("unconfirmed-select")).accepted, false);
+    assert.equal((await f.read(base)).object?.documentId, null);
+
+    const waiting = f.pauseNextMark();
+    if (losesReply) f.loseNextSelectionReply();
+    delegate.send(`vrata-bind:${randomUUID()}`, select);
+    const pending = await waiting;
+    assert.equal(pending.seen!.changes[0]?.selection?.documentId, "document-a");
+    const closing = once(delegate.socket, "close");
+    delegate.socket.close();
+    await closing;
+    pending.release!();
+
+    await waitFor(() => observer.latestRoom()?.mediaObjects.objects[created.objectId]?.state.documentId, "observer sees the approved document");
+    const confirmed = await f.read(base);
+    assert.deepEqual([confirmed.stamp, confirmed.object?.documentId], [pending.seen!.changes[0]!.stamp, "document-a"]);
+    assert.deepEqual(f.marks.filter(mark => mark.changes.some(change => change.selection)),
+      losesReply ? [pending.seen, pending.seen] : [pending.seen]);
+  });
 }
 
 test("legacy WebSocket commands persist before observation; guarded selection refuses a replaced binding", async t => {
