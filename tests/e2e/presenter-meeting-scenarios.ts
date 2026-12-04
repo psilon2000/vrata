@@ -1,6 +1,6 @@
 import { expect, type APIRequestContext, type Browser, type BrowserContext, type Page, type Request as BrowserRequest, type Response as BrowserResponse } from "@playwright/test";
 import { PDFDocument, rgb } from "pdf-lib";
-import { chooseMeetingPanel, confirmPersonAction, meetingRequest, installMeetingPerformanceObservation, personAction, readMeetingPerformance } from "./meeting-tools-acceptance";
+import { chooseMeetingPanel, openPersonActionDialog, meetingRequest, installMeetingPerformanceObservation, readMeetingPerformance } from "./meeting-tools-acceptance";
 import { installFunctionalFrameBudget } from "./functional-frame-budget";
 
 export interface MeetingPresenter {
@@ -10,7 +10,14 @@ export interface MeetingPresenter {
   prematureAdmissions(): number;
   issued: { token: string; identityProtocolVersion?: 2; expiresInSeconds: number; access: { role: string } };
 }
-type Input = { browser: Browser; request: APIRequestContext; origin: string; adminToken: string };
+type Input = {
+  browser: Browser;
+  request: APIRequestContext;
+  origin: string;
+  adminToken: string;
+  deviceScaleFactor?: number;
+  frameIntervalMs?: number;
+};
 type Hooks = {
   prepareActor?: (page: Page, origin: string) => Promise<void>;
   presenting?: (actor: MeetingPresenter, index: number, roomId: string, guest: MeetingPresenter) => Promise<void>;
@@ -31,13 +38,20 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
   } });
   expect(created.status()).toBe(201); const roomId = (await created.json()).roomId as string;
   const path = `/api/rooms/${roomId}`, names = ["Meeting Host", "Alpha <b>literal</b>", "Beta speaker", "Meeting Guest"];
+  async function submitPersonAction(page: Page, actionPath: string) {
+    const url = new URL(actionPath, page.url()).href;
+    const response = page.waitForResponse(reply => reply.request().method() === "POST" && reply.url() === url, { timeout: 30_000 });
+    void response.catch(() => undefined);
+    await page.locator("#host-action-dialog[open] #host-action-confirm").click({ timeout: 15_000 });
+    return response;
+  }
   async function enter(role: "host" | "member" | "guest", index: number): Promise<MeetingPresenter> {
     const invitation = await post(`${input.origin}${path}/invites`, { headers, data: { role, expiresInSeconds: 1200 } });
     expect(invitation.status()).toBe(201); const link = (await invitation.json()).inviteLink;
     const context = await input.browser.newContext({ viewport: role === "guest" ? { width: 390, height: 844 } : { width: 800, height: 500 },
-      deviceScaleFactor: 0.4, hasTouch: role === "guest", isMobile: role === "guest" });
+      deviceScaleFactor: input.deviceScaleFactor ?? 0.4, hasTouch: role === "guest", isMobile: role === "guest" });
     contexts.push(context); const page = await context.newPage();
-    await installFunctionalFrameBudget(page);
+    await installFunctionalFrameBudget(page, input.frameIntervalMs);
     await installMeetingPerformanceObservation(page);
     await hooks.prepareActor?.(page, input.origin);
     let renewalAt = 0, prematureAdmissions = 0;
@@ -119,9 +133,9 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
     }
     for (const [index, actor] of [first, second].entries()) {
       mark(`grant-${index + 1}`);
-      await expect(personAction(host.page, actor.participantId, "grant-presenter")).toBeEnabled({ timeout: 10_000 });
-      const granted = host.page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === `${path}/presenters/${encodeURIComponent(actor.participantId)}/grant`);
-      void granted.catch(() => undefined); await confirmPersonAction(host.page, actor.participantId, "grant-presenter"); expect((await granted).status()).toBe(200);
+      await openPersonActionDialog(host.page, actor.participantId, "grant-presenter");
+      const granted = await submitPersonAction(host.page, `${path}/presenters/${encodeURIComponent(actor.participantId)}/grant`);
+      expect(granted.status()).toBe(200);
       await expectRole(actor, "presenter");
       await expect(host.page.locator("#meeting-people-list")).toContainText(`Presenter — ${names[index + 1]}`);
       await expect(host.page.locator("#presenter-line")).toContainText(names[index + 1]);
@@ -153,9 +167,9 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
       }
       mark(`presenting-hook-${index + 1}`); await hooks.presenting?.(actor, index, roomId, guest);
       mark(`revoke-${index + 1}`);
-      await expect(personAction(host.page, actor.participantId, "revoke-presenter")).toBeEnabled({ timeout: 10_000 });
-      const revoked = host.page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === `${path}/presenters/${encodeURIComponent(actor.participantId)}/revoke`);
-      void revoked.catch(() => undefined); await confirmPersonAction(host.page, actor.participantId, "revoke-presenter"); expect((await revoked).status()).toBe(200);
+      await openPersonActionDialog(host.page, actor.participantId, "revoke-presenter");
+      const revoked = await submitPersonAction(host.page, `${path}/presenters/${encodeURIComponent(actor.participantId)}/revoke`);
+      expect(revoked.status()).toBe(200);
       await expectRole(actor, "member"); await expect(actor.page.locator("#document-upload-button")).toBeDisabled();
       await expect(actor.page.locator("#start-share")).toBeDisabled();
       await expect(host.page.locator("#meeting-people-list")).not.toContainText(`Presenter — ${names[index + 1]}`);
@@ -198,8 +212,10 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
         ttl: Number.isSafeInteger(view.expiresInSeconds) ? view.expiresInSeconds : undefined });
       if (rejoinedViews.length > 12) rejoinedViews.shift();
     });
+    await first.page.bringToFront();
     try { await first.page.reload(); } catch { throw new Error("presenter_meeting_reload_failed"); }
-    await expect(first.page.locator("#guest-onboarding")).toBeVisible();
+    // Prejoin is revealed after template settings and XR discovery finish during startup.
+    await expect(first.page.locator("#guest-onboarding")).toBeVisible({ timeout: 30_000 });
     await first.page.locator("#guest-name-input").fill(names[1]);
     // A renewal from the old document can complete just before the reload.
     const readmission = first.page.waitForResponse(response => response.request().method() === "POST"
@@ -221,8 +237,6 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
       return (await response.json()).items.some((person: { participantId: string }) => person.participantId === first.participantId);
     }, { timeout: 45_000 }).toBe(true);
     mark("regrant-after-reconnect");
-    const regrantButton = personAction(host.page, first.participantId, "grant-presenter");
-    await expect(regrantButton).toBeEnabled({ timeout: 10_000 });
     const regrantPath = `${path}/presenters/${encodeURIComponent(first.participantId)}/grant`;
     const regrantEvents: Array<{ event: string; seconds: number; status?: number }> = [];
     const observeRegrant = (event: string, status?: number) => regrantEvents.push({ event, seconds: Math.round((Date.now() - startedAt) / 1000), ...(status === undefined ? {} : { status }) });
@@ -233,13 +247,16 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
       }
     };
     host.page.on("request", onRegrantRequest);
-    const regranted = host.page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === regrantPath, { timeout: 30_000 });
-    void regranted.catch(() => undefined);
-    const promotedView = nextSelfView(first, "presenter");
+    let promotedView: ReturnType<typeof nextSelfView>;
     let regrantResponse: BrowserResponse;
     try {
-      observeRegrant("click-start"); await confirmPersonAction(host.page, first.participantId, "grant-presenter"); observeRegrant("click-finished");
-      regrantResponse = await regranted; observeRegrant("response", regrantResponse.status());
+      observeRegrant("dialog-open-start");
+      await openPersonActionDialog(host.page, first.participantId, "grant-presenter");
+      observeRegrant("dialog-ready");
+      promotedView = nextSelfView(first, "presenter");
+      regrantResponse = await submitPersonAction(host.page, regrantPath);
+      observeRegrant("response", regrantResponse.status());
+      expect(regrantEvents.filter(({ event }) => event.startsWith("request-")).map(({ event }) => event)).toEqual(["request-target"]);
       console.info("presenter_regrant_transport", JSON.stringify({ events: regrantEvents }));
     } catch (error) {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -283,15 +300,15 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
       throw error;
     }
     mark("remove-active-presenter");
-    await expect(personAction(host.page, first.participantId, "remove-participant")).toBeEnabled({ timeout: 10_000 });
-    const removed = host.page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === `${path}/participants/${encodeURIComponent(first.participantId)}/remove`);
+    await openPersonActionDialog(host.page, first.participantId, "remove-participant");
     const blockedView = nextSelfView(first, "blocked");
     const terminalState = first.page.waitForFunction(() => {
       const debug = (window as any).__VRATA_DEBUG__;
       return ["participant_removed", "identity_recovery_required"].includes(debug?.hostControls?.lastReason) && debug.roomStateConnected === false;
     }, null, { timeout: 60_000, polling: 100 });
     void terminalState.catch(() => undefined);
-    void removed.catch(() => undefined); await confirmPersonAction(host.page, first.participantId, "remove-participant"); expect((await removed).status()).toBe(200);
+    const removed = await submitPersonAction(host.page, `${path}/participants/${encodeURIComponent(first.participantId)}/remove`);
+    expect(removed.status()).toBe(200);
     // WS recovery can legitimately terminate polling before another self GET.
     await Promise.race([blockedView, terminalState]);
     const removedReason = first.issued.identityProtocolVersion === 2 ? "identity_recovery_required" : "participant_removed";
