@@ -49,7 +49,8 @@ const localServerEnv = {
   REMOTE_BROWSER_ALLOW_PRIVATE_ALLOWED_ORIGINS: "true"
 };
 if (useWebServer) {
-  // The local API and test workers must agree with the loopback LiveKit fixture.
+  // Keep the local API's default URL with the fixture keys, never an inherited server URL.
+  delete process.env.LIVEKIT_URL;
   Object.assign(process.env, localLiveKitCredentials);
   console.info(`[e2e] service logs: ${serverLogRoot}`);
 }
