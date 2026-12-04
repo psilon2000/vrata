@@ -18,13 +18,19 @@ export async function openPersonCard(page: Page, participantId: string, timeout 
   if (await card.getAttribute("open", { timeout }) === null) await card.locator("summary").press("Enter", { timeout });
 }
 
-export async function confirmPersonAction(page: Page, participantId: string, action: ParticipantAction, timeout = 15_000) {
+export async function confirmPersonAction(
+  page: Page, participantId: string, action: ParticipantAction, timeout = 15_000, activation: "keyboard" | "pointer" = "keyboard"
+) {
   await page.bringToFront();
   await openPersonCard(page, participantId, timeout);
   const button = personAction(page, participantId, action);
-  await expect(button).toBeVisible({ timeout });
-  await expect(button).toBeEnabled({ timeout });
-  await button.press("Enter", { timeout });
+  if (activation === "pointer") {
+    await button.click({ timeout });
+  } else {
+    await expect(button).toBeVisible({ timeout });
+    await expect(button).toBeEnabled({ timeout });
+    await button.press("Enter", { timeout });
+  }
   await expect(page.locator("#host-action-cancel")).toBeFocused();
   await page.locator("#host-action-confirm").press("Enter", { timeout });
 }

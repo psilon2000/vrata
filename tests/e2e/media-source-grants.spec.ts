@@ -479,7 +479,8 @@ test("v2 normal UI hands off two Presenters: own PDFs, native RTC and microphone
   let primaryFailed = false;
   try {
     await h.activateV2();
-    await presenterMeetingScenario({ browser, request, origin: h.fixture.origin, adminToken: h.fixture.adminToken }, {
+    // Leave time for RTC and browser input between render batches of the four software-rendered scenes.
+    await presenterMeetingScenario({ browser, request, origin: h.fixture.origin, adminToken: h.fixture.adminToken, frameIntervalMs: 600 }, {
       async failed(phase) {
         // Hooks run before presenterMeetingScenario closes ANY of its four clients.
         await writeFunctionalDiagnostics(`F1-${phase}`, {

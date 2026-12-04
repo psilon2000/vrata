@@ -10,7 +10,7 @@ export interface MeetingPresenter {
   prematureAdmissions(): number;
   issued: { token: string; identityProtocolVersion?: 2; expiresInSeconds: number; access: { role: string } };
 }
-type Input = { browser: Browser; request: APIRequestContext; origin: string; adminToken: string };
+type Input = { browser: Browser; request: APIRequestContext; origin: string; adminToken: string; frameIntervalMs?: number };
 type Hooks = {
   prepareActor?: (page: Page, origin: string) => Promise<void>;
   presenting?: (actor: MeetingPresenter, index: number, roomId: string, guest: MeetingPresenter) => Promise<void>;
@@ -37,7 +37,7 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
     const context = await input.browser.newContext({ viewport: role === "guest" ? { width: 390, height: 844 } : { width: 800, height: 500 },
       deviceScaleFactor: 0.4, hasTouch: role === "guest", isMobile: role === "guest" });
     contexts.push(context); const page = await context.newPage();
-    await installFunctionalFrameBudget(page);
+    await installFunctionalFrameBudget(page, input.frameIntervalMs);
     await installMeetingPerformanceObservation(page);
     await hooks.prepareActor?.(page, input.origin);
     let renewalAt = 0, prematureAdmissions = 0;
@@ -198,8 +198,10 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
         ttl: Number.isSafeInteger(view.expiresInSeconds) ? view.expiresInSeconds : undefined });
       if (rejoinedViews.length > 12) rejoinedViews.shift();
     });
+    await first.page.bringToFront();
     try { await first.page.reload(); } catch { throw new Error("presenter_meeting_reload_failed"); }
-    await expect(first.page.locator("#guest-onboarding")).toBeVisible();
+    // Prejoin is revealed after template settings and XR discovery finish during startup.
+    await expect(first.page.locator("#guest-onboarding")).toBeVisible({ timeout: 30_000 });
     await first.page.locator("#guest-name-input").fill(names[1]);
     // A renewal from the old document can complete just before the reload.
     const readmission = first.page.waitForResponse(response => response.request().method() === "POST"
@@ -221,8 +223,6 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
       return (await response.json()).items.some((person: { participantId: string }) => person.participantId === first.participantId);
     }, { timeout: 45_000 }).toBe(true);
     mark("regrant-after-reconnect");
-    const regrantButton = personAction(host.page, first.participantId, "grant-presenter");
-    await expect(regrantButton).toBeEnabled({ timeout: 10_000 });
     const regrantPath = `${path}/presenters/${encodeURIComponent(first.participantId)}/grant`;
     const regrantEvents: Array<{ event: string; seconds: number; status?: number }> = [];
     const observeRegrant = (event: string, status?: number) => regrantEvents.push({ event, seconds: Math.round((Date.now() - startedAt) / 1000), ...(status === undefined ? {} : { status }) });
@@ -238,8 +238,12 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
     const promotedView = nextSelfView(first, "presenter");
     let regrantResponse: BrowserResponse;
     try {
-      observeRegrant("click-start"); await confirmPersonAction(host.page, first.participantId, "grant-presenter"); observeRegrant("click-finished");
+      observeRegrant("click-start");
+      // The people list can rerender during reconnect. Let Playwright check actionability at the click.
+      await confirmPersonAction(host.page, first.participantId, "grant-presenter", 15_000, "pointer");
+      observeRegrant("click-finished");
       regrantResponse = await regranted; observeRegrant("response", regrantResponse.status());
+      expect(regrantEvents.filter(({ event }) => event.startsWith("request-")).map(({ event }) => event)).toEqual(["request-target"]);
       console.info("presenter_regrant_transport", JSON.stringify({ events: regrantEvents }));
     } catch (error) {
       let timer: ReturnType<typeof setTimeout> | undefined;
