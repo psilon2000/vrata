@@ -24,7 +24,7 @@ async function udpPort() {
   const port = socket.address().port; await new Promise<void>(done => socket.close(done)); return port;
 }
 async function stop(child: ChildProcess) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
   await new Promise<void>(done => {
     const deadline = setTimeout(() => child.kill("SIGKILL"), 5000);
     child.once("exit", () => { clearTimeout(deadline); done(); }); child.kill("SIGTERM");
@@ -63,12 +63,25 @@ export async function startLocalLiveKitFixture(version: keyof typeof IMAGES = "1
     phase = "checksum";
     if (createHash("sha256").update(await readFile(binary)).digest("hex") !== BINARY_SHA256[version]) throw new Error("local_livekit_binary_checksum_mismatch");
     phase = "config";
-    const signal = await tcpPort(); let rtcTcp = await tcpPort();
-    while (rtcTcp === signal) rtcTcp = await tcpPort();
+    const signal = await tcpPort();
     const rtcUdp = await udpPort();
     const config = join(root, "server.yaml");
-    await writeFile(config, `port: ${signal}\nbind_addresses: [127.0.0.1]\nrtc:\n  tcp_port: ${rtcTcp}\n  udp_port: ${rtcUdp}\n  node_ip: 127.0.0.1\n  use_external_ip: false\n  enable_loopback_candidate: true\nkeys:\n  devkey: secret\n${options.autoCreate === false ? "room:\n  auto_create: false\n" : ""}`);
-    child = spawn(binary, ["--config", config, "--dev"], { stdio: "ignore" });
+    // The ICE/TCP listener binds on all interfaces; local tests use loopback UDP.
+    await writeFile(config, `port: ${signal}
+bind_addresses: [127.0.0.1]
+rtc:
+  tcp_port: 0
+  udp_port: ${rtcUdp}
+  node_ip: 127.0.0.1
+  use_external_ip: false
+  enable_loopback_candidate: true
+  ips:
+    includes: [127.0.0.1/32]
+keys:
+  devkey: secret
+${options.autoCreate === false ? "room:\n  auto_create: false\n" : ""}`);
+    // The server honors environment overrides even when given --config.
+    child = spawn(binary, ["--config", config, "--dev"], { stdio: "ignore", env: {} });
     phase = "ready";
     let spawnFailed = false; child.on("error", () => { spawnFailed = true; });
     const httpUrl = `http://127.0.0.1:${signal}`, url = `ws://127.0.0.1:${signal}`;
