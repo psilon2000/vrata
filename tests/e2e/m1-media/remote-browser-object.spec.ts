@@ -592,8 +592,9 @@ test("a saved private room uses its browser URL rule without changing its neighb
     await openBrowserAddress(host, `${fixtureOrigin}/unavailable`);
     await expect(status).toHaveText("The browser could not reach this site.");
     await openBrowserAddress(host, `${fixtureOrigin}/resource-error`);
-    await expect(status).toHaveText("A page resource could not load. The browser cannot connect to a private or restricted destination.");
+    // A subresource warning belongs to an active page, unlike a navigation failure.
     await waitForBrowserObject(host, `${fixtureOrigin}/resource-error`, "fixture-video:");
+    await expect(status).toHaveText("A page resource could not load. The browser cannot connect to a private or restricted destination.");
     await openBrowserAddress(host, `${fixtureOrigin}/control`);
     await waitForBrowserObject(host, `${fixtureOrigin}/control`, "fixture-video:");
     await expect(status).not.toContainText("A page resource could not load");
