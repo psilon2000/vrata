@@ -114,8 +114,12 @@ ${options.autoCreate === false ? "room:\n  auto_create: false\n" : ""}`, { signa
     }
     throw new Error("local_livekit_server_not_ready");
   } catch (error) {
-    const interruptedCreate = phase === "create" && (startup.aborted
-      || (error instanceof Error && "signal" in error && typeof error.signal === "string"));
+    // Docker can handle SIGINT/SIGTERM itself and return 128 + signal.
+    const dockerInterrupted = error instanceof Error && (
+      ("signal" in error && typeof error.signal === "string")
+      || ("code" in error && (error.code === 130 || error.code === 143))
+    );
+    const interruptedCreate = phase === "create" && (startup.aborted || dockerInterrupted);
     console.warn("local_livekit_fixture_failure", JSON.stringify({ phase, elapsedMs: Date.now()-beganAt,
       timedOut: startup.aborted || Boolean(error && typeof error === "object" && "killed" in error && error.killed) }));
     try {
