@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
+export const localLiveKitCredentials = { LIVEKIT_API_KEY: "devkey", LIVEKIT_API_SECRET: "secret" };
 // The version every deployment pins (staging, production, self-host and demo-local compose).
 const IMAGES = {
   "1.13.9": "livekit/livekit-server@sha256:d0c04791bf63ca8dcea123571827d56ba9504bd57c8d5de60ee03b5408cc3154"
@@ -78,7 +79,7 @@ rtc:
   ips:
     includes: [127.0.0.1/32]
 keys:
-  devkey: secret
+  ${localLiveKitCredentials.LIVEKIT_API_KEY}: ${localLiveKitCredentials.LIVEKIT_API_SECRET}
 ${options.autoCreate === false ? "room:\n  auto_create: false\n" : ""}`);
     // The server honors environment overrides even when given --config.
     child = spawn(binary, ["--config", config, "--dev"], { stdio: "ignore", env: {} });

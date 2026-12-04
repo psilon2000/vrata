@@ -541,14 +541,25 @@ test("M1.7 remote browser publishes required viewport video and audio track stat
   });
 });
 
-test("a saved private room uses its browser URL rule without changing its neighbour", {
+const testWithLocalLiveKit = test.extend<{ media: Awaited<ReturnType<typeof startLocalLiveKitFixture>> }>({
+  // A cold Docker pull and binary extraction have their own budget.
+  media: [async ({}, use) => {
+    const media = await startLocalLiveKitFixture();
+    try {
+      await use(media);
+    } finally {
+      await media.close();
+    }
+  }, { timeout: 330_000 }]
+});
+
+testWithLocalLiveKit("a saved private room uses its browser URL rule without changing its neighbour", {
   annotation: { type: "fixture", description: "Extended executor simulates publication state; network and captured media are tested separately." }
-}, async ({ browser, request }) => {
+}, async ({ browser, request, media }) => {
   test.setTimeout(120_000);
   const headers = { "x-vrata-admin-token": "test-admin-token" };
   const fixtureOrigin = "https://shared-browser.test";
   const rooms: string[] = [];
-  const media = await startLocalLiveKitFixture();
   const contexts: BrowserContext[] = [];
   const createHostPage = async () => {
     const context = await browser.newContext({ locale: "en-US" });
@@ -607,13 +618,9 @@ test("a saved private room uses its browser URL rule without changing its neighb
     try {
       await Promise.all(contexts.map(context => context.close()));
     } finally {
-      try {
-        await Promise.all(rooms.map(async roomId => {
-          expect((await request.delete(`/api/rooms/${roomId}`, { headers })).ok()).toBe(true);
-        }));
-      } finally {
-        await media.close();
-      }
+      await Promise.all(rooms.map(async roomId => {
+        expect((await request.delete(`/api/rooms/${roomId}`, { headers })).ok()).toBe(true);
+      }));
     }
   }
 });
