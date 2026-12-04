@@ -10,7 +10,14 @@ export interface MeetingPresenter {
   prematureAdmissions(): number;
   issued: { token: string; identityProtocolVersion?: 2; expiresInSeconds: number; access: { role: string } };
 }
-type Input = { browser: Browser; request: APIRequestContext; origin: string; adminToken: string; deviceScaleFactor?: number };
+type Input = {
+  browser: Browser;
+  request: APIRequestContext;
+  origin: string;
+  adminToken: string;
+  deviceScaleFactor?: number;
+  frameIntervalMs?: number;
+};
 type Hooks = {
   prepareActor?: (page: Page, origin: string) => Promise<void>;
   presenting?: (actor: MeetingPresenter, index: number, roomId: string, guest: MeetingPresenter) => Promise<void>;
@@ -32,7 +39,7 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
   expect(created.status()).toBe(201); const roomId = (await created.json()).roomId as string;
   const path = `/api/rooms/${roomId}`, names = ["Meeting Host", "Alpha <b>literal</b>", "Beta speaker", "Meeting Guest"];
   async function submitPersonAction(page: Page, actionPath: string) {
-    const url = new URL(actionPath, input.origin).href;
+    const url = new URL(actionPath, page.url()).href;
     const response = page.waitForResponse(reply => reply.request().method() === "POST" && reply.url() === url, { timeout: 30_000 });
     void response.catch(() => undefined);
     await page.locator("#host-action-dialog[open] #host-action-confirm").click({ timeout: 15_000 });
@@ -44,7 +51,7 @@ export async function presenterMeetingScenario(input: Input, hooks: Hooks = {}) 
     const context = await input.browser.newContext({ viewport: role === "guest" ? { width: 390, height: 844 } : { width: 800, height: 500 },
       deviceScaleFactor: input.deviceScaleFactor ?? 0.4, hasTouch: role === "guest", isMobile: role === "guest" });
     contexts.push(context); const page = await context.newPage();
-    await installFunctionalFrameBudget(page);
+    await installFunctionalFrameBudget(page, input.frameIntervalMs);
     await installMeetingPerformanceObservation(page);
     await hooks.prepareActor?.(page, input.origin);
     let renewalAt = 0, prematureAdmissions = 0;

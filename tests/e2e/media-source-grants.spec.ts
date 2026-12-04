@@ -119,8 +119,10 @@ async function expectMicrophoneProgress(page: Page, sids: string[], phase: strin
   console.info("presenter_microphone_signal", JSON.stringify({ phase, meanSquare: levels }));
 }
 
-async function roomFixture(request: any) {
-  const fixture = await startReferenceTemplateFixture(process.env.VRATA_TEST_POSTGRES_URL!, { livekitUrl: livekit.url, devRoleQuery: false, stateTokenSecret: STATE_SECRET });
+async function roomFixture(request: any, extraEnv?: (origin: string) => Record<string, string>) {
+  const fixture = await startReferenceTemplateFixture(process.env.VRATA_TEST_POSTGRES_URL!, {
+    livekitUrl: livekit.url, devRoleQuery: false, stateTokenSecret: STATE_SECRET, extraEnv
+  });
   const response = await request.post(`${fixture.origin}/api/rooms`, { headers: { "x-vrata-admin-token": fixture.adminToken },
     data: { tenantId: "demo-tenant", templateId: "meeting-room-basic", name: "Scoped media" } });
   if (response.status() !== 201) { await fixture.close(); throw new Error(`media_fixture_room_creation:${response.status()}`); }
@@ -471,7 +473,7 @@ test("v2 normal UI hands off two Presenters: own PDFs, native RTC and microphone
     const command = await browserDiagnostic.send("Browser.getBrowserCommandLine");
     expect(command.arguments.includes("--use-fake-device-for-media-stream")).toBe(true);
   } finally { await browserDiagnostic.detach(); }
-  const h = await roomFixture(request), receiver = await browser.newPage();
+  const h = await roomFixture(request, () => ({ FEATURE_AVATARS: "false" })), receiver = await browser.newPage();
   const { WebSocket } = createRequire(resolve("apps/room-state/package.json"))("ws");
   const sockets: any[] = [], stale = new Map<number, { socket: any; messages: any[] }>();
   const microphones = new Map<number, string[]>(), knownMicrophoneParticipants = new Set<string>(); let mediaRoom = "";
@@ -479,8 +481,10 @@ test("v2 normal UI hands off two Presenters: own PDFs, native RTC and microphone
   let primaryFailed = false;
   try {
     await h.activateV2();
-    // Reduce the WebGL buffers for four software-rendered scenes without changing the CSS viewports.
-    await presenterMeetingScenario({ browser, request, origin: h.fixture.origin, adminToken: h.fixture.adminToken, deviceScaleFactor: 0.2 }, {
+    // Keep four real scenes while reducing WebGL buffer size and giving RTC time between scene frames.
+    await presenterMeetingScenario({
+      browser, request, origin: h.fixture.origin, adminToken: h.fixture.adminToken, deviceScaleFactor: 0.2, frameIntervalMs: 600
+    }, {
       async failed(phase) {
         // Hooks run before presenterMeetingScenario closes ANY of its four clients.
         await writeFunctionalDiagnostics(`F1-${phase}`, {

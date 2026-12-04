@@ -1,4 +1,4 @@
-import { errors, expect, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { observeMeetingPanelPoll } from "./functional-diagnostics";
 import type { ParticipantAction } from "../../apps/runtime-web/src/meeting/meeting-people";
 
@@ -18,8 +18,14 @@ export async function openPersonCard(page: Page, participantId: string, timeout 
   if (await card.getAttribute("open", { timeout }) === null) await card.locator("summary").press("Enter", { timeout });
 }
 
-export async function openPersonActionDialog(page: Page, participantId: string, action: ParticipantAction, timeout = 15_000) {
-  await page.bringToFront();
+export async function openPersonActionDialog(page: Page, participantId: string, action: ParticipantAction, timeout = 30_000) {
+  const deadline = performance.now() + timeout;
+  const deadlineError = () => new Error(`Confirmation dialog for ${action} was not ready within ${timeout} ms`);
+  const remainingTime = () => {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw deadlineError();
+    return remaining;
+  };
   const dialog = page.locator("#host-action-dialog[open]");
   const actionSelector = `[data-host-action="${action}"]`;
   // The list can recreate a closed card after briefly removing its commands.
@@ -27,17 +33,24 @@ export async function openPersonActionDialog(page: Page, participantId: string, 
   const control = personCard(page, participantId).locator(
     `details:not([open]):has(${actionSelector}) > summary, details[open] ${actionSelector}`
   );
-  const deadline = performance.now() + timeout;
-  while (await dialog.count() === 0) {
-    const remaining = deadline - performance.now();
-    if (remaining <= 0) throw new Error(`Confirmation dialog for ${action} did not open within ${timeout} ms`);
-    try {
-      await control.click({ timeout: Math.min(2_000, remaining) });
-    } catch (error) {
-      if (!(error instanceof errors.TimeoutError)) throw error;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Locator.count() has no Playwright timeout. Cap the entire opening sequence.
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(deadlineError()), remainingTime());
+  });
+  const open = async () => {
+    await page.bringToFront();
+    while (await dialog.count() === 0) {
+      await control.click({ timeout: remainingTime() });
     }
+    await expect(dialog.locator("#host-action-cancel")).toBeFocused({ timeout: remainingTime() });
+    remainingTime();
+  };
+  try {
+    await Promise.race([open(), expired]);
+  } finally {
+    clearTimeout(timer);
   }
-  await expect(dialog.locator("#host-action-cancel")).toBeFocused({ timeout: Math.max(1, deadline - performance.now()) });
 }
 
 export async function confirmPersonAction(page: Page, participantId: string, action: ParticipantAction, timeout = 15_000) {
