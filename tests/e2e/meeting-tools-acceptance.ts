@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { errors, expect, type Page } from "@playwright/test";
 import { observeMeetingPanelPoll } from "./functional-diagnostics";
 import type { ParticipantAction } from "../../apps/runtime-web/src/meeting/meeting-people";
 
@@ -18,19 +18,35 @@ export async function openPersonCard(page: Page, participantId: string, timeout 
   if (await card.getAttribute("open", { timeout }) === null) await card.locator("summary").press("Enter", { timeout });
 }
 
-export async function confirmPersonAction(
-  page: Page, participantId: string, action: ParticipantAction, timeout = 15_000, activation: "keyboard" | "pointer" = "keyboard"
-) {
+export async function openPersonActionDialog(page: Page, participantId: string, action: ParticipantAction, timeout = 15_000) {
+  await page.bringToFront();
+  const dialog = page.locator("#host-action-dialog[open]");
+  const actionSelector = `[data-host-action="${action}"]`;
+  // The list can recreate a closed card after briefly removing its commands.
+  // Resolve the current summary or action again before each pointer attempt.
+  const control = personCard(page, participantId).locator(
+    `details:not([open]):has(${actionSelector}) > summary, details[open] ${actionSelector}`
+  );
+  const deadline = performance.now() + timeout;
+  while (await dialog.count() === 0) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw new Error(`Confirmation dialog for ${action} did not open within ${timeout} ms`);
+    try {
+      await control.click({ timeout: Math.min(2_000, remaining) });
+    } catch (error) {
+      if (!(error instanceof errors.TimeoutError)) throw error;
+    }
+  }
+  await expect(dialog.locator("#host-action-cancel")).toBeFocused({ timeout: Math.max(1, deadline - performance.now()) });
+}
+
+export async function confirmPersonAction(page: Page, participantId: string, action: ParticipantAction, timeout = 15_000) {
   await page.bringToFront();
   await openPersonCard(page, participantId, timeout);
   const button = personAction(page, participantId, action);
-  if (activation === "pointer") {
-    await button.click({ timeout });
-  } else {
-    await expect(button).toBeVisible({ timeout });
-    await expect(button).toBeEnabled({ timeout });
-    await button.press("Enter", { timeout });
-  }
+  await expect(button).toBeVisible({ timeout });
+  await expect(button).toBeEnabled({ timeout });
+  await button.press("Enter", { timeout });
   await expect(page.locator("#host-action-cancel")).toBeFocused();
   await page.locator("#host-action-confirm").press("Enter", { timeout });
 }
