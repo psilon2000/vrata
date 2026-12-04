@@ -16,14 +16,14 @@ const IMAGES = {
 const BINARY_SHA256 = {
   "1.13.9": "53b9630e2e2d179ba7ceab8ba810a8c899eebc1ed5aa0a12633c53461630de77"
 };
-async function removeFixtureContainer(name: string, createUnconfirmed: boolean): Promise<void> {
+async function removeFixtureContainer(name: string, createInterrupted: boolean): Promise<void> {
   const cleanup = AbortSignal.timeout(30_000);
   do {
     try {
       await execute("docker", ["rm", name], { signal: cleanup, killSignal: "SIGKILL" });
       return;
     } catch {
-      if (!createUnconfirmed) return;
+      if (!createInterrupted) return;
       // The daemon can register this name after the Docker client was interrupted.
       await delay(250, undefined, { signal: cleanup }).catch(() => undefined);
     }
@@ -59,7 +59,6 @@ export async function startLocalLiveKitFixture(version: keyof typeof IMAGES = "1
   const startup = AbortSignal.timeout(260_000);
   const dockerSetup = { signal: startup, killSignal: "SIGKILL" } as const;
   let container: string | undefined, child: ChildProcess | undefined;
-  let containerCreated = false;
   let phase = "image";
   const close = async () => { if (child) await stop(child); await rm(root, { recursive: true, force: true }); };
   try {
@@ -78,7 +77,6 @@ export async function startLocalLiveKitFixture(version: keyof typeof IMAGES = "1
       const created = await execute("docker", ["create", "--name", container,
         "--label", "vrata.fixture=source-grants-e2e", IMAGE], { ...dockerSetup, timeout: 30_000 });
       if (!/^[a-f0-9]{64}$/.test(created.stdout.trim())) throw new Error("local_livekit_container_invalid");
-      containerCreated = true;
       phase = "extract";
       await execute("docker", ["cp", `${container}:/livekit-server`, binary], { ...dockerSetup, timeout: 30_000 });
       await execute("docker", ["rm", container], { ...dockerSetup, timeout: 20_000 }); container = undefined;
@@ -116,9 +114,15 @@ ${options.autoCreate === false ? "room:\n  auto_create: false\n" : ""}`, { signa
     }
     throw new Error("local_livekit_server_not_ready");
   } catch (error) {
+    const interruptedCreate = phase === "create" && (startup.aborted
+      || (error instanceof Error && "signal" in error && typeof error.signal === "string"));
     console.warn("local_livekit_fixture_failure", JSON.stringify({ phase, elapsedMs: Date.now()-beganAt,
       timedOut: startup.aborted || Boolean(error && typeof error === "object" && "killed" in error && error.killed) }));
-    if (container) await removeFixtureContainer(container, !containerCreated);
-    await close(); throw new Error(`local_livekit_fixture_failed:${phase}`);
+    try {
+      await close();
+    } finally {
+      if (container) await removeFixtureContainer(container, interruptedCreate);
+    }
+    throw new Error(`local_livekit_fixture_failed:${phase}`);
   }
 }
