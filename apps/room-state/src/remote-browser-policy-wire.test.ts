@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { WebSocket } from "ws";
 import {
-  REMOTE_BROWSER_PUBLIC_HTTPS_AUTHORITY_PATH, REMOTE_BROWSER_PUBLIC_HTTPS_SESSION_PATH, REMOTE_BROWSER_ROOM_POLICY_PATH,
+  getRoomPermissions, REMOTE_BROWSER_PUBLIC_HTTPS_AUTHORITY_PATH, REMOTE_BROWSER_PUBLIC_HTTPS_SESSION_PATH, REMOTE_BROWSER_ROOM_POLICY_PATH,
   type RemoteBrowserPublicHttpsBinding
 } from "@vrata/shared-types";
 import { startRoomStateService } from "./index.js";
@@ -25,20 +25,32 @@ async function wait<T>(read: () => T | undefined): Promise<T> {
   }
 }
 
-test("wire applies the server mode, consumes starts only once, and fences a renewal against Stop", async t => {
+for (const delegated of [false, true]) test(`wire applies policy and fences start and renewal: ${delegated ? "room administrator" : "host"}`, async t => {
   const roomId = "browser-room", token = "test-task3-internal-token";
   let revision = "policy-1", apiStatus = 200;
   let holdPolicy = false, releasePolicy: (() => void) | undefined;
   const opens: RemoteBrowserPublicHttpsBinding[] = [];
   const stops: RemoteBrowserPublicHttpsBinding[] = [];
   const legacyStarts: unknown[] = [];
+  let assignmentId = "00000000-0000-4000-8000-000000000001", assignmentRevision = 1;
   const peer = createServer(async (request, response) => {
-    if (request.url === "/api/internal/document-surface-guard") { response.writeHead(404).end(); return; }
     const data: Buffer[] = [];
     for await (const chunk of request) data.push(chunk);
     const body = JSON.parse(Buffer.concat(data).toString());
     assert.equal(request.headers["x-vrata-internal-token"], token);
-    if (request.url === REMOTE_BROWSER_ROOM_POLICY_PATH) {
+    if (request.url === "/api/internal/identity-session/verify") {
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+        roomId, tenantId: "tenant", participantId: "member", identityId: "member-identity", displayName: "Member",
+        sessionId: body.sessionToken, authEpoch: 1, expiresAtSeconds: Math.floor(Date.now() / 1000) + 600,
+        role: "member", permissions: getRoomPermissions("member"), authorityRevision: 1,
+        roomAdministratorAssignmentId: assignmentId, roomAdministratorRevision: assignmentRevision
+      }));
+    } else if (request.url === "/api/internal/document-surface-guard") {
+      if (body.action !== "authorize-administrator") { response.writeHead(404).end(); return; }
+      const current = body.delegatedEffect.authority.roomAdministratorAssignmentId === assignmentId;
+      response.writeHead(current ? 200 : 409, { "content-type": "application/json" })
+        .end(JSON.stringify({ status: current ? "authorized" : "administrator_denied" }));
+    } else if (request.url === REMOTE_BROWSER_ROOM_POLICY_PATH) {
       assert.deepEqual(body, { roomId });
       const decision = { mode: "public-https", roomId, tenantId: "tenant", policyRevision: revision, validForMs: 10000 };
       if (holdPolicy) await new Promise<void>(resolve => { releasePolicy = resolve; });
@@ -56,9 +68,11 @@ test("wire applies the server mode, consumes starts only once, and fences a rene
     REMOTE_BROWSER_INTERNAL_TOKEN: token, REMOTE_BROWSER_ENABLED: "true", VRATA_DEV_ROLE_QUERY: "true" };
   const priorEnv = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
-  const server = startRoomStateService(0, { readIdentityPolicy: async () => ({ minimumProtocolVersion: 1, roomRequiresV2: false }) });
+  const server = startRoomStateService(0, { readIdentityPolicy: async () => delegated
+    ? ({ minimumProtocolVersion: 2, roomRequiresV2: true }) : ({ minimumProtocolVersion: 1, roomRequiresV2: false }) });
   const base = await origin(server);
-  const socket = new WebSocket(`${base.replace("http:", "ws:")}?roomId=${roomId}&participantId=host&role=host`);
+  const credential = delegated ? "participantId=member&accessToken=rs2.member" : "participantId=host&role=host";
+  const socket = new WebSocket(`${base.replace("http:", "ws:")}?roomId=${roomId}&${credential}`);
   const messages: any[] = [];
   socket.on("message", message => messages.push(JSON.parse(String(message))));
   t.after(async () => {
@@ -96,7 +110,11 @@ test("wire applies the server mode, consumes starts only once, and fences a rene
   assert.equal(oldBinding.status, 409);
 
   // A withdrawal and regrant before the first executor request must not validate the old instance.
-  revision = "policy-2";
+  if (delegated) {
+    assignmentId = "00000000-0000-4000-8000-000000000002";
+    assignmentRevision++;
+    await command("observe-new-assignment", { type: "surface_set_media_audio", enabled: true });
+  } else revision = "policy-2";
   assert.equal((await authorize(first, "start")).status, 403);
   assert.equal((await open("second", objectId, 1)).accepted, true);
   const second = await wait(() => opens[1]);
@@ -120,4 +138,18 @@ test("wire applies the server mode, consumes starts only once, and fences a rene
   await wait(() => messages.find(message => message.room?.mediaObjects?.objects?.[next.objectId]?.state?.status === "failed"));
   assert.equal(opens.length, 2);
   assert.deepEqual(legacyStarts, []);
+  if (delegated) {
+    apiStatus = 200;
+    releasePolicy = undefined;
+    holdPolicy = true;
+    const object = () => messages.filter(message => message.type === "room_state").at(-1)?.room.mediaObjects.objects[next.objectId];
+    assert.equal((await open("wait-for-policy", next.objectId, object().revision)).accepted, true);
+    const releaseStart = await wait(() => releasePolicy);
+    assignmentId = "00000000-0000-4000-8000-000000000003";
+    assignmentRevision++;
+    holdPolicy = false;
+    releaseStart();
+    await wait(() => object()?.state?.status === "failed" ? true : undefined);
+    assert.equal(opens.length, 2, "a queued launch did not reach the executor");
+  }
 });

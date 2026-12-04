@@ -40,7 +40,7 @@ test("Postgres integration schema is additive and keeps managed rows from being 
   const sql = h.queries.map(query => query.sql.replace(/\s+/g, " ").trim());
   const guestAccessColumn = "alter table integration_rooms add column if not exists guest_access text not null default 'owner' check (guest_access in ('owner', 'invite', 'public'))";
   // New integration tables, indexes and columns; the triggers enforce close and policy revision semantics.
-  assert(sql.every(statement => /^create (table|index) if not exists integration_/.test(statement)
+  assert(sql.every(statement => /^create (table|(?:unique )?index) if not exists integration_/.test(statement)
      || /^alter table integration_[a-z_]+ (add column if not exists [^,]+(, )?)+$/.test(statement)
      || statement === guestAccessColumn
     || /^create or replace (function|trigger) integration_rooms_closed_terminal\b/.test(statement)
@@ -48,6 +48,7 @@ test("Postgres integration schema is additive and keeps managed rows from being 
   assert(!sql.some(statement => /on delete cascade|drop |alter table (rooms|tenants)|alter column/.test(statement)));
   assert(sql.some(statement => statement.includes("room_id text primary key references rooms(room_id),")));
   assert(sql.some(statement => statement.includes("constraint integration_operations_principal_key_unique unique (principal, idempotency_key)")));
+  assert(sql.includes("create unique index if not exists integration_room_admin_active_idx on integration_room_administrators (room_id, subject) where revoked_at is null"));
   assert(sql.includes(guestAccessColumn));
 });
 

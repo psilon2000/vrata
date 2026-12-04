@@ -2,6 +2,7 @@ import { defineConfig } from "playwright/test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { localLiveKitCredentials } from "./tests/e2e/local-livekit-fixture";
 
 const baseUrlPort = process.env.BASE_URL ? new URL(process.env.BASE_URL).port : "";
 const apiPort = (process.env.E2E_API_PORT ?? process.env.API_PORT ?? baseUrlPort) || "4000";
@@ -26,6 +27,7 @@ const serverLogRoot = useWebServer ? mkdtempSync(join(tmpdir(), "vrata-e2e-servi
 const serviceLog = (name: string) => shellQuote(join(serverLogRoot, `${name}.log`));
 const localServerEnv = {
   VRATA_DISABLE_AUTOSTART: "0",
+  ...localLiveKitCredentials,
   API_PORT: apiPort,
   ROOM_STATE_PORT: roomStatePort,
   REMOTE_BROWSER_PORT: remoteBrowserPort,
@@ -46,7 +48,12 @@ const localServerEnv = {
   REMOTE_BROWSER_ALLOWED_ORIGINS: allowedOrigins,
   REMOTE_BROWSER_ALLOW_PRIVATE_ALLOWED_ORIGINS: "true"
 };
-if (useWebServer) console.info(`[e2e] service logs: ${serverLogRoot}`);
+if (useWebServer) {
+  // Keep the local API's default URL with the fixture keys, never an inherited server URL.
+  delete process.env.LIVEKIT_URL;
+  Object.assign(process.env, localLiveKitCredentials);
+  console.info(`[e2e] service logs: ${serverLogRoot}`);
+}
 
 process.env.E2E_ROOM_STATE_PUBLIC_URL ??= roomStateUrl;
 

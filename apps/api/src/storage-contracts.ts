@@ -248,6 +248,7 @@ export interface ManagedRoomGrantRecord {
   role: ManagedRoomGrantRole;
   /** The portal account (acct_<ULID>) of a member, presenter or host grant; null for a guest. */
   subject: string | null;
+  administratorAssignmentId?: string;
   purpose: ManagedRoomGrantPurpose;
   maxUses: number;
   usedCount: number;
@@ -375,7 +376,14 @@ export interface IntegrationOperationOutcome {
   responseBody: unknown;
 }
 
-export interface IntegrationStore {
+export interface IntegrationOperationWriter {
+  beginIntegrationOperation(input: IntegrationOperationStart): Promise<{ created: boolean; operation: IntegrationOperationRecord }>;
+  claimIntegrationOperation(operationId: string, leaseSeconds: number): Promise<IntegrationOperationRecord | null>;
+  completeIntegrationOperation(operationId: string, outcome: IntegrationOperationOutcome): Promise<IntegrationOperationRecord | null>;
+  releaseIntegrationOperation(operationId: string): Promise<void>;
+}
+
+export interface IntegrationStore extends IntegrationOperationWriter {
   registerPrivateSceneVersion(version: PrivateSceneVersion): Promise<PrivateSceneVersion | null>;
   getPrivateSceneVersion(tenantId: string, versionId: string): Promise<PrivateSceneVersion | null>;
   publishPrivateScene(roomId: string, versionId: string, expectedPublishedVersionId: string | null, operationId: string): Promise<boolean>;
@@ -383,10 +391,6 @@ export interface IntegrationStore {
   upsertIntegrationTenant(input: { tenantId: string; managedBy: string; displayName: string }): Promise<IntegrationTenantRecord | "tenant_mismatch">;
   createManagedRoom(input: Partial<RoomRecord>, managed: ManagedRoomCreateInput): Promise<RoomRecord>;
   updateManagedRoomAccess(roomId: string, expectedRevision: number, patch: ManagedRoomAccessPatch, operationId: string): Promise<RoomRecord | "revision_mismatch" | "room_closed" | null>;
-  beginIntegrationOperation(input: IntegrationOperationStart): Promise<{ created: boolean; operation: IntegrationOperationRecord }>;
-  claimIntegrationOperation(operationId: string, leaseSeconds: number): Promise<IntegrationOperationRecord | null>;
-  completeIntegrationOperation(operationId: string, outcome: IntegrationOperationOutcome): Promise<IntegrationOperationRecord | null>;
-  releaseIntegrationOperation(operationId: string): Promise<void>;
   getIntegrationOperation(principal: string, operationId: string): Promise<IntegrationOperationRecord | null>;
   findIntegrationOperation(principal: string, idempotencyKey: string): Promise<IntegrationOperationRecord | null>;
   recordIntegrationAssertion(principal: string, jti: string, expiresAt: string): Promise<boolean>;
@@ -394,7 +398,7 @@ export interface IntegrationStore {
   issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantIssueResult>;
   getManagedRoomGrant(grantId: string): Promise<ManagedRoomGrantRecord | null>;
   revokeManagedRoomGrant(grantId: string, reason: string | null, operationId: string): Promise<ManagedRoomGrantRecord | null>;
-  consumeManagedRoomGrant(roomId: string, codeHash: string): Promise<ManagedRoomGrantConsumeResult>;
+  consumeManagedRoomGrant(roomId: string, codeHash: string, administratorCodeHash?: string): Promise<ManagedRoomGrantConsumeResult>;
   releaseManagedRoomGrantUse(grantId: string): Promise<void>;
   recordManagedRoomGrantIdentity(grantId: string, identityId: string): Promise<void>;
   listManagedRoomGrantIdentities(grantId: string): Promise<string[]>;
@@ -517,6 +521,8 @@ export interface Storage extends IntegrationStore {
   readonly roomPlugins: import("./plugins/contracts.js").RoomPluginStorage;
   readonly roomPluginAccess: import("./plugins/access-contracts.js").RoomPluginAccessFactory;
   readonly roomIdentities: import("./identity/contracts.js").RoomIdentityStorage;
+  readonly roomAdministrators: import("./identity/room-administrators.js").RoomAdministratorStorage;
+  readonly managedRoomAdministrators?: import("./storage-managed-room-administrators.js").ManagedRoomAdministratorStorage;
   readonly identityProtocol: import("./identity/protocol.js").IdentityProtocolPolicy;
   /** Synchronous response release only: no arbitrary DB/network callback or retained facade. */
   releasePersonalRoomOwnerResponse(proof: import("@vrata/shared-types/identity-credential").RoomIdentityCredential,

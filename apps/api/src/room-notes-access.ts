@@ -15,7 +15,7 @@ export interface RoomNotesAccessContext {
     "notesCreatedTotal" | "notesSavedTotal" | "notesSaveFailuresTotal" | "notesPermissionDeniedTotal" |
     "notesVersionsCreatedTotal" | "notesRestoresTotal" | "notesExportsTotal" | "notesExportDeniedTotal"
   >;
-  resolveControlPlaneActor(request: IncomingMessage):
+  resolveControlPlaneActor(request: IncomingMessage, delegatedPermission?: RoomPermission):
     | { ok: true; actor: ControlPlaneActor }
     | { ok: false; statusCode: 401; reason: string };
   getRequestId(request: IncomingMessage): string;
@@ -98,7 +98,7 @@ export function createRoomNotesAccess(context: RoomNotesAccessContext) {
     response: ServerResponse,
     input: { room: RoomRecord; scope: RoomNoteScope; permission: "notes.view" | "notes.edit"; action: Parameters<typeof writeRoomNotesAudit>[0]["action"] }
   ): ControlPlaneActor | null {
-    const actorResult = resolveControlPlaneActor(request);
+    const actorResult = resolveControlPlaneActor(request, input.scope === "shared" ? input.permission : undefined);
     if (!actorResult.ok) {
       metrics.notesPermissionDeniedTotal += 1;
       writeRoomNotesAudit({ request, action: input.action, roomId: input.room.roomId, scope: input.scope, result: "denied", reason: actorResult.reason });
@@ -120,7 +120,7 @@ export function createRoomNotesAccess(context: RoomNotesAccessContext) {
     if (isRoomDisabled(input.room) && actor.actorType !== "admin-token") {
       return deny("room_disabled");
     }
-    if (!hasRoomPermission(noteActorPermissions(actor), input.permission)) {
+    if (!actor.roomAdministratorAssignmentId && !hasRoomPermission(noteActorPermissions(actor), input.permission)) {
       return deny("permission_denied");
     }
 

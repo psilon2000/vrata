@@ -1,3 +1,5 @@
+import { SCREEN_SHARE_OBJECT_TYPE, type MediaObjectInstance } from "@vrata/shared-types";
+
 export type MediaRoomIdleAction = "schedule-disconnect" | "keep-room" | "ignore-stale-room";
 export type PassiveMediaOwnershipEvent = "startup-requested" | "startup-succeeded" | "startup-failed";
 
@@ -11,53 +13,79 @@ export interface MediaRoomIdleScheduler<Room> {
   reconcile(room: Room, action: MediaRoomIdleAction, onDeadline: () => void): void;
 }
 
-export interface DeferredMediaStopQueue {
-  enqueue(objectId: string, surfaceId: string): void;
-  clear(): void;
-  size(): number;
-  flush(options: {
-    canSend: boolean;
-    isStillActive: (objectId: string, surfaceId: string) => boolean;
-    send: (objectId: string, surfaceId: string) => Promise<boolean>;
-  }): Promise<void>;
-}
+export function createDeferredMediaStopQueue(options: {
+  session(): string | null;
+  connection(): string;
+  connected(): boolean;
+  participantId(): string;
+  activeObject(surfaceId: string): MediaObjectInstance | null;
+  hasStopAuthority(object: MediaObjectInstance): boolean;
+  revisionSupported(): boolean;
+  send(objectId: string, surfaceId: string, revision?: number): Promise<"done" | "retry">;
+  scheduleRetry(callback: () => void): void;
+}) {
+  type Stop = { surfaceId: string; session: string; inFlight: boolean; retried: boolean; lastConnection?: string; requireRevision: boolean };
+  const pending = new Map<string, Stop>();
 
-export function createDeferredMediaStopQueue(): DeferredMediaStopQueue {
-  const pending = new Map<string, string>();
-  const inFlight = new Set<string>();
+  function scheduleRetry(objectId: string, stop: Stop, connection: string): void {
+    if (stop.retried) return;
+    stop.retried = true;
+    options.scheduleRetry(() => {
+      if (options.connection() === connection && pending.get(objectId) === stop) void send(objectId, stop, true);
+    });
+  }
+
+  async function send(objectId: string, stop: Stop, retry = false): Promise<void> {
+    if (options.session() !== stop.session) {
+      pending.delete(objectId);
+      return;
+    }
+    const connection = options.connection();
+    if (!options.connected() || stop.inFlight || (!retry && stop.lastConnection === connection)) return;
+    const { surfaceId } = stop;
+    const object = options.activeObject(surfaceId);
+    const revisionSupported = options.revisionSupported();
+    // The surface can still point to a failed publication until the addressed stop succeeds.
+    if (!object || object.objectId !== objectId || object.surfaceId !== surfaceId
+      || object.type !== SCREEN_SHARE_OBJECT_TYPE || object.ownerParticipantId !== options.participantId()
+      || !options.hasStopAuthority(object) || (stop.requireRevision && !revisionSupported)) {
+      pending.delete(objectId);
+      return;
+    }
+
+    stop.inFlight = true;
+    stop.lastConnection = connection;
+    let result: "done" | "retry";
+    try {
+      result = await options.send(objectId, surfaceId, revisionSupported ? object.revision : undefined);
+    } catch {
+      result = "retry";
+    } finally {
+      stop.inFlight = false;
+    }
+    if (pending.get(objectId) !== stop) return;
+    if (result === "done") pending.delete(objectId);
+    else if (options.connection() === connection) scheduleRetry(objectId, stop, connection);
+    else await send(objectId, stop); // A reconnect snapshot may have arrived while this send was pending.
+  }
+
   return {
-    enqueue(objectId, surfaceId): void {
-      pending.set(objectId, surfaceId);
-    },
-    clear(): void {
-      pending.clear();
-    },
-    size(): number {
-      return pending.size;
-    },
-    async flush(options): Promise<void> {
-      if (!options.canSend) {
-        return;
+    enqueue(objectId: string, surfaceId: string, { failedConnection, requireRevision = false }: {
+      failedConnection?: string; requireRevision?: boolean;
+    } = {}): void {
+      const session = options.session();
+      if (!session || pending.has(objectId)) return;
+      const stop: Stop = { surfaceId, session, inFlight: false, retried: false,
+        lastConnection: failedConnection, requireRevision };
+      pending.set(objectId, stop);
+      if (failedConnection !== undefined && options.connection() === failedConnection) {
+        scheduleRetry(objectId, stop, failedConnection);
       }
-      await Promise.all(Array.from(pending.entries()).map(async ([objectId, surfaceId]) => {
-        if (!options.isStillActive(objectId, surfaceId)) {
-          pending.delete(objectId);
-          return;
-        }
-        if (inFlight.has(objectId)) {
-          return;
-        }
-        inFlight.add(objectId);
-        try {
-          if (await options.send(objectId, surfaceId)) {
-            pending.delete(objectId);
-          }
-        } catch {
-          // Keep the stop intent for the next room-state reconnect.
-        } finally {
-          inFlight.delete(objectId);
-        }
-      }));
+    },
+    clear: () => pending.clear(),
+    size: () => pending.size,
+    async flush(): Promise<void> {
+      await Promise.all(Array.from(pending, ([objectId, stop]) => send(objectId, stop)));
     }
   };
 }

@@ -1,11 +1,10 @@
 import type { ParticipantInfo, ParticipantPermission, RoomServiceClient } from "livekit-server-sdk";
 import { createHash } from "node:crypto";
-import type { UserMediaBinding } from "@vrata/shared-types";
 import type { RoomScreenSourceAuthority } from "./identity/contracts.js";
 import { parseMediaRoomName, type ParsedMediaRoom } from "./managed-media-names.js";
 import { validId } from "./identity/authority.js";
 import type { MediaBoundary } from "./identity/protocol.js";
-import { mustEvictExecutorMedia, mustEvictUserMedia, screenSourceLowering, screenSourcesRetired, verifiedSourcePeer } from "./media-source-permissions.js";
+import { mayPublishScreen, mustEvictExecutorMedia, mustEvictUserMedia, screenSourceLowering, screenSourcesRetired, verifiedSourcePeer, type MediaSourceBinding } from "./media-source-permissions.js";
 
 /** 3: eviction also checks the selected identity lineage (revocation, absence, codec-3 epoch) and the room generation.
  * 4: remote-browser executor connections are retired in missing, ended and retired-generation native rooms.
@@ -35,7 +34,7 @@ type NativeRooms = Pick<RoomServiceClient, "listRooms" | "listParticipants" | "r
 };
 type Context = MediaBoundary & { prefix: string; native: NativeRooms };
 type Observation = { fingerprint: string; atMs: number; nativeRoom: "present" | "absent" };
-type Peer = { info: ParticipantInfo; binding: UserMediaBinding | null };
+type Peer = { info: ParticipantInfo; binding: MediaSourceBinding | null };
 /** `retiredNamespace`: the room belongs to a namespace this database owned and retired; nothing in it is current. */
 type OwnedMediaRoom = ParsedMediaRoom & { readonly name: string; readonly retiredNamespace: boolean };
 
@@ -43,7 +42,7 @@ const boundaryKey = (boundary: MediaBoundary) => `${boundary.codec}:${boundary.n
 const version = (value: MediaScreenAuthority) => ({ authorityRevision: value.authority?.revision ?? null,
   roomActive: value.authority?.roomActive ?? false });
 const authorityFingerprint = (boundary: string, value: MediaScreenAuthority) => JSON.stringify([boundary, value.tenantId,
-  version(value), value.authority?.publisherParticipantIds ?? [],
+  version(value), value.authority?.publisherParticipantIds ?? [], value.authority?.screenAdministratorAssignments ?? null,
   createHash("sha256").update(JSON.stringify(value.authority?.removedParticipantIds ?? [])).digest("hex"),
   value.authority?.mediaIncarnation ?? null, value.accessEpoch ?? null]);
 const fingerprint = (boundary: string, value: MediaScreenAuthority) => JSON.stringify([
@@ -142,7 +141,7 @@ export function createMediaScreenReconciler(input: {
     if (CURRENT_EXECUTOR_REASONS.has(answer.reason)) return "keep";
     return TERMINAL_EXECUTOR_REASONS.has(answer.reason) ? "evict" : "unknown";
   }
-  async function verify(room: OwnedMediaRoom, peer: ParticipantInfo): Promise<UserMediaBinding | null> {
+  async function verify(room: OwnedMediaRoom, peer: ParticipantInfo): Promise<MediaSourceBinding | null> {
     const binding = await verifiedSourcePeer(room.name, peer);
     // A room name fixes its codec; a binding of the other codec is unverified here.
     return binding && (binding.epoch !== undefined) === (room.codec === 3) ? binding : null;
@@ -228,7 +227,7 @@ export function createMediaScreenReconciler(input: {
           continue;
         }
         if (binding.scope === "m") continue;
-        if (desired.authority?.roomActive && desired.authority.publisherParticipantIds.includes(binding.participantId)) continue;
+        if (mayPublishScreen(desired.authority, binding)) continue;
         // Check immediately before writing as an availability optimization, not a SID/revision CAS.
         if (!screenSourcesRetired(peer, binding.scope)) {
           if (!await recheck()) { complete = false; break; }
@@ -282,7 +281,7 @@ export function createMediaScreenReconciler(input: {
       for (const { info: current, binding } of after) {
         if (!binding) continue;
         if (mustEvictUserMedia(fresh.authority, binding)) { complete = false; continue; }
-        if (binding.scope === "m" || fresh.authority?.roomActive && fresh.authority.publisherParticipantIds.includes(binding.participantId)) continue;
+        if (binding.scope === "m" || mayPublishScreen(fresh.authority, binding)) continue;
         if (current.sid !== originalSids.get(current.identity) || !screenSourcesRetired(current, binding.scope)) complete = false;
       }
       if (complete && fingerprint(bk, fresh) === key) {

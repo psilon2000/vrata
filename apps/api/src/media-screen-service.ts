@@ -24,11 +24,18 @@ export async function readExecutorAuthority(env: NodeJS.ProcessEnv, headers: Rec
 }
 
 /** Both room lifecycle and its publisher identities come from one read-only storage snapshot. */
-export async function readMediaScreenAuthority(storage: Storage, roomId: string, participantIds?: readonly string[]): Promise<MediaScreenAuthority> {
+export async function readMediaScreenAuthority(storage: Storage, roomId: string, participantIds?: readonly string[],
+  delegatedScreenSharing = true): Promise<MediaScreenAuthority> {
   const room = await storage.getRoom(roomId);
   if (!room) return { tenantId: null, authority: null, accessEpoch: null };
   // A portal-managed room has one native room per access epoch; any other epoch is a retired generation.
-  return { tenantId: room.tenantId, authority: await storage.roomIdentities.screenSourceAuthority(room, participantIds),
+  let authority = await storage.roomIdentities.screenSourceAuthority(room, participantIds);
+  if (authority && !delegatedScreenSharing) {
+    const participants = authority.participants && Object.fromEntries(Object.entries(authority.participants)
+      .map(([id, state]) => [id, state.roomAdministratorAdmission ? { ...state, active: false } : state]));
+    authority = { ...authority, screenAdministratorAssignments: undefined, participants };
+  }
+  return { tenantId: room.tenantId, authority,
     accessEpoch: room.managed?.accessEpoch ?? null };
 }
 
@@ -40,6 +47,8 @@ export function createMediaScreenService(storagePromise: Promise<Storage>, optio
   internalHeaders?: () => Record<string, string>;
 } = {}) {
   const env = options.env ?? process.env;
+  const readAuthority = async (roomId: string, participantIds?: readonly string[]) =>
+    readMediaScreenAuthority(await storagePromise, roomId, participantIds, env.VRATA_DELEGATED_SCREEN_SHARING !== "false");
   let native: RoomServiceClient | null = null;
   const reconciler = createMediaScreenReconciler({
     async context() {
@@ -59,7 +68,7 @@ export function createMediaScreenService(storagePromise: Promise<Storage>, optio
       }
       return { ...boundary, prefix: env.LIVEKIT_ROOM_PREFIX ?? "vrata-", native };
     },
-    authority: async (roomId, participantIds) => readMediaScreenAuthority(await storagePromise, roomId, participantIds),
+    authority: readAuthority,
     ...(options.internalHeaders ? { executorAuthority: (roomId: string, executor: { objectId: string; instanceId: string }) =>
       readExecutorAuthority(env, options.internalHeaders!(), roomId, executor) } : {}),
     event: options.event
@@ -67,10 +76,11 @@ export function createMediaScreenService(storagePromise: Promise<Storage>, optio
   return {
     start: reconciler.start,
     stop: reconciler.stop,
+    invalidate: reconciler.invalidate,
     async status(roomId: string, expectedRevision: number): Promise<MediaScreenReconciliationStatus> {
       try {
         const storage = await storagePromise;
-        const desired = await readMediaScreenAuthority(storage, roomId), boundary = await storage.identityProtocol.mediaBoundary();
+        const desired = await readAuthority(roomId), boundary = await storage.identityProtocol.mediaBoundary();
         const status = reconciler.status(roomId, desired, boundary);
         return status.desiredVersion.authorityRevision === expectedRevision ? status
           : { ...status, state: status.state === "unavailable" ? "unavailable" : "pending", observedAtMs: null, nativeRoom: "unknown" };

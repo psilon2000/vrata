@@ -94,7 +94,9 @@ export function createRoomIdentityService(storage: RoomIdentityStorage, secret: 
       const sessionId = randomUUID();
       const signAtSeconds = Math.floor(nowMs / 1000), lifetimeSeconds = sessionLifetime(signAtSeconds);
       return { identity: current.identity, authority: current.authority, role: current.role, permissions: current.permissions,
-        isOwner: current.isOwner, sessionId, expiresInSeconds: lifetimeSeconds, expiresAtSeconds: signAtSeconds + lifetimeSeconds,
+        isOwner: current.isOwner, roomAdministratorAssignmentId: current.roomAdministratorAssignmentId,
+        roomAdministratorRevision: current.roomAdministratorRevision,
+        sessionId, expiresInSeconds: lifetimeSeconds, expiresAtSeconds: signAtSeconds + lifetimeSeconds,
         sessionToken: sessionCodec.sign(current.identity, { nowSeconds: signAtSeconds, lifetimeSeconds, sessionId }) };
     },
     async resolveSession(sessionToken: unknown, scope: RoomIdentityScope) {

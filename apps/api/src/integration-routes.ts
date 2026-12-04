@@ -7,7 +7,7 @@ import { DEFAULT_PRIVATE_ROOM_MEDIA_MODES, isRoomMediaModes } from "@vrata/share
 import { loadDemoPolicies, type DemoPolicy } from "./demo-policies.js";
 import { isPortalManagedDeployment } from "./feature-flags.js";
 import { json } from "./http-responses.js";
-import { INTEGRATION_CONTRACT, loadIntegrationKeyring, verifyIntegrationAssertion, type IntegrationPrincipal, type IntegrationScope } from "./integration-auth.js";
+import { INTEGRATION_CONTRACT, SUBJECT_PATTERN, loadIntegrationKeyring, verifyIntegrationAssertion, type IntegrationPrincipal, type IntegrationScope } from "./integration-auth.js";
 import { parseBody, readRequestBuffer } from "./request-body.js";
 import { preparePrivateScene, privateSceneApproval, privateSceneHash, privateSceneStore } from "./private-scene-release.js";
 import { completeGrantRevocation } from "./grant-revocation.js";
@@ -15,12 +15,14 @@ import { createGrantCode, grantCodeHash, grantEntryUrl } from "./room-grants.js"
 import { RETURN_CONTEXT_ID_PATTERN, RETURN_CONTEXT_KINDS } from "./return-targets.js";
 import { resolveRoomTemplateCreate, templateInputError } from "./room-template-policy.js";
 import { stableJson, templateVersionContentHash } from "./storage-room-records.js";
+import type { IntegrationOperationWriter } from "./storage-contracts.js";
+import type { ManagedRoomAdministratorMutation } from "./storage-managed-room-administrators.js";
+import { managedRoomAdministratorKey } from "./managed-room-administrator-key.js";
 import type { IntegrationErrorObject, IntegrationOperationRecord, ManagedRoomAccessPatch, ManagedRoomBlockReason, ManagedRoomGrantRecord, ManagedRoomGrantRole, RoomRecord, Storage } from "./storage.js";
 import { isRemoteBrowserUrlPolicy } from "./room-browser-url-policy.js";
 import { isPrivateRoomGuestAccess, privateRoomGuestAccessApproved } from "./private-room-guest-access.js";
 
 const TENANT_ID_PATTERN = /^pt_[0-9A-HJKMNP-TV-Z]{26}$/;
-const SUBJECT_PATTERN = /^acct_[0-9A-HJKMNP-TV-Z]{26}$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 const SEMVER_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+$/;
@@ -28,6 +30,7 @@ const TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+
 const REFERENCE_TEMPLATE_IDS = ["meeting-room-basic", "presentation-room-basic", "personal-room-basic"];
 const ROOM_KINDS = ["reference", "demo-instance", "custom", "preview"];
 const MAX_ACCESS_HORIZON_MS = 10 * 366 * 24 * 60 * 60 * 1000;
+const PRIVATE_GUEST_INVITE_LIFETIME_MS = 3_600_000;
 const MAX_GRACE_SECONDS = 86_400;
 // Clock skew allowed between the portal choosing accessUntil and the platform checking the demo lifetime.
 const DEMO_LIFETIME_SKEW_MS = 60_000;
@@ -37,7 +40,8 @@ const OPERATION_LEASE_SECONDS = 30;
 
 type ErrorCode = "invalid_request" | "unauthenticated" | "forbidden_scope" | "tenant_mismatch" | "room_not_found" | "idempotency_key_reused"
   | "idempotency_in_progress" | "revision_mismatch" | "template_not_allowed" | "dependency_unavailable"
-  | "room_closed" | "access_expired" | "room_paused" | "grant_invalid" | "bundle_version_conflict" | "published_version_mismatch";
+  | "room_closed" | "access_expired" | "room_paused" | "grant_invalid" | "bundle_version_conflict" | "published_version_mismatch"
+  | "room_administrator_forbidden" | "room_administrator_assignment_not_found" | "guest_access_denied";
 
 const STATUS_BY_CODE: Record<ErrorCode, number> = {
   invalid_request: 400,
@@ -55,7 +59,10 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   room_paused: 423,
   grant_invalid: 404,
   bundle_version_conflict: 409,
-  published_version_mismatch: 412
+  published_version_mismatch: 412,
+  room_administrator_forbidden: 403,
+  room_administrator_assignment_not_found: 404,
+  guest_access_denied: 403
 };
 
 class IntegrationRequestError extends Error {
@@ -72,6 +79,23 @@ interface ExecutionResult {
   firstBody?: unknown;
   revision?: number;
   error?: IntegrationErrorObject;
+}
+
+interface OperationInput {
+  principal: IntegrationPrincipal;
+  idempotencyKey: string;
+  kind: string;
+  requestHash: string;
+  resourceType: string;
+  resourceId: string;
+  requestId: string;
+}
+
+interface OperationReply {
+  status: number;
+  body: unknown;
+  replayed?: boolean;
+  event?: Record<string, unknown>;
 }
 
 export interface IntegrationRoutesContext {
@@ -299,6 +323,44 @@ function parseClose(body: unknown): { expectedRevision: number; reason: string |
   return { expectedRevision: body.expectedRevision, reason: parseReason(body.reason) };
 }
 
+function parseRosterMutation(body: unknown, assignmentId: string | null): ManagedRoomAdministratorMutation {
+  if (!isPlainObject(body)) throw new IntegrationRequestError("invalid_request", "Request body must be a JSON object");
+  assertOnlyKeys(body, assignmentId === null ? ["subject", "expectedRevision"] : ["expectedRevision"]);
+  const { expectedRevision, subject } = body;
+  if (typeof expectedRevision !== "number" || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+    throw new IntegrationRequestError("invalid_request", "expectedRevision must be a non-negative integer");
+  }
+  if (assignmentId !== null) {
+    if (!UUID_PATTERN.test(assignmentId)) throw new IntegrationRequestError("invalid_request", "assignmentId must be a UUID");
+    return { type: "revoke", assignmentId, expectedRevision };
+  }
+  if (typeof subject !== "string" || !SUBJECT_PATTERN.test(subject)) {
+    throw new IntegrationRequestError("invalid_request", "subject must be an account subject");
+  }
+  return { type: "assign", subject, expectedRevision };
+}
+
+function parseAdministrationMutation(body: unknown, action: "settings" | "guest-invites") {
+  if (!isPlainObject(body)) throw new IntegrationRequestError("invalid_request", "Request body must be a JSON object");
+  const { expectedAssignmentId, guestAccess, expectedRevision, expectedRoomRevision } = body;
+  if (expectedAssignmentId !== undefined && (typeof expectedAssignmentId !== "string" || !UUID_PATTERN.test(expectedAssignmentId))) {
+    throw new IntegrationRequestError("invalid_request", "expectedAssignmentId must be a UUID");
+  }
+  const assignment = { expectedAssignmentId: expectedAssignmentId ?? null };
+  if (action === "settings") {
+    assertOnlyKeys(body, ["expectedAssignmentId", "expectedRevision", "guestAccess"]);
+    if (typeof expectedRevision !== "number" || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+      throw new IntegrationRequestError("invalid_request", "expectedRevision must be a non-negative integer");
+    }
+    if (!isPrivateRoomGuestAccess(guestAccess)) throw new IntegrationRequestError("invalid_request", "guestAccess must be owner, invite or public");
+    return { type: action, ...assignment, expectedRevision, guestAccess } as const;
+  }
+  assertOnlyKeys(body, ["expectedAssignmentId", "expectedRoomRevision", "expiresAt", "returnContext"]);
+  if (typeof expectedRoomRevision !== "number") throw new IntegrationRequestError("invalid_request", "expectedRoomRevision must be a non-negative integer");
+  const grant = parseGrantIssue({ role: "guest", purpose: "invite", expectedRoomRevision, expiresAt: body.expiresAt, returnContext: body.returnContext });
+  return { type: action, ...assignment, expectedRoomRevision, expiresAt: grant.expiresAt, returnContext: grant.returnContext } as const;
+}
+
 function parseReason(value: unknown): string | null {
   if (value === undefined) return null;
   if (typeof value !== "string" || value.length > 200) throw new IntegrationRequestError("invalid_request", "reason must have at most 200 characters");
@@ -402,12 +464,11 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
 
   // Runs a mutation once per (principal, Idempotency-Key): a replay returns the stored response,
   // and a retry after a crash re-enters the same operation with the same pre-assigned resource id.
-  async function runOperation(
-    response: ServerResponse,
-    storage: Storage,
-    input: { principal: IntegrationPrincipal; idempotencyKey: string; kind: string; requestHash: string; resourceType: string; resourceId: string; requestId: string },
+  async function executeOperation(
+    storage: IntegrationOperationWriter,
+    input: OperationInput,
     execute: (operation: IntegrationOperationRecord) => Promise<ExecutionResult>
-  ): Promise<void> {
+  ): Promise<OperationReply> {
     const begun = await storage.beginIntegrationOperation({
       operationId: randomUUID(),
       principal: input.principal.principal,
@@ -422,8 +483,7 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
     if (!begun.created) {
       if (operation.requestHash !== input.requestHash) throw new IntegrationRequestError("idempotency_key_reused", "Idempotency-Key was used with another request", 409, { operationId: operation.operationId });
       if (operation.state !== "running") {
-        response.setHeader("idempotency-replayed", "true");
-        return json(response, operation.responseStatus ?? 200, operation.responseBody);
+        return { status: operation.responseStatus ?? 200, body: operation.responseBody, replayed: true };
       }
       const claimed = await storage.claimIntegrationOperation(operation.operationId, leaseSeconds);
       if (!claimed) throw new IntegrationRequestError("idempotency_in_progress", "Operation is in progress", 409, { operationId: operation.operationId }, true);
@@ -453,8 +513,224 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
       await storage.releaseIntegrationOperation(operation.operationId).catch(() => undefined);
       throw error;
     }
-    context.logEvent({ service: "api", event: "integration_operation", requestId: input.requestId, principal: input.principal.principal, kind: input.kind, operationId: operation.operationId, resourceId: input.resourceId, status: result.status, code: result.error?.code });
-    json(response, result.status, result.firstBody ?? result.body);
+    return {
+      status: result.status, body: result.firstBody ?? result.body,
+      event: { service: "api", event: "integration_operation", requestId: input.requestId,
+        principal: input.principal.principal, kind: input.kind, operationId: operation.operationId,
+        resourceId: input.resourceId, status: result.status, code: result.error?.code }
+    };
+  }
+
+  function sendOperationReply(response: ServerResponse, reply: OperationReply): void {
+    if (reply.replayed) response.setHeader("idempotency-replayed", "true");
+    if (reply.event) context.logEvent(reply.event);
+    json(response, reply.status, reply.body);
+  }
+
+  async function runOperation(
+    response: ServerResponse,
+    storage: IntegrationOperationWriter,
+    input: OperationInput,
+    execute: (operation: IntegrationOperationRecord) => Promise<ExecutionResult>
+  ): Promise<void> {
+    sendOperationReply(response, await executeOperation(storage, input, execute));
+  }
+
+  async function manageRoomAdministrators(
+    request: IncomingMessage, response: ServerResponse, storage: Storage, principal: IntegrationPrincipal,
+    route: { tenantId: string; roomId: string; assignmentId: string | null; path: string; write: boolean }, requestId: string
+  ): Promise<void> {
+    const { tenantId, roomId, assignmentId, write } = route;
+    const accountSubject = principal.accountSubject;
+    if (!accountSubject) throw new IntegrationRequestError("unauthenticated", "A signed account subject is required");
+    if (!UUID_PATTERN.test(roomId)) throw new IntegrationRequestError("invalid_request", "roomId must be a UUID");
+    await requireTenant(storage, principal, tenantId);
+    const administrators = storage.managedRoomAdministrators;
+    if (!administrators) throw new IntegrationRequestError("dependency_unavailable", "Room administrator storage is unavailable");
+
+    const mutation = write ? {
+      idempotencyKey: requireIdempotencyKey(request),
+      command: parseRosterMutation(await readJsonBody(request), assignmentId)
+    } : null;
+    const scope = { tenantId, roomId, principal: principal.principal, accountSubject };
+    const result = await administrators.withOwnerRoster<OperationReply>(scope, mutation?.command ?? { type: "list" }, async roster => {
+      if (mutation === null) {
+        const rosterResult = await roster.execute();
+        if (rosterResult.type !== "list") throw new Error("unexpected_room_administrator_result");
+        return { status: 200, body: { revision: rosterResult.revision, items: rosterResult.items } };
+      }
+      const { idempotencyKey, command } = mutation;
+      return executeOperation(roster.operations, {
+        principal, idempotencyKey, kind: `room.administrator.${command.type}`,
+        requestHash: integrationRequestHash("POST", route.path, { accountSubject, command }),
+        resourceType: "room", resourceId: roomId, requestId
+      }, async () => {
+        const result = await roster.execute();
+        switch (result.type) {
+          case "assign":
+            return { status: result.created ? 201 : 200, revision: result.revision, body: { assignment: result.assignment, revision: result.revision } };
+          case "revoke":
+            return { status: 200, revision: result.revision, body: { assignmentId: result.assignmentId, revokedAt: result.revokedAt, revision: result.revision } };
+          case "revision_mismatch":
+            throw new IntegrationRequestError("revision_mismatch", "Room administrator roster changed", 409, { currentRevision: result.revision });
+          case "room_administrator_assignment_not_found":
+            throw new IntegrationRequestError(result.type, "Room administrator assignment not found");
+          default:
+            throw new Error("unexpected_room_administrator_result");
+        }
+      });
+    });
+    if (result === "room_not_found") throw new IntegrationRequestError(result, "Room not found");
+    if (result === "room_administrator_forbidden") throw new IntegrationRequestError(result, "Room owner is required");
+    if (mutation?.command.type === "revoke" && result.value.status === 200) context.accessChanged?.(roomId);
+    sendOperationReply(response, result.value);
+  }
+
+  async function issueRoomAdministratorEntry(request: IncomingMessage, response: ServerResponse, storage: Storage,
+    principal: IntegrationPrincipal, tenantId: string, roomId: string, path: string, requestId: string): Promise<void> {
+    const accountSubject = principal.accountSubject;
+    if (!accountSubject) throw new IntegrationRequestError("unauthenticated", "A signed account subject is required");
+    if (!UUID_PATTERN.test(roomId)) throw new IntegrationRequestError("invalid_request", "roomId must be a UUID");
+    await requireTenant(storage, principal, tenantId);
+    const administrators = storage.managedRoomAdministrators;
+    const secret = context.stateSecret?.();
+    const runtimeBaseUrl = process.env.RUNTIME_BASE_URL;
+    if (!administrators || !secret || !grantEntryUrl(runtimeBaseUrl, roomId, "probe") || await storage.identityProtocol.minimum() < 2) {
+      throw new IntegrationRequestError("dependency_unavailable", "Administrator entry issuing is not available", 503, undefined, true);
+    }
+    const idempotencyKey = requireIdempotencyKey(request);
+    const body = await readJsonBody(request);
+    if (!isPlainObject(body)) throw new IntegrationRequestError("invalid_request", "Request body must be a JSON object");
+    assertOnlyKeys(body, ["expectedAssignmentId", "expiresAt", "returnContext"]);
+    const { expectedAssignmentId } = body;
+    if (typeof expectedAssignmentId !== "string" || !UUID_PATTERN.test(expectedAssignmentId)) {
+      throw new IntegrationRequestError("invalid_request", "expectedAssignmentId must be a UUID");
+    }
+    const parsed = parseGrantIssue({ role: "member", purpose: "visit", subject: accountSubject,
+      expiresAt: body.expiresAt, returnContext: body.returnContext });
+    const scope = { tenantId, roomId, accountSubject, principal: principal.principal };
+    const result = await administrators.withEntryAssignment(scope,
+      expectedAssignmentId, entry => executeOperation(entry.operations, {
+        principal, idempotencyKey, kind: "room.administrator.entry", requestHash: integrationRequestHash("POST", path, { accountSubject, body }),
+        resourceType: "grant", resourceId: randomUUID(), requestId
+      }, async operation => {
+        const now = Date.now();
+        const expiry = parsed.expiresAt ? Date.parse(parsed.expiresAt) : now + MAX_ACCESS_HORIZON_MS;
+        if (expiry <= now) throw new IntegrationRequestError("invalid_request", "expiresAt must be in the future");
+        const code = createGrantCode();
+        const issued = await entry.issue({ grantId: operation.resourceId!, expiresAt: new Date(expiry).toISOString(),
+          codeHash: grantCodeHash(managedRoomAdministratorKey(secret), code), returnContext: parsed.returnContext, operationId: operation.operationId });
+        if (!issued) throw new IntegrationRequestError("room_not_found", "Room not found");
+        if (issued === "guest_access_denied") throw new Error("unexpected_administrator_entry_denial");
+        if (typeof issued === "string") throw blockError(issued);
+        const metadata = serializeManagedGrant(issued);
+        return { status: 201, revision: issued.revision, body: metadata,
+          firstBody: { ...metadata, entryUrl: grantEntryUrl(runtimeBaseUrl, roomId, code)! } };
+      }));
+    if (result === "room_not_found") throw new IntegrationRequestError(result, "Room not found");
+    if (result === "scene_not_published") throw new IntegrationRequestError("invalid_request", "The assigned version has not been published");
+    if (result === "room_administrator_forbidden") throw new IntegrationRequestError(result, "An active room administrator assignment is required");
+    const released = await administrators.withAdministration(scope, { expectedAssignmentId }, async () => {
+      sendOperationReply(response, result.value);
+    });
+    if (released === "room_not_found") throw new IntegrationRequestError(released, "Room not found");
+    if (released === "room_administrator_forbidden") throw new IntegrationRequestError(released, "An active room administrator assignment is required");
+  }
+
+  async function roomAdministratorCapability(response: ServerResponse, storage: Storage, principal: IntegrationPrincipal,
+    tenantId: string, roomId: string): Promise<void> {
+    await requireTenant(storage, principal, tenantId);
+    const room = await requireRoom(storage, principal, tenantId, roomId);
+    if (room.managed?.kind !== "custom" || !room.managed.ownerSubject) {
+      throw new IntegrationRequestError("room_not_found", "Room not found");
+    }
+    if (!storage.managedRoomAdministrators || !context.stateSecret?.()
+        || !grantEntryUrl(process.env.RUNTIME_BASE_URL, roomId, "probe") || await storage.identityProtocol.minimum() < 2) {
+      throw new IntegrationRequestError("dependency_unavailable", "Room administration is not available", 503, undefined, true);
+    }
+    json(response, 200, { contract: "room-administrator-v1" });
+  }
+
+  async function roomAdministration(request: IncomingMessage, response: ServerResponse, storage: Storage, principal: IntegrationPrincipal,
+    route: { tenantId: string; roomId: string; path: string; method: string; action: "settings" | "guest-invites" | null },
+    requestId: string): Promise<void> {
+    const { tenantId, roomId, path, method, action } = route;
+    const accountSubject = principal.accountSubject;
+    if (!accountSubject) throw new IntegrationRequestError("unauthenticated", "A signed account subject is required");
+    if (!UUID_PATTERN.test(roomId)) throw new IntegrationRequestError("invalid_request", "roomId must be a UUID");
+    await requireTenant(storage, principal, tenantId);
+    const administrators = storage.managedRoomAdministrators;
+    if (!administrators) throw new IntegrationRequestError("dependency_unavailable", "Room administrator storage is unavailable");
+    const scope = { tenantId, roomId, accountSubject, principal: principal.principal };
+
+    const body = action ? await readJsonBody(request) : null;
+    const mutation = action ? { key: requireIdempotencyKey(request), command: parseAdministrationMutation(body, action) } : null;
+    const options = mutation ? { write: true, expectedAssignmentId: mutation.command.expectedAssignmentId } : {};
+    const result = await administrators.withAdministration<OperationReply | null>(scope, options, async administration => {
+      const { room, assignmentId, operations } = administration;
+      const revision = room.managed!.revision;
+      if (!mutation) {
+        sendOperationReply(response, { status: 200, body: {
+          roomId, access: assignmentId === null ? "owner" : "administrator", assignmentId,
+          settings: { revision, ...(privateRoomGuestAccessApproved(room) ? { guestAccess: room.managed!.guestAccess ?? "owner" } : {}) }
+        } });
+        return null;
+      }
+
+      const { command, key } = mutation;
+      const invite = command.type === "guest-invites";
+      return executeOperation(operations, {
+        principal, idempotencyKey: key, kind: invite ? "room.administration.guest-invite" : "room.administration.settings",
+        requestHash: integrationRequestHash(method, path, { accountSubject, body }), requestId,
+        resourceType: invite ? "grant" : "room", resourceId: invite ? randomUUID() : roomId
+      }, async operation => {
+        if (command.type === "settings") {
+          if (!privateRoomGuestAccessApproved(room)) {
+            throw new IntegrationRequestError("invalid_request", "Guest access is not approved for this room");
+          }
+          if (room.managed!.status === "closed") throw blockError("room_closed");
+          if (command.expectedRevision !== revision) {
+            throw new IntegrationRequestError("revision_mismatch", "Room revision changed", 409, { currentRevision: revision });
+          }
+          const updated = await administration.updateGuestAccess(revision, command.guestAccess, operation.operationId);
+          if (!updated || typeof updated === "string" || !updated.managed) throw new Error("room_settings_changed_under_lock");
+          return { status: 200, revision: updated.managed.revision,
+            body: { revision: updated.managed.revision, guestAccess: updated.managed.guestAccess } };
+        }
+
+        if (command.expectedRoomRevision !== revision) {
+          throw new IntegrationRequestError("revision_mismatch", "Room revision changed", 409, { currentRevision: revision });
+        }
+        if (!privateRoomGuestAccessApproved(room)) throw new IntegrationRequestError("guest_access_denied", "Guest invites are not available");
+        const secret = context.stateSecret?.();
+        const code = createGrantCode();
+        const entryUrl = grantEntryUrl(process.env.RUNTIME_BASE_URL, roomId, code);
+        // A missing dependency must not record a terminal failure for this key.
+        if (!secret || !entryUrl) throw new Error("grant_issuing_not_configured");
+        const now = Date.now();
+        const limit = now + PRIVATE_GUEST_INVITE_LIFETIME_MS;
+        const expiry = command.expiresAt ? Date.parse(command.expiresAt) : limit;
+        if (expiry <= now) throw new IntegrationRequestError("invalid_request", "expiresAt must be in the future");
+        const issued = await administration.issueGuestInvite({
+          grantId: operation.resourceId!, expectedRoomRevision: command.expectedRoomRevision, codeHash: grantCodeHash(secret, code),
+          expiresAt: new Date(Math.min(expiry, limit)).toISOString(), returnContext: command.returnContext, operationId: operation.operationId
+        });
+        if (!issued) throw new IntegrationRequestError("room_not_found", "Room not found");
+        if (issued === "guest_access_denied") throw new IntegrationRequestError(issued, "Guest invites are not available");
+        if (typeof issued === "string") throw blockError(issued);
+        return { status: 201, revision: issued.revision, body: serializeManagedGrant(issued), firstBody: serializeManagedGrant(issued, entryUrl) };
+      });
+    });
+    if (result === "room_not_found") throw new IntegrationRequestError(result, "Room not found");
+    if (result === "room_administrator_forbidden") throw new IntegrationRequestError(result, "Current room administration authority is required");
+    if (!result.value || !mutation) return;
+    if (action === "settings" && result.value.status === 200) context.accessChanged?.(roomId);
+    const reply = result.value;
+    const released = await administrators.withAdministration(scope, { expectedAssignmentId: mutation.command.expectedAssignmentId }, async () => {
+      sendOperationReply(response, reply);
+    });
+    if (released === "room_not_found") throw new IntegrationRequestError(released, "Room not found");
+    if (released === "room_administrator_forbidden") throw new IntegrationRequestError(released, "Current room administration authority is required");
   }
 
   async function upsertTenant(request: IncomingMessage, response: ServerResponse, storage: Storage, principal: IntegrationPrincipal, tenantId: string, requestId: string): Promise<void> {
@@ -634,7 +910,7 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
       const existing = await storage.getManagedRoomGrant(grantId);
       if (existing) return { status: 201, revision: existing.revision, body: serializeManagedGrant(existing) };
       const now = Date.now();
-      const horizon = privateGuest ? (parsed.purpose === "visit" ? 120_000 : 3_600_000) : MAX_ACCESS_HORIZON_MS;
+      const horizon = privateGuest ? (parsed.purpose === "visit" ? 120_000 : PRIVATE_GUEST_INVITE_LIFETIME_MS) : MAX_ACCESS_HORIZON_MS;
       const expiry = parsed.expiresAt ? Date.parse(parsed.expiresAt) : now + horizon;
       if (expiry <= now) throw new IntegrationRequestError("invalid_request", "expiresAt must be in the future");
       const expiresAt = new Date(privateGuest ? Math.min(expiry, now + horizon) : expiry).toISOString();
@@ -665,7 +941,7 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
       principal, idempotencyKey, kind: "grant.revoke", requestHash: integrationRequestHash("POST", `/integration/v1/tenants/${tenantId}/rooms/${roomId}/grants/${grantId}/revoke`, body), resourceType: "grant", resourceId: grantId, requestId
     }, async (operation) => {
       const grant = await storage.getManagedRoomGrant(grantId);
-      if (!grant || grant.roomId !== roomId) throw new IntegrationRequestError("grant_invalid", "Grant not found");
+      if (!grant || grant.roomId !== roomId || grant.administratorAssignmentId) throw new IntegrationRequestError("grant_invalid", "Grant not found");
       const revoked = (await storage.revokeManagedRoomGrant(grantId, reason, operation.operationId))!;
       // Everyone who entered with the grant loses the identity; if this stops halfway, the enforcer finishes it.
       await completeGrantRevocation(storage, revoked);
@@ -734,6 +1010,41 @@ export function createIntegrationRoutes(context: IntegrationRoutesContext) {
           throw new IntegrationRequestError("published_version_mismatch","The room does not have the expected published version or bundle");
         return {status:200,body:serializeManagedRoom(await requireRoom(storage,principal,tenantId,roomId))};
       });
+    }
+    const administration = url.pathname.match(/^\/integration\/v1\/tenants\/(pt_[0-9A-HJKMNP-TV-Z]{26})\/rooms\/([^/]+)\/(room-administrator-capability|administration)(?:\/(entry-grants|settings|guest-invites))?$/);
+    if (administration) {
+      const [, tenantId, roomId, resource, action] = administration;
+      if (resource === "room-administrator-capability" && action === undefined && method === "GET") {
+        const principal = await authenticate(request, storage, "getRoom");
+        return roomAdministratorCapability(response, storage, principal, tenantId, roomId);
+      }
+      if (resource === "administration") {
+        if (action === "entry-grants" && method === "POST") {
+          const principal = await authenticate(request, storage, "issueRoomAdministratorEntry");
+          return issueRoomAdministratorEntry(request, response, storage, principal, tenantId, roomId, url.pathname, requestId);
+        }
+        if (action === undefined || action === "settings" || action === "guest-invites") {
+          const scope = action === undefined && method === "GET" ? "getRoomAdministration"
+            : action === "settings" && method === "PATCH" ? "updateRoomAdministrationSettings"
+              : action === "guest-invites" && method === "POST" ? "issueRoomAdministrationGuestInvite" : null;
+          if (scope) {
+            const principal = await authenticate(request, storage, scope);
+            return roomAdministration(request, response, storage, principal, { tenantId, roomId, path: url.pathname, method, action: action ?? null }, requestId);
+          }
+        }
+      }
+      throw new IntegrationRequestError("invalid_request", "Unsupported integration route", 404);
+    }
+    const rosterMatch = url.pathname.match(/^\/integration\/v1\/tenants\/(pt_[0-9A-HJKMNP-TV-Z]{26})\/rooms\/([^/]+)\/administrators(?:\/([^/]+)\/revoke)?$/);
+    if (rosterMatch) {
+      const [, tenantId, roomId, assignmentId = null] = rosterMatch;
+      const list = method === "GET" && assignmentId === null;
+      if (!list && method !== "POST") throw new IntegrationRequestError("invalid_request", "Unsupported integration route", 404);
+      const scope = list ? "listRoomAdministrators" : assignmentId === null ? "assignRoomAdministrator" : "revokeRoomAdministrator";
+      const principal = await authenticate(request, storage, scope);
+      return manageRoomAdministrators(request, response, storage, principal, {
+        tenantId: tenantId!, roomId: roomId!, assignmentId, path: url.pathname, write: !list
+      }, requestId);
     }
     const tenantMatch = url.pathname.match(/^\/integration\/v1\/tenants\/([^/]+)(?:\/(usage)|\/rooms(?:\/([^/]+)(?:\/(access|close|grants)(?:\/([^/]+)\/(revoke))?)?)?)?$/);
     const operationMatch = url.pathname.match(/^\/integration\/v1\/operations(?:\/([^/]+))?$/);

@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { startLocalLiveKitFixture } from "../local-livekit-fixture";
 import { openMeetingPanel } from "../meeting-tools-acceptance";
 import { enterBrowserRoom, openBrowserAddress, waitForBrowserObject } from "./remote-browser-room";
 
@@ -540,14 +541,39 @@ test("M1.7 remote browser publishes required viewport video and audio track stat
   });
 });
 
-test("a saved private room uses its browser URL rule without changing its neighbour", {
+const testWithLocalLiveKit = test.extend<{ media: Awaited<ReturnType<typeof startLocalLiveKitFixture>> }>({
+  // A cold Docker pull and binary extraction have their own budget.
+  media: [async ({}, use) => {
+    const media = await startLocalLiveKitFixture();
+    try {
+      await use(media);
+    } finally {
+      await media.close();
+    }
+  }, { timeout: 330_000 }]
+});
+
+testWithLocalLiveKit("a saved private room uses its browser URL rule without changing its neighbour", {
   annotation: { type: "fixture", description: "Extended executor simulates publication state; network and captured media are tested separately." }
-}, async ({ browser, request }) => {
+}, async ({ browser, request, media }) => {
   test.setTimeout(120_000);
   const headers = { "x-vrata-admin-token": "test-admin-token" };
   const fixtureOrigin = "https://shared-browser.test";
   const rooms: string[] = [];
-  const contexts = await Promise.all([browser.newContext({ locale: "en-US" }), browser.newContext({ locale: "en-US" })]);
+  const contexts: BrowserContext[] = [];
+  const createHostPage = async () => {
+    const context = await browser.newContext({ locale: "en-US" });
+    contexts.push(context);
+    // The executor simulates publication, but the client still joins LiveKit.
+    // Keep the API grant and use this test's server instead of the default address.
+    await context.route("**/api/tokens/media", async route => {
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      const grant = await response.json();
+      return route.fulfill({ response, json: { ...grant, livekitUrl: media.url } });
+    });
+    return context.newPage();
+  };
   const createRoom = async () => {
     const response = await request.post("/api/rooms", { headers, data: {
       tenantId: "demo-tenant", name: "Browser policy fixture", templateId: "meeting-room-basic", visibility: "private"
@@ -564,8 +590,8 @@ test("a saved private room uses its browser URL rule without changing its neighb
     const neighbour = await createRoom();
     const response = await request.patch(`/api/rooms/${selected.roomId}`, { headers, data: { remoteBrowserUrlPolicy: "public-https" } });
     expect(response.status()).toBe(200);
-    const host = await contexts[0].newPage();
-    const otherHost = await contexts[1].newPage();
+    const host = await createHostPage();
+    const otherHost = await createHostPage();
     await Promise.all([
       enterBrowserRoom(host, selected.entryUrl, "Selected host"),
       enterBrowserRoom(otherHost, neighbour.entryUrl, "Neighbour host")
@@ -577,8 +603,9 @@ test("a saved private room uses its browser URL rule without changing its neighb
     await openBrowserAddress(host, `${fixtureOrigin}/unavailable`);
     await expect(status).toHaveText("The browser could not reach this site.");
     await openBrowserAddress(host, `${fixtureOrigin}/resource-error`);
-    await expect(status).toHaveText("A page resource could not load. The browser cannot connect to a private or restricted destination.");
+    // A subresource warning belongs to an active page, unlike a navigation failure.
     await waitForBrowserObject(host, `${fixtureOrigin}/resource-error`, "fixture-video:");
+    await expect(status).toHaveText("A page resource could not load. The browser cannot connect to a private or restricted destination.");
     await openBrowserAddress(host, `${fixtureOrigin}/control`);
     await waitForBrowserObject(host, `${fixtureOrigin}/control`, "fixture-video:");
     await expect(status).not.toContainText("A page resource could not load");
@@ -588,9 +615,12 @@ test("a saved private room uses its browser URL rule without changing its neighb
     await openBrowserAddress(otherHost, "/remote-browser-demo.html");
     await waitForBrowserObject(otherHost, new URL("/remote-browser-demo.html", otherHost.url()).href, "mock-remote-browser-video:");
   } finally {
-    await Promise.all(contexts.map(context => context.close()));
-    await Promise.all(rooms.map(async roomId => {
-      expect((await request.delete(`/api/rooms/${roomId}`, { headers })).ok()).toBe(true);
-    }));
+    try {
+      await Promise.all(contexts.map(context => context.close()));
+    } finally {
+      await Promise.all(rooms.map(async roomId => {
+        expect((await request.delete(`/api/rooms/${roomId}`, { headers })).ok()).toBe(true);
+      }));
+    }
   }
 });

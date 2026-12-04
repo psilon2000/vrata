@@ -1,6 +1,8 @@
 export interface CoalescedConnection<T> {
   ensure(): Promise<T>;
   hasInFlight(): boolean;
+  owns(resource: T): boolean;
+  release(resource: T): void;
   invalidate(): void;
 }
 
@@ -11,7 +13,7 @@ export function createCoalescedConnection<T>(options: {
   createInvalidatedError?: () => Error;
 }): CoalescedConnection<T> {
   let generation = 0;
-  let inFlightToken: object | null = null;
+  let owned: { resource: T; generation: number } | null = null;
   let inFlightPromise: Promise<T> | null = null;
 
   return {
@@ -20,47 +22,41 @@ export function createCoalescedConnection<T>(options: {
         return inFlightPromise;
       }
       const resource = options.create();
-      const token = {};
-      const connectionGeneration = generation;
+      const attempt = { resource, generation };
+      owned = attempt;
       const promise = (async () => {
-        let cleaned = false;
         try {
           await options.connect(resource);
-          if (connectionGeneration !== generation) {
-            try {
-              await options.cleanupFailed(resource);
-            } catch {
-              // Preserve invalidation as the failure reason.
-            }
-            cleaned = true;
+          if (attempt.generation !== generation) {
             throw options.createInvalidatedError?.() ?? new Error("connection_invalidated");
           }
           return resource;
         } catch (error) {
-          if (!cleaned) {
-            try {
-              await options.cleanupFailed(resource);
-            } catch {
-              // Preserve the connection failure while still attempting cleanup.
-            }
+          if (owned === attempt) owned = null;
+          try {
+            await options.cleanupFailed(resource);
+          } catch {
+            // Preserve the original failure while still attempting cleanup.
           }
           throw error;
-        } finally {
-          if (inFlightToken === token) {
-            inFlightToken = null;
-            inFlightPromise = null;
-          }
         }
-      })();
-      inFlightToken = token;
+      })().finally(() => { inFlightPromise = null; });
       inFlightPromise = promise;
       return promise;
     },
     hasInFlight(): boolean {
       return inFlightPromise !== null;
     },
+    owns(resource: T): boolean {
+      return owned !== null && owned.generation === generation && owned.resource === resource;
+    },
+    // Keep ownership across promise delivery until the caller installs or discards the resource.
+    release(resource: T): void {
+      if (owned?.resource === resource) owned = null;
+    },
     invalidate(): void {
       generation += 1;
+      owned = null;
     }
   };
 }

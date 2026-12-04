@@ -33,6 +33,10 @@ async function createBindingsHarness(t: TestContext, syncRoomStateRenewal = () =
     announceInvalidation: () => notifications.push("invalidated"),
     syncRoomStateRenewal,
     transferRoomOwner: service("owner"),
+    async editRoomAdministrators(...args) {
+      calls.push({ name: "administrator", args });
+      return { roomAdministratorRevision: 2 };
+    },
     async runHostControlAction(this: unknown, action, status) {
       assert.equal(this, undefined);
       await action();
@@ -162,4 +166,35 @@ test("only end needs confirmation; cancelling end leaves session actions to expl
   h.click(h.elements.endSessionButton);
   h.click(h.confirmButton);
   assert.deepEqual(h.calls.map(call => call.args.at(-1)), ["lock", "unlock", "end"]);
+});
+
+test("offline administrator confirmation is pinned to the assignment generation", async t => {
+  const h = await createBindingsHarness(t);
+  h.state.activeIdentityProtocolVersion = 2;
+  h.state.debugState.personalRoom = { roomType: "personal", isOwner: true, ownerParticipantId: "self" };
+  const view = (revision: number): RuntimeSessionControlResponse => ({
+    state: {}, authorityRevision: 7, ownerParticipantId: "self",
+    roomAdministratorRevision: revision, canManageRoomAdministrators: true,
+    participant: { participantId: "self", role: "member", permissions: ["room.join"], isOwner: true, status: "active" }
+  });
+  const oldAssignmentId = "0249cad5-1e78-44fd-97a3-688981cdacbc";
+  const newAssignmentId = "b9c62701-007f-43ee-bd74-8bbb967449c3";
+  const roster = (revision: number, assignmentId: string) => async () => ({
+    revision, items: [{ participantId: "offline", displayName: "Alex", assignmentId }]
+  });
+  h.context.fetchRoomAdministrators = roster(1, oldAssignmentId);
+  await h.respond(view(1));
+  h.bindings.request("revoke-room-administrator", "offline", h.initiator);
+  assert.match(h.question.textContent!, /Remove room administrator access from “Alex”/);
+
+  h.context.fetchRoomAdministrators = roster(3, newAssignmentId);
+  await h.respond(view(3));
+  assert.equal(h.dialog.open, false);
+  h.click(h.confirmButton);
+  assert.deepEqual(h.calls, []);
+
+  h.bindings.request("revoke-room-administrator", "offline", h.initiator);
+  h.click(h.confirmButton);
+  assert.deepEqual(h.calls, [{ name: "administrator", args: ["https://example.invalid", "room", "token-1",
+    { type: "revoke", assignmentId: newAssignmentId, expectedRevision: 3 }] }]);
 });

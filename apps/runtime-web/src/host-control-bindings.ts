@@ -1,5 +1,5 @@
 import type {
-  grantRoomPresenter, removeRoomParticipant, revokeRoomPresenter,
+  editRoomAdministrators, grantRoomPresenter, removeRoomParticipant, revokeRoomPresenter,
   runRoomSessionControlAction, transferRoomHost, transferRoomOwner
 } from "./index.js";
 import { t, type MessageKey } from "./i18n/i18n.js";
@@ -28,6 +28,7 @@ export interface HostControlBindingsContext extends Pick<HostControlElements, "l
   transferRoomOwner: typeof transferRoomOwner;
   grantRoomPresenter: typeof grantRoomPresenter;
   revokeRoomPresenter: typeof revokeRoomPresenter;
+  editRoomAdministrators: typeof editRoomAdministrators;
 }
 
 type PendingAction = {
@@ -90,6 +91,15 @@ export function bindHostControls(context: HostControlBindingsContext) {
       if (action === "transfer-owner") {
         const { transferRoomOwner } = context;
         return transferRoomOwner(apiBaseUrl, roomId, token, target, snapshot.authorityRevision!);
+      }
+      if (action === "assign-room-administrator" || action === "revoke-room-administrator") {
+        const { administratorRevision: expectedRevision, assignmentId } = snapshot;
+        if (expectedRevision === undefined) throw new Error("missing_room_administrator_revision");
+        if (action === "assign-room-administrator") {
+          return context.editRoomAdministrators(apiBaseUrl, roomId, token, { type: "assign", participantId: target, expectedRevision });
+        }
+        if (!assignmentId) throw new Error("missing_room_administrator_assignment");
+        return context.editRoomAdministrators(apiBaseUrl, roomId, token, { type: "revoke", assignmentId, expectedRevision });
       }
       const command = commands[action];
       return command(apiBaseUrl, roomId, token, target);

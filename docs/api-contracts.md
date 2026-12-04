@@ -165,12 +165,25 @@ Every protected authorization decision writes a control-plane audit entry with `
 
 `/integration/v1/*` is the server-to-server API for a portal-managed deployment. It is disabled unless `VRATA_PORTAL_MANAGED=true`, is not routed by the public ingress, and is described in [`docs/integration-api.md`](./integration-api.md). On such a deployment the state, media and presence endpoints above answer `404 room_not_found` for unknown rooms and `410 access_expired` / `423 room_paused` for managed rooms outside their access window; tokens of managed rooms never outlive the room's effective cutoff.
 
+### Personal room administrators
+
+These identity-v2 routes require the current owner of a personal room outside the portal:
+
+| Route | Request and result |
+| --- | --- |
+| `GET /api/rooms/:roomId/administrators` | `200 {revision, items}`. Each active item has `assignmentId`, `participantId`, `displayName`, `assignedAt`, including participants who have left. |
+| `POST /api/rooms/:roomId/administrators` | `{participantId, expectedRevision}`; `201 {assignment, revision}` or `200` with the same shape when the assignment already exists. |
+| `POST /api/rooms/:roomId/administrators/:assignmentId/revoke` | `{expectedRevision}`; `200 {assignmentId, revokedAt, revision}`. Repeating a revoke at the current revision returns the original `revokedAt`. |
+
+Use the roster's `revision` as `expectedRevision`. A stale roster produces `409 authority_conflict`, and an unknown target or assignment produces `404`. The session token response and the caller's `/session-control` view report `roomAdministratorRevision` and add `isRoomAdministrator: true` when assigned (in `participant` for the session-control view). The base role and session authority revision are independent. `canManageRoomAdministrators` marks the owner-only roster controls. The session-control view may also identify present targets the caller cannot remove and disable ownership transfer for addressed custom rooms. Portal roster routes are documented separately in [Integration API](integration-api.md#room-administrator-extension-room-administrator-v1).
+
 ### Room documents and presentation media
 
 - `GET /api/rooms/:roomId/documents` requires `document.view`.
 - `POST /api/rooms/:roomId/documents` requires `document.upload`. PDF, PNG, JPEG, WebP, MP4, and WebM uploads are validated before storage. Images use server-read dimensions; video containers are sniffed and browser-read dimensions/duration are bounded by the server.
 - `GET /api/rooms/:roomId/documents/:documentId/download` requires `document.download` and returns an attachment.
 - `POST /api/rooms/:roomId/documents/:documentId/surface` requires `document.present`; only validated PDF, image, and video documents can be bound.
+- An action authorized by a room administrator assignment uses `surface-guard` instead of `surface`. The binding changes when room-state confirms the selection for the current assignment; the legacy endpoint returns `409 surface_guard_required`.
 - `GET /api/rooms/:roomId/documents/:documentId/presentation` requires `surface.view`, returns an inline PDF only while the document is bound, and is used by in-room viewers including guests.
 - `GET /api/rooms/:roomId/documents/:documentId/content` requires `surface.view` and returns bounded image/video bytes only while the document is bound.
 - `DELETE /api/rooms/:roomId/documents/:documentId` requires `document.delete`, removes matching active PDF/image/video objects through the internal room-state API, deletes the blob, and soft-deletes metadata.

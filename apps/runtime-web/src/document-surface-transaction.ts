@@ -227,7 +227,10 @@ export function createDocumentSurfaceTransaction(context: DocumentSurfaceTransac
     await context.refreshLibrary().catch(() => undefined);
   }
 
-  async function stopAndUnlink(object: MediaObjectInstance, assertActive: () => void, stopped: () => void = () => {}): Promise<void> {
+  async function stopAndUnlink(
+    object: MediaObjectInstance, assertActive: () => void, stopped: () => void = () => {},
+    assertCanUnlink = assertActive
+  ): Promise<void> {
     const address = surfaceObjectAddress(object);
     const { documentId } = content(object) ?? {};
     const { surfaceId } = address, token = context.token();
@@ -242,15 +245,15 @@ export function createDocumentSurfaceTransaction(context: DocumentSurfaceTransac
     stopped();
     if (guard.linkedSurfaceId === surfaceId) {
       try {
-        check();
+        assertCanUnlink();
         const { generation, stamp, binding, assignment } = guard;
         await context.guard.write(documentId, surfaceId, token, { action: "unlink", generation, stamp, binding, assignment, stopCommandId });
       } catch {
-        try { check(); await refresh(); } catch { /* No library refresh under an obsolete session. */ }
+        try { assertCanUnlink(); await refresh(); } catch { /* No library refresh under an obsolete session. */ }
         throw new DocumentSurfaceFailure("stopped-binding-unconfirmed");
       }
     }
-    try { check(); await refresh(); } catch { /* A stop receipt applies only to this operation. */ }
+    try { assertCanUnlink(); await refresh(); } catch { /* A stop receipt applies only to this operation. */ }
   }
 
   return { present, stopAndUnlink };

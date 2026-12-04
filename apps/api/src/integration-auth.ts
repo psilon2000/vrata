@@ -2,8 +2,17 @@ import { createPublicKey, verify, type KeyObject } from "node:crypto";
 
 export const INTEGRATION_CONTRACT = "platform-integration-v1";
 export const INTEGRATION_AUDIENCE = "platform-integration-v1";
-export const INTEGRATION_SCOPES = ["upsertTenant", "createRoom", "getRoom", "updateRoomAccess", "closeRoom", "issueGrant", "revokeGrant", "getUsage", "getOperation", "findOperation", "importBundleVersion", "publishVersion"] as const;
+export const LEGACY_INTEGRATION_SCOPES = [
+  "upsertTenant", "createRoom", "getRoom", "updateRoomAccess", "closeRoom", "issueGrant", "revokeGrant",
+  "getUsage", "getOperation", "findOperation", "importBundleVersion", "publishVersion"
+] as const;
+export const ROOM_ADMINISTRATOR_SCOPES = [
+  "listRoomAdministrators", "assignRoomAdministrator", "revokeRoomAdministrator", "issueRoomAdministratorEntry",
+  "getRoomAdministration", "updateRoomAdministrationSettings", "issueRoomAdministrationGuestInvite"
+] as const;
+export const INTEGRATION_SCOPES = [...LEGACY_INTEGRATION_SCOPES, ...ROOM_ADMINISTRATOR_SCOPES] as const;
 export type IntegrationScope = typeof INTEGRATION_SCOPES[number];
+export const SUBJECT_PATTERN = /^acct_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 export const INTEGRATION_ASSERTION_MAX_LIFETIME_SECONDS = 60;
 export const INTEGRATION_CLOCK_SKEW_SECONDS = 15;
@@ -24,6 +33,7 @@ export type IntegrationKeyring = ReadonlyMap<string, IntegrationKey>;
 
 export interface IntegrationPrincipal {
   principal: string;
+  accountSubject: string | null;
   kid: string;
   scopes: ReadonlySet<IntegrationScope>;
   jti: string;
@@ -40,7 +50,7 @@ function isScope(value: unknown): value is IntegrationScope {
 
 // VRATA_INTEGRATION_KEYS is a JSON array of public keys only:
 // [{ "kid": "...", "issuer": "portal:stage", "scopes": ["createRoom"], "publicKey": { "kty": "OKP", "crv": "Ed25519", "x": "..." } }]
-export function parseIntegrationKeys(raw: string | undefined): IntegrationKeyring {
+export function parseIntegrationKeys(raw: string | undefined): Map<string, IntegrationKey> {
   const keyring = new Map<string, IntegrationKey>();
   if (raw === undefined || raw.trim() === "") return keyring;
   let entries: unknown;
@@ -56,7 +66,10 @@ export function parseIntegrationKeys(raw: string | undefined): IntegrationKeyrin
     if (typeof kid !== "string" || !KID_PATTERN.test(kid)) throw new Error("invalid_integration_keys:kid");
     if (keyring.has(kid)) throw new Error(`invalid_integration_keys:duplicate_kid:${kid}`);
     if (typeof issuer !== "string" || !ISSUER_PATTERN.test(issuer)) throw new Error(`invalid_integration_keys:issuer:${kid}`);
-    if (!Array.isArray(scopes) || scopes.length === 0 || !scopes.every(isScope)) throw new Error(`invalid_integration_keys:scopes:${kid}`);
+    if (!Array.isArray(scopes) || scopes.length === 0
+      || !scopes.every(scope => (LEGACY_INTEGRATION_SCOPES as readonly unknown[]).includes(scope))) {
+      throw new Error(`invalid_integration_keys:scopes:${kid}`);
+    }
     if (!publicKey || typeof publicKey !== "object") throw new Error(`invalid_integration_keys:public_key:${kid}`);
     const jwk = publicKey as Record<string, unknown>;
     if (jwk.kty !== "OKP" || jwk.crv !== "Ed25519" || typeof jwk.x !== "string") throw new Error(`invalid_integration_keys:public_key:${kid}`);
@@ -73,13 +86,27 @@ export function parseIntegrationKeys(raw: string | undefined): IntegrationKeyrin
   return keyring;
 }
 
-let cachedKeyring: { raw: string | undefined; keyring: IntegrationKeyring } | null = null;
+let cachedKeyring: { raw: string | undefined; administratorScopes: string | undefined; keyring: IntegrationKeyring } | null = null;
 
 export function loadIntegrationKeyring(env: NodeJS.ProcessEnv = process.env): IntegrationKeyring {
   const raw = env.VRATA_INTEGRATION_KEYS;
-  if (cachedKeyring && cachedKeyring.raw === raw) return cachedKeyring.keyring;
+  const administratorScopes = env.VRATA_ROOM_ADMINISTRATOR_SCOPES;
+  if (cachedKeyring && cachedKeyring.raw === raw && cachedKeyring.administratorScopes === administratorScopes) return cachedKeyring.keyring;
   const keyring = parseIntegrationKeys(raw);
-  cachedKeyring = { raw, keyring };
+  if (administratorScopes?.trim()) {
+    let entries: unknown;
+    try { entries = JSON.parse(administratorScopes); }
+    catch { throw new Error("invalid_room_administrator_scopes:json"); }
+    if (!entries || typeof entries !== "object" || Array.isArray(entries)) throw new Error("invalid_room_administrator_scopes:not_object");
+    for (const [kid, scopes] of Object.entries(entries)) {
+      const key = keyring.get(kid);
+      if (!key || !Array.isArray(scopes) || !scopes.every(scope => (ROOM_ADMINISTRATOR_SCOPES as readonly unknown[]).includes(scope))) {
+        throw new Error("invalid_room_administrator_scopes:key_or_scope");
+      }
+      keyring.set(kid, { ...key, scopes: new Set([...key.scopes, ...scopes]) });
+    }
+  }
+  cachedKeyring = { raw, administratorScopes, keyring };
   return keyring;
 }
 
@@ -126,5 +153,6 @@ export function verifyIntegrationAssertion(token: string | null, keyring: Integr
   const requested = parseScopeClaim(claims.scope);
   if (!requested) return { ok: false, reason: "invalid_scope" };
   const scopes = new Set(requested.filter((scope): scope is IntegrationScope => isScope(scope) && key.scopes.has(scope)));
-  return { ok: true, value: { principal: key.issuer, kid: key.kid, scopes, jti, replayUntilSeconds: exp + INTEGRATION_CLOCK_SKEW_SECONDS } };
+  const accountSubject = typeof claims.sub === "string" && SUBJECT_PATTERN.test(claims.sub) ? claims.sub : null;
+  return { ok: true, value: { principal: key.issuer, accountSubject, kid: key.kid, scopes, jti, replayUntilSeconds: exp + INTEGRATION_CLOCK_SKEW_SECONDS } };
 }

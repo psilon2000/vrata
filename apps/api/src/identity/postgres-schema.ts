@@ -151,6 +151,10 @@ const constraints = [
   ["room_identity_authority_v2", "authority_v2_revision", "CHECK ((revision >= 0))"],
   ["room_identity_authority_v2", "authority_v2_lifecycle", "CHECK ((jsonb_typeof(lifecycle) = 'object'::text))"],
   ...["host", "owner", "presenter"].map(slot => ["room_identity_authority_v2", `authority_v2_${slot}`, identityForeignKey(`${slot}_identity_id`)]),
+  ["room_administrator_assignments_v2", "room_administrator_pk", "PRIMARY KEY (tenant_id, room_id, assignment_id)"],
+  ["room_administrator_assignments_v2", "room_administrator_identity", "FOREIGN KEY (tenant_id, room_id, identity_id) REFERENCES room_identities_v2(tenant_id, room_id, identity_id) ON DELETE CASCADE"],
+  ["room_administrator_assignments_v2", "room_administrator_revision_positive", "CHECK ((revision > 0))"],
+  ["room_administrator_assignments_v2", "room_administrator_revision_unique", "UNIQUE (tenant_id, room_id, revision)"],
   ["room_identity_recoveries_v2", "recovery_v2_pk", "PRIMARY KEY (tenant_id, room_id, recovery_id)"],
   ["room_identity_recoveries_v2", "recovery_v2_room", roomForeignKey],
   ["room_identity_recoveries_v2", "recovery_v2_target", identityForeignKey("target_identity_id")],
@@ -195,6 +199,11 @@ const columns = [
   ...["host_identity_id", "owner_identity_id", "presenter_identity_id"].map(name => ["room_identity_authority_v2", name, "text", false]),
   ["room_identity_authority_v2", "revision", "integer", true],
   ["room_identity_authority_v2", "lifecycle", "jsonb", true],
+  ...["tenant_id", "room_id", "identity_id"].map(name => ["room_administrator_assignments_v2", name, "text", true]),
+  ["room_administrator_assignments_v2", "assignment_id", "uuid", true],
+  ["room_administrator_assignments_v2", "assigned_at", "timestamp with time zone", true],
+  ["room_administrator_assignments_v2", "revoked_at", "timestamp with time zone", false],
+  ["room_administrator_assignments_v2", "revision", "integer", true],
   ...["tenant_id", "room_id", "recovery_id", "target_participant_id", "target_role", "secret_hash", "issued_by"].map(name => ["room_identity_recoveries_v2", name, "text", true]),
   ["room_identity_recoveries_v2", "target_identity_id", "text", false],
   ["room_identity_recoveries_v2", "expected_auth_epoch", "integer", false],
@@ -286,6 +295,17 @@ export async function installRoomIdentitySchema(client: PoolClient): Promise<voi
       constraint authority_v2_owner foreign key (tenant_id, room_id, owner_identity_id) references room_identities_v2(tenant_id, room_id, identity_id) deferrable initially deferred,
       constraint authority_v2_presenter foreign key (tenant_id, room_id, presenter_identity_id) references room_identities_v2(tenant_id, room_id, identity_id) deferrable initially deferred
     );
+    create table if not exists room_administrator_assignments_v2 (
+      tenant_id text not null, room_id text not null, identity_id text not null,
+      assignment_id uuid not null, assigned_at timestamptz not null, revoked_at timestamptz,
+      revision integer not null constraint room_administrator_revision_positive check (revision > 0),
+      constraint room_administrator_pk primary key (tenant_id, room_id, assignment_id),
+      constraint room_administrator_identity foreign key (tenant_id, room_id, identity_id)
+        references room_identities_v2(tenant_id, room_id, identity_id) on delete cascade,
+      constraint room_administrator_revision_unique unique (tenant_id, room_id, revision)
+    );
+    create unique index if not exists room_administrator_active_identity_idx
+      on room_administrator_assignments_v2 (tenant_id, room_id, identity_id) where revoked_at is null;
     create table if not exists room_identity_recoveries_v2 (
       tenant_id text not null, room_id text not null, recovery_id text not null,
       target_participant_id text not null, target_identity_id text,

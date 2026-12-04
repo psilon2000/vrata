@@ -11,6 +11,7 @@ export interface RoomLifecycleActorV2 {
   authEpoch?: number;
   identityProtocolVersion?: 2;
   expiresAtSeconds?: number;
+  roomAdministratorAssignmentId?: string;
 }
 
 /** Only verified HTTP context supplies this deadline, never the request body. */
@@ -20,7 +21,8 @@ export function roomIdentityActorFromHttp(actor: RoomLifecycleActorV2, room: Pic
     || typeof actor.authEpoch !== "number" || !Number.isSafeInteger(actor.authEpoch) || actor.authEpoch < 1) throw new IdentityStorageError("identity_not_active");
   if (typeof actor.expiresAtSeconds !== "number" || !Number.isSafeInteger(actor.expiresAtSeconds) || actor.expiresAtSeconds <= 0) throw new IdentityStorageError("identity_session_expired");
   return { actorType: "room-session", proof: { tenantId: room.tenantId, roomId: room.roomId,
-    identityId: actor.identityId, participantId: actor.participantId, authEpoch: actor.authEpoch }, expiresAtSeconds: actor.expiresAtSeconds };
+    identityId: actor.identityId, participantId: actor.participantId, authEpoch: actor.authEpoch }, expiresAtSeconds: actor.expiresAtSeconds,
+    roomAdministratorAssignmentId: actor.roomAdministratorAssignmentId };
 }
 
 export async function applyRoomLifecycleV2(input: {
@@ -38,7 +40,10 @@ export async function applyRoomLifecycleV2(input: {
     throw new IdentityStorageError("invalid_identity_input");
   }
   const updated = await input.storage.roomIdentities.transition(scope, actor, input.expectedRevision ?? authority.revision, input.command);
-  return { revision: updated.revision, state: await currentSessionControlV2(input.storage, input.room) };
+  const state = await currentSessionControlV2(input.storage, input.room);
+  if (!input.actor.roomAdministratorAssignmentId) return { revision: updated.revision, state };
+  const { lockedAt, endedAt, hostParticipantId, presenterParticipantId } = state;
+  return { revision: updated.revision, state: { lockedAt, endedAt, hostParticipantId, presenterParticipantId } };
 }
 
 export function lifecycleV2Error(error: unknown): { status: 400 | 401 | 403 | 404 | 409; error: string } | null {

@@ -6,6 +6,43 @@ import { createHostControlsRuntime } from "./host-controls-runtime.js";
 import { createHostControlsHarness, deferred, makeHostParticipant } from "./testing/host-controls-harness.js";
 import { createSessionAwareFetch, createSessionUpgradeGate } from "./session-upgrade.js";
 
+test("administrator revocation supersedes old renewal without removing independent host controls", async t => {
+  const h = createHostControlsHarness(t);
+  h.state.activeIdentityProtocolVersion = 2;
+  h.state.debugState.personalRoom.roomType = "personal";
+  h.state.debugState.access = createRoomAccessDebugState("host");
+  h.hooks.access = access => { h.state.debugState.access = access; };
+  const hostPermissions = getRoomPermissions("host");
+  const granted = {
+    participantId: "self", role: "host" as const, isOwner: false, isRoomAdministrator: true,
+    permissions: hostPermissions,
+    authorityRevision: 7, roomAdministratorRevision: 1
+  };
+  const view = { authorityRevision: 7, ownerParticipantId: "owner", state: { hostParticipantId: "self" }, removeProtectedParticipantIds: ["peer"] };
+  h.realtime([makeHostParticipant("peer", "Administrator"), makeHostParticipant("guest", "Guest")]);
+  await h.respond({ ...view, roomAdministratorRevision: 1,
+    participant: { ...granted, status: "active" } });
+  assert.equal(h.runtime.peopleAuthority().selfIsRoomAdministrator, true);
+  assert.ok(h.runtime.commandSnapshot("end", null));
+  assert.equal(h.runtime.commandSnapshot("transfer-owner", "peer"), null);
+  assert.equal(h.runtime.commandSnapshot("remove-participant", "peer"), null);
+  assert.ok(h.runtime.commandSnapshot("remove-participant", "guest"));
+
+  await h.respond({ ...view, roomAdministratorRevision: 2,
+    participant: { ...granted, isRoomAdministrator: undefined, permissions: hostPermissions, status: "active" } });
+  assert.equal(h.runtime.peopleAuthority().selfIsRoomAdministrator, false);
+  assert.ok(h.runtime.commandSnapshot("lock", null));
+  for (const action of ["transfer-host", "grant-presenter"] as const) {
+    assert.equal(h.runtime.commandSnapshot(action, "peer"), null);
+    assert.ok(h.runtime.commandSnapshot(action, "guest"));
+  }
+  assert.equal(h.runtime.commandSnapshot("end", null), null);
+  assert.equal(h.elements.endSessionButton.hidden, true);
+  assert.deepEqual(h.state.debugState.access.permissions, hostPermissions);
+  assert.equal(h.runtime.acceptRenewedAuthority(granted), null);
+  assert.equal(h.runtime.peopleAuthority().selfIsRoomAdministrator, false);
+});
+
 test("refresh preserves feature/token gates, the 1000 ms boundary, and force semantics", async (t) => {
   const h = createHostControlsHarness(t); let now = 5000;
   t.mock.method(Date, "now", () => now);

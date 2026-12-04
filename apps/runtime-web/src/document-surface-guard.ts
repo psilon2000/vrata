@@ -41,6 +41,7 @@ interface DocumentSurfaceReceipt {
   assignment: string;
   document: RuntimeDocumentRecord;
   restored: RuntimeDocumentRecord | null;
+  pendingSurfaceId?: string;
 }
 
 export class DocumentSurfaceGuardRejection extends Error {
@@ -90,10 +91,14 @@ export function createDocumentSurfaceGuardApi(apiBaseUrl: string, roomId: string
 
     async write(documentId: string, surfaceId: string, sessionToken: string, write: DocumentSurfaceWrite): Promise<DocumentSurfaceReceipt> {
       const receipt = await request(documentId, surfaceId, sessionToken, write) as DocumentSurfaceReceipt | null;
+      const linkedSurfaceId = receipt?.document?.linkedSurfaceId;
+      const pendingSurfaceId = receipt?.pendingSurfaceId;
       if (receipt?.version !== 1 || !token(receipt.binding) || !token(receipt.assignment)
         || receipt.document?.documentId !== documentId || receipt.document.roomId !== roomId
         || !token(receipt.document.checksum) || !token(receipt.document.filename)
-        || (write.action === "bind" && receipt.document.linkedSurfaceId !== surfaceId)) {
+        || (pendingSurfaceId !== undefined && (write.action !== "bind" || pendingSurfaceId !== surfaceId))
+        || (write.action === "bind" && linkedSurfaceId !== surfaceId
+          && !(pendingSurfaceId === surfaceId && linkedSurfaceId === null))) {
         throw new Error("invalid_surface_guard_receipt");
       }
       return receipt;

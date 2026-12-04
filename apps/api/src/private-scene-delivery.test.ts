@@ -59,14 +59,23 @@ test("private asset access stops at the expiry advertised in the server descript
 
   const exp = now + 600_000;
   const descriptor = privateDescriptor(room, scene, grant.grantId, (now + 900_000) / 1000, secret);
+  const administratorDescriptor = privateDescriptor(room, scene, grant.grantId, (now + 900_000) / 1000, secret, { administrator: true });
   assert.ok(descriptor);
+  assert.ok(administratorDescriptor);
   assert.equal(descriptor.issuedAt, iso);
   assert.equal(Date.parse(descriptor.expiresAt), exp);
   assert.equal(Date.parse(descriptor.refreshAfter), exp - 30_000);
+  const shortSession = privateDescriptor(room, scene, grant.grantId, (now + 60_000) / 1000, secret, { administrator: true });
+  assert.equal(Date.parse(shortSession!.expiresAt), now + 60_000);
+  const shortRoom = { ...room, managed: { ...room.managed, accessUntil: new Date(now + 90_000).toISOString() } };
+  const shortRoomDescriptor = privateDescriptor(shortRoom, scene, grant.grantId, (now + 900_000) / 1000, secret, { administrator: true });
+  assert.equal(Date.parse(shortRoomDescriptor!.expiresAt), now + 90_000);
   t.mock.timers.setTime(exp - 1);
   assert.equal((await fetch(descriptor.manifestUrl, { method: "HEAD" })).status, 200);
+  assert.equal((await fetch(administratorDescriptor.manifestUrl, { method: "HEAD" })).status, 200);
   t.mock.timers.setTime(exp);
   assert.equal((await fetch(descriptor.manifestUrl, { method: "HEAD" })).status, 403);
+  assert.equal((await fetch(administratorDescriptor.manifestUrl, { method: "HEAD" })).status, 403);
 });
 
 test("guest switch approval is scoped to the exact room and published archive", async (t) => {

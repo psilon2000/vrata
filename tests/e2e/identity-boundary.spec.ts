@@ -325,7 +325,9 @@ for (const holdSceneAsset of [false, true]) test(holdSceneAsset
   test.skip(!process.env.VRATA_TEST_POSTGRES_URL, "Requires an isolated PostgreSQL fixture");
   test.setTimeout(120_000);
   const fixture = await startReferenceTemplateFixture(process.env.VRATA_TEST_POSTGRES_URL!, {
-    stateTokenSecret: "isolated-v2-owner-handoff-browser-secret-32-bytes"
+    stateTokenSecret: "isolated-v2-owner-handoff-browser-secret-32-bytes",
+    // Both tabs exercise live room authority. Only the held-asset case also needs a reference scene.
+    extraEnv: () => ({ FEATURE_AVATARS: "false", ...(holdSceneAsset ? {} : { FEATURE_SCENE_BUNDLES: "false" }) })
   });
   const requireApi = createRequire(resolve("apps/api/package.json"));
   const { Pool } = requireApi("pg");
@@ -444,6 +446,8 @@ for (const holdSceneAsset of [false, true]) test(holdSceneAsset
     recipientPage.on("framenavigated", observeReloadCommit);
     const recipientReloadControl = recipientPage.waitForResponse(response => recipientReloadCommitted && response.request().method() === "GET"
       && new URL(response.url()).pathname === `/api/rooms/${owner.room.roomId}/session-control`);
+    void recipientAdmission.catch(() => undefined);
+    void recipientReloadControl.catch(() => undefined);
     await recipientPage.reload({ waitUntil: "domcontentloaded" });
     expect((await recipientAdmission).status()).toBe(200);
     expect((await recipientReloadControl).status()).toBe(200);

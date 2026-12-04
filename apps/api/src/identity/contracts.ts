@@ -15,7 +15,8 @@ export type IdentityProvenance =
   | { kind: "administrator-recovery"; recoveryId: string }
   | { kind: "grant"; grantId: string; role: "guest" }
   // A portal account: subject is the portal's acct_<ULID>, kept inside the platform, never a participant id.
-  | { kind: "grant"; grantId: string; role: "member" | "presenter" | "host"; subject: string };
+  | { kind: "grant"; grantId: string; role: "member" | "presenter" | "host"; subject: string }
+  | { kind: "managed-room-administrator"; grantId: string; subject: string; assignmentId: string };
 
 export interface RoomIdentityRecord extends RoomIdentityProof {
   displayName: string;
@@ -45,6 +46,9 @@ export interface RoomIdentityView {
   role: RoomRole;
   permissions: RoomPermission[];
   isOwner: boolean;
+  roomAdministratorAssignmentId?: string;
+  roomAdministratorRevision?: number;
+  removeProtectedParticipantIds?: string[];
   slots: { host: RoomAuthorityParticipant | null; presenter: RoomAuthorityParticipant | null; owner: RoomAuthorityParticipant | null };
 }
 
@@ -59,9 +63,11 @@ export interface RoomMediaParticipantState {
   readonly epoch: number;
   /** False after revocation or public removal. */
   readonly active: boolean;
+  readonly roomAdministratorAdmission?: true;
 }
 
 export interface RoomScreenSourceAuthority {
+  readonly screenAdministratorAssignments?: Readonly<Record<string, string>>;
   readonly revision: number;
   readonly roomActive: boolean;
   /** Ended is terminal within a room generation; disabled is reversible and stays false here. */
@@ -79,7 +85,7 @@ export interface RoomScreenSourceAuthority {
 export type RoomIdentityLifecycle = Required<Omit<RoomSessionControlState, "hostParticipantId" | "presenterParticipantId">>;
 
 export type RoomIdentityActor =
-  | { actorType: "room-session"; proof: RoomIdentityProof; expiresAtSeconds: number }
+  | { actorType: "room-session"; proof: RoomIdentityProof; expiresAtSeconds: number; roomAdministratorAssignmentId?: string }
   | { actorType: "admin-token"; actorId: string; role: "admin" };
 
 export type RoomIdentityCommand =
@@ -125,7 +131,8 @@ export interface RoomIdentityStorage {
   create(input: RoomIdentityScope & { displayName: string; baseRole: "guest" | "member"; provenance: IdentityProvenance }): Promise<RoomIdentityRecord>;
   admit(input: RoomIdentityScope & { displayName: string; inviteTokenHash?: string }): Promise<RoomIdentityRecord>;
   /** The current generation of a portal account in the room, or a new one when it has none active; the grant was consumed before. */
-  admitAccount(input: RoomIdentityScope & { displayName: string; grantId: string; role: "member" | "presenter" | "host"; subject: string; owner?: boolean }): Promise<{ identity: RoomIdentityRecord; resumed: boolean }>;
+  admitAccount(input: RoomIdentityScope & { displayName: string; grantId: string; role: "member" | "presenter" | "host"; subject: string; owner?: boolean;
+    administratorAssignmentId?: string }): Promise<{ identity: RoomIdentityRecord; resumed: boolean }>;
   beginWaiting(input: RoomIdentityScope & { inviteTokenHash: string; displayName: string; pendingId: string; secretHash: string; expiresAt: string }): Promise<RoomIdentityPending>;
   redeemWaiting(scope: RoomIdentityScope, pendingId: string, secretHash: string): Promise<RoomIdentityRecord>;
   get(scope: RoomIdentityScope, identityId: string): Promise<RoomIdentityRecord | null>;
@@ -135,7 +142,7 @@ export interface RoomIdentityStorage {
   /** Selected participants are read in the same snapshot as the room authority (at most 4096). */
   screenSourceAuthority(scope: RoomIdentityScope, participantIds?: readonly string[]): Promise<RoomScreenSourceAuthority | null>;
   mediaIncarnation(scope: RoomIdentityScope): Promise<string | null>;
-  resolve(proof: RoomIdentityProof): Promise<{ identity: RoomIdentityRecord; authority: RoomIdentityAuthority; role: RoomRole; permissions: RoomPermission[]; isOwner: boolean } | null>;
+  resolve(proof: RoomIdentityProof): Promise<Omit<RoomIdentityView, "slots"> | null>;
   resolveView(proof: RoomIdentityProof): Promise<RoomIdentityView | null>;
   claimHost(proof: RoomIdentityMutationProof, expectedRevision: number): Promise<RoomIdentityAuthority>;
   transferHost(proof: RoomIdentityMutationProof, toIdentityId: string, expectedRevision: number): Promise<RoomIdentityAuthority>;
@@ -148,7 +155,12 @@ export interface RoomIdentityStorage {
   redeemRecovery(scope: RoomIdentityScope, recoveryId: string, secretHash: string): Promise<RoomIdentityRecord>;
 }
 
-export interface IdentitySelection { identityIds?: string[]; participantId?: string; participantIds?: readonly string[]; accountSubject?: string; recoveryId?: string; inviteTokenHash?: string; pendingId?: string; admissionCount?: boolean; screenPublishers?: boolean; authoritySlots?: boolean }
+export interface IdentitySelection { identityIds?: string[]; participantId?: string; participantIds?: readonly string[]; accountSubject?: string; managedAdministratorAssignmentId?: string; recoveryId?: string; inviteTokenHash?: string; pendingId?: string; admissionCount?: boolean; screenPublishers?: boolean; authoritySlots?: boolean; roomAdministrators?: boolean; roomAdministratorRevision?: boolean; administratorTargets?: boolean; checkManagedAccess?: boolean }
+export interface IdentityManagedAccessWindow {
+  status: string;
+  cutoffMs: number;
+  ownerSubject?: string;
+}
 export interface IdentityTransaction {
   room: IdentityRoomBinding;
   /** Volatile row/object observation token, not a credential or durable room incarnation. */
@@ -158,6 +170,12 @@ export interface IdentityTransaction {
   minimumProtocol: number;
   authority: RoomIdentityAuthority;
   identities: Map<string, RoomIdentityRecord>;
+  /** Active room assignments for the selected identities, from the same snapshot. */
+  roomAdministratorAssignments?: ReadonlyMap<string, string>;
+  roomAdministratorRevision?: number;
+  managedAccess?: IdentityManagedAccessWindow;
+  managedAdministratorAdmission?: boolean;
+  requestManagedMediaRotation?: boolean;
   identityCount: number | null;
   recovery: RoomIdentityRecovery | null;
   invite: RoomInviteRecord | null;

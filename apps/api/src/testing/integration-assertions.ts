@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
 
-import { INTEGRATION_AUDIENCE, INTEGRATION_SCOPES } from "../integration-auth.js";
+import { INTEGRATION_AUDIENCE, INTEGRATION_SCOPES, LEGACY_INTEGRATION_SCOPES } from "../integration-auth.js";
 
 export interface IntegrationTestKey {
   kid: string;
@@ -15,7 +15,7 @@ export function createIntegrationTestKey(kid = "portal-test-1", issuer = "portal
   return { kid, issuer, privateKey, publicJwk: { kty: jwk.kty, crv: jwk.crv, x: jwk.x } };
 }
 
-export function integrationKeysEnv(keys: IntegrationTestKey[], scopes: readonly string[] = INTEGRATION_SCOPES): string {
+export function integrationKeysEnv(keys: IntegrationTestKey[], scopes: readonly string[] = LEGACY_INTEGRATION_SCOPES): string {
   return JSON.stringify(keys.map(key => ({ kid: key.kid, issuer: key.issuer, scopes, publicKey: key.publicJwk })));
 }
 

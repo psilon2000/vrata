@@ -30,6 +30,20 @@ test("personal ownership does not invent the Host capability set for a Member", 
   assert.equal(parsed.isOwner, true); assert.equal(parsed.access.role, "member"); assert.equal(parsed.access.canManageRoomSession, false);
 });
 
+test("the verified room assignment adds resource controls without changing the base role or adding operator permissions", () => {
+  const member = { ...self(), role: "member", permissions: getRoomPermissions("member") };
+  const granted = parseParticipantAuthority({ ...member, isRoomAdministrator: true }, 9, "self")!;
+  assert.equal(granted.isRoomAdministrator, true);
+  assert.equal(granted.access.role, "member");
+  assert.equal(granted.access.canStartScreenShare, true);
+  assert.equal(granted.access.canPresentDocuments, true);
+  assert.equal(granted.access.canManageRoomSession, false);
+  assert.equal(granted.access.canConfigureSurfaceAudio, false);
+  assert.ok(!granted.access.permissions.includes("room.admin"));
+  const unverified = parseParticipantAuthority({ ...member, isRoomAdministrator: "true" }, 9, "self")!;
+  assert.deepEqual(unverified.access.permissions, member.permissions);
+});
+
 test("the private guest drawing marker allows only explicitly granted drawing", () => {
   const guest = { ...self(), role: "guest", permissions: getRoomPermissions("guest") };
   const drawing = { ...guest, permissions: [...guest.permissions, "whiteboard.draw"] };

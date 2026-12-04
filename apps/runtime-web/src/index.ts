@@ -1,7 +1,7 @@
 import { createRoomAccessDebugState, type RoomAccessDebugState, type RoomPermission, type RoomRole, type RoomTemplateSettings, type RoomTemplateSnapshotV1, type RoomTemplateSurface, type SceneBundleIntegrity } from "@vrata/shared-types";
 import { DocumentActionError, DocumentUploadError } from "./document-feedback.js";
-import { parseDocumentUploadPolicy, type DocumentUploadPolicy } from "@vrata/shared-types";
-import type { AuthoritySlots } from "./participant-authority.js";
+import { isRoomAdministratorAssignmentId, parseDocumentUploadPolicy, type DocumentUploadPolicy } from "@vrata/shared-types";
+import { parseAuthorityRevision, type AuthoritySlots } from "./participant-authority.js";
 import { runtimeFetch as fetch } from "./session-upgrade.js";
 import { MediaTokenRequestError, retryableMediaTokenError } from "./media/media-token-error.js";
 
@@ -66,6 +66,8 @@ interface StateTokenResponse {
   identityCredential?: string;
   waitingCredential?: string;
   isOwner?: boolean;
+  isRoomAdministrator?: boolean;
+  roomAdministratorRevision?: number;
   authorityRevision?: number;
   guestWhiteboardDraw?: boolean;
 }
@@ -381,6 +383,8 @@ export interface RuntimeBootResult {
   participantId?: string;
   identityCredential?: string;
   isOwner?: boolean;
+  isRoomAdministrator?: boolean;
+  roomAdministratorRevision?: number;
   authorityRevision?: number;
   guestWhiteboardDraw?: boolean;
   roomType: "standard" | "personal";
@@ -490,6 +494,10 @@ export interface RuntimeSessionControlResponse {
   authorityRevision?: number;
   revision?: number;
   ownerParticipantId?: string | null;
+  roomAdministratorRevision?: number;
+  canManageRoomAdministrators?: boolean;
+  canTransferRoomOwnership?: boolean;
+  removeProtectedParticipantIds?: string[];
   slots?: AuthoritySlots;
   mediaScreenReconciliation?: {
     state: "pending" | "observed" | "unavailable";
@@ -501,6 +509,7 @@ export interface RuntimeSessionControlResponse {
     permissions: RoomPermission[];
     guestWhiteboardDraw?: boolean;
     isOwner?: boolean;
+    isRoomAdministrator?: boolean;
     access?: RoomAccessDebugState;
     status: "active" | "blocked";
     reason?: string | null;
@@ -570,6 +579,8 @@ export async function bootRuntime(
       participantId: accessResponse.participantId,
       identityCredential: accessResponse.identityCredential,
       isOwner: accessResponse.isOwner === true,
+      isRoomAdministrator: accessResponse.isRoomAdministrator,
+      roomAdministratorRevision: accessResponse.roomAdministratorRevision,
       authorityRevision: accessResponse.authorityRevision,
       guestWhiteboardDraw: accessResponse.guestWhiteboardDraw
     } : {}),
@@ -884,6 +895,51 @@ export async function transferRoomOwner(apiBaseUrl: string, roomId: string, sess
   });
   if (!response.ok) throw new Error(`failed_to_transfer_owner:${response.status}`);
   return (await response.json()) as RuntimeSessionControlResponse;
+}
+
+export interface RuntimeRoomAdministrator {
+  assignmentId: string;
+  participantId: string;
+  displayName: string;
+}
+
+export interface RuntimeRoomAdministratorRoster {
+  revision: number;
+  items: RuntimeRoomAdministrator[];
+}
+
+type RoomAdministratorEdit =
+  | { type: "assign"; participantId: string; expectedRevision: number }
+  | { type: "revoke"; assignmentId: string; expectedRevision: number };
+
+export async function fetchRoomAdministrators(apiBaseUrl: string, roomId: string, token: string): Promise<RuntimeRoomAdministratorRoster> {
+  const response = await fetch(new URL(`/api/rooms/${encodeURIComponent(roomId)}/administrators`, apiBaseUrl), {
+    headers: { authorization: `Bearer ${token}` }, cache: "no-store", signal: AbortSignal.timeout(10_000)
+  });
+  if (!response.ok) throw new Error(`failed_to_list_room_administrators:${response.status}`);
+  const { items, revision } = await response.json() as { items?: unknown; revision?: unknown };
+  const parsedRevision = parseAuthorityRevision(revision);
+  if (parsedRevision === null || !Array.isArray(items) || items.some(item => !item
+    || !isRoomAdministratorAssignmentId(item.assignmentId) || typeof item.participantId !== "string"
+    || !item.participantId.length || item.participantId.length > 200 || typeof item.displayName !== "string")) {
+    throw new Error("invalid_room_administrator_roster");
+  }
+  return { revision: parsedRevision, items };
+}
+
+export async function editRoomAdministrators(apiBaseUrl: string, roomId: string, token: string, command: RoomAdministratorEdit) {
+  const base = `/api/rooms/${encodeURIComponent(roomId)}/administrators`;
+  const path = command.type === "revoke" ? `${base}/${encodeURIComponent(command.assignmentId)}/revoke` : base;
+  const response = await fetch(new URL(path, apiBaseUrl), {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ expectedRevision: command.expectedRevision,
+      ...(command.type === "assign" ? { participantId: command.participantId } : {}) })
+  });
+  if (!response.ok) throw new Error(`failed_to_edit_room_administrators:${response.status}`);
+  const revision = parseAuthorityRevision((await response.json())?.revision);
+  if (revision === null) throw new Error("invalid_room_administrator_revision");
+  return { roomAdministratorRevision: revision };
 }
 
 export async function grantRoomPresenter(apiBaseUrl: string, roomId: string, sessionToken: string, participantId: string): Promise<RuntimeSessionControlResponse> {

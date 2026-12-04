@@ -1,7 +1,8 @@
 import { IMAGE_VIEWER_OBJECT_TYPE, PDF_PRESENTATION_OBJECT_TYPE, SCREEN_SHARE_OBJECT_TYPE, VIDEO_PLAYER_OBJECT_TYPE, WHITEBOARD_OBJECT_TYPE, type RoomTemplateSurface } from "@vrata/shared-types";
 import { MEETING_ACTIONS, meetingActionReason, type MeetingAction, type MeetingAvailabilityContext } from "./meeting-availability.js";
 import { currentLocale, onLocaleChange, t, type MessageKey } from "../i18n/i18n.js";
-import { buildMeetingPeople, meetingPersonRole, meetingRoleLabel, type MeetingPerson, type MeetingPersonInput, type MeetingPeopleAuthority, type HostAction, type ParticipantAction } from "./meeting-people.js";
+import type { RuntimeRoomAdministrator } from "../index.js";
+import { buildMeetingPeople, meetingDisplayName, meetingPersonRole, meetingRoleLabel, type MeetingPerson, type MeetingPersonInput, type MeetingPeopleAuthority, type HostAction, type ParticipantAction } from "./meeting-people.js";
 import { resolveMeetingSurfaceTarget } from "./meeting-surface-target.js";
 import { createMeetingWorkspace, isMeetingActionHidden, requireMeetingElement, type HandOffSceneInput } from "./meeting-workspace.js";
 
@@ -28,6 +29,7 @@ export function createMeetingNavigationRuntime(input: {
   authority?: () => MeetingPeopleAuthority;
   participantCommands?: (target: string) => ParticipantAction[];
   offlinePresenter?: () => MeetingPersonInput | null;
+  roomAdministrators?: () => readonly RuntimeRoomAdministrator[];
   requestHostAction?: (action: ParticipantAction, target: string, initiator: HTMLElement) => void;
 }) {
   const document = input.document;
@@ -96,15 +98,28 @@ export function createMeetingNavigationRuntime(input: {
     const authority = input.authority?.();
     const role = authority && meetingPersonRole({ participantId: context.localParticipantId }, context.localParticipantId, authority);
     selfRole.hidden = !context.admitted || context.blocked || !role;
-    if (role) text(selfRole, meetingRoleLabel(role));
+    if (role) text(selfRole, meetingRoleLabel(role, false, authority?.selfIsRoomAdministrator));
     const offline = context.canManagePeople ? input.offlinePresenter?.() : null;
     // Management now lives in the cards, so give managers the entire accepted roster rather than the shorter viewer list.
     const normalized = buildMeetingPeople(context.blocked ? [] : people, context.localParticipantId, context.canManagePeople ? 256 : 64, authority);
-    const cards = normalized.people.map(person => ({ ...person, offline: offline?.participantId === person.key,
-      commands: input.participantCommands?.(person.key) ?? [] }));
+    const roster = context.admitted && !context.blocked ? input.roomAdministrators?.() ?? [] : [];
+    const administrators = new Set(roster.map(item => item.participantId));
+    const cards: Array<MeetingPerson & { offline: boolean; commands: ParticipantAction[] }> = normalized.people.map(person => ({
+      ...person, offline: offline?.participantId === person.key,
+      roomAdministrator: administrators.has(person.key) || person.self && authority?.selfIsRoomAdministrator === true,
+      commands: input.participantCommands?.(person.key) ?? []
+    }));
     if (offline && !cards.some(person => person.key === offline.participantId)) {
       cards.push({ key: offline.participantId, name: offline.displayName ?? t("nav.personFallback"), self: false,
-        role: "presenter", audio: "Not in audio", offline: true, commands: input.participantCommands?.(offline.participantId) ?? [] });
+        role: "presenter", audio: "Not in audio", offline: true, roomAdministrator: administrators.has(offline.participantId),
+        commands: input.participantCommands?.(offline.participantId) ?? [] });
+    }
+    const listed = new Set(cards.map(person => person.key));
+    for (const item of roster) {
+      if (listed.has(item.participantId)) continue;
+      cards.push({ key: item.participantId, name: meetingDisplayName(item.displayName) ?? t("nav.personFallback"),
+        self: item.participantId === context.localParticipantId, audio: "Not in audio", offline: !people.some(person => person.participantId === item.participantId),
+        roomAdministrator: true, commands: input.participantCommands?.(item.participantId) ?? [] });
     }
     const signature = JSON.stringify({ cards, total: normalized.people.length, truncated: normalized.truncated, blocked: context.blocked, locale: currentLocale() });
     if (signature !== lastPeople) {
@@ -121,8 +136,11 @@ export function createMeetingNavigationRuntime(input: {
         name.textContent = person.name;
         const heading = document.createElement(person.commands.length ? "summary" : "div");
         heading.className = "meeting-person-summary";
-        if (person.role !== undefined) {
-          const role = document.createElement("span"); role.className = "meeting-person-role"; role.textContent = `${meetingRoleLabel(person.role, person.owner)} — `;
+        if (person.role !== undefined || person.roomAdministrator) {
+          const role = document.createElement("span");
+          role.className = "meeting-person-role";
+          role.textContent = `${person.role === undefined && person.roomAdministrator ? t("people.roomAdministrator")
+            : meetingRoleLabel(person.role, person.owner, person.roomAdministrator)} — `;
           heading.append(role);
         }
         heading.append(name, document.createTextNode(`${person.self ? t("nav.self") : ""} — ${t(person.offline ? "people.offline" : audioLabels[person.audio])}`));

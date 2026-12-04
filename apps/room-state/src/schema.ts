@@ -32,3 +32,28 @@ export interface PresenceState {
   serverTimeMs?: number;
   updatedAt: string;
 }
+
+export interface AvatarReliableStatePayload {
+  participantId: string;
+  avatarId: string;
+  recipeVersion: 1;
+  inputMode: string;
+  seated: boolean;
+  seatId?: string;
+  muted: boolean;
+  audioActive: boolean;
+  updatedAt: string;
+}
+
+export function isAvatarReliableStatePayload(input: unknown): input is AvatarReliableStatePayload {
+  if (!input || typeof input !== "object") return false;
+  const state = input as Record<string, unknown>;
+  return typeof state.participantId === "string"
+    && typeof state.avatarId === "string"
+    && state.recipeVersion === 1
+    && typeof state.inputMode === "string"
+    && typeof state.seated === "boolean"
+    && typeof state.muted === "boolean"
+    && typeof state.audioActive === "boolean"
+    && typeof state.updatedAt === "string";
+}

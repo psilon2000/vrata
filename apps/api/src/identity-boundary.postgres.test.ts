@@ -34,7 +34,8 @@ test("activated boundary rejects legacy issuance and refreshes while requiring p
   const schema = `identity_boundary_${randomUUID().replaceAll("-", "")}`;
   const adminPool = new Pool({ connectionString: process.env.VRATA_TEST_POSTGRES_URL });
   const connection = new URL(process.env.VRATA_TEST_POSTGRES_URL);
-  connection.searchParams.set("options", `-c search_path=${schema},public`);
+  // Renaming the fixture's policy table must not reveal a different test's public table.
+  connection.searchParams.set("options", `-c search_path=${schema}`);
   const pool = new Pool({ connectionString: connection.href });
   const apiPort = await freePort(), statePort = await freePort();
   const base = `http://127.0.0.1:${apiPort}`;

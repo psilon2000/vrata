@@ -32,7 +32,7 @@ import {
   mapWaitingRoomRequestRow
 } from "./storage-row-mappers.js";
 import { activateSurfaceHandler, advanceDocumentBinding, applyDocumentSurfaceGuard, lockRoomDocumentAssignments, markSurfaceChanges,
-  readSurfaceHandlerGeneration, rejectLegacyBindAfterCleanup, type SurfaceGuardInput, type SurfaceGuardResult } from "./document-surface-guard-storage.js";
+  readSurfaceHandlerGeneration, readSurfaceDocumentReceipt, rejectLegacyBindAfterCleanup, type SurfaceGuardInput, type SurfaceGuardResult } from "./document-surface-guard-storage.js";
 
 import type {
   AssetRecord,
@@ -74,7 +74,7 @@ import { assertRoomTemplatePatch, materializeStoredRoomInput } from "./room-temp
 import { roomSupportsRemoteBrowserUrlPolicy } from "./room-browser-url-policy.js";
 import { transitionPostgresReferenceCatalog } from "./storage-template-catalog.js";
 import { createMemoryRoomIdentities } from "./identity/memory.js";
-import { createPostgresRoomIdentities, assertPostgresEffect, loadPostgresPersonalOwner } from "./identity/postgres.js";
+import { createPostgresRoomIdentities, assertPostgresEffect, loadPostgresPersonalOwner, loadPostgresRoomAdministratorAssignments } from "./identity/postgres.js";
 import { assertPersonalOwnerResponse } from "./identity/personal-owner-response.js";
 import type { RoomIdentityCredential } from "@vrata/shared-types/identity-credential";
 import { createMemoryAdmissionBudget, createPostgresAdmissionBudget } from "./identity/admission-budget.js";
@@ -97,6 +97,8 @@ import { assertVirtualRoomDeadline, captureVirtualRoomGuard, runVirtualRoomEffec
 import { roomFenceTransaction, confirmedRoomWriteRejection, RoomFenceCommitUncertain } from "./identity/fence-transaction.js";
 import { IdentityBoundaryError } from "./identity/legacy-boundary.js";
 import { installRoomIdentitySchema } from "./identity/postgres-schema.js";
+import { createPostgresRoomAdministrators } from "./identity/room-administrators-postgres.js";
+import { assertRoomAdministratorPin } from "./identity/room-administrators.js";
 import { identityLifecycleChanged, IDENTITY_LIFECYCLE_REQUIRES_V2 } from "./identity/lifecycle.js";
 import { identityLifecycle } from "./identity/authority.js";
 import { assertV2InviteInput } from "./identity/invite-policy.js";
@@ -109,6 +111,7 @@ import { installRoomPluginSchema } from "./plugins/postgres-schema.js";
 import { assertPluginAuthor, pluginSessionGuard } from "./plugins/access-policy.js";
 import { MemoryIntegrationOperations, PostgresIntegrationOperations } from "./storage-integration-operations.js";
 import { MemoryManagedRooms, PostgresManagedRooms } from "./storage-managed-rooms.js";
+import { createPostgresManagedRoomAdministrators } from "./storage-managed-room-administrators.js";
 
 export { initPostgresStorageWithRetry } from "./storage-init-retry.js";
 
@@ -275,6 +278,7 @@ export class MemoryStorage implements Storage {
   private readonly identityPolicy = createMemoryIdentityProtocol();
   readonly identityProtocol: Storage["identityProtocol"] = this.identityPolicy;
   readonly roomIdentities: Storage["roomIdentities"];
+  readonly roomAdministrators: Storage["roomAdministrators"];
   readonly reserveIdentityAdmission: Storage["reserveIdentityAdmission"];
   private readonly pluginAdapter: ReturnType<typeof createMemoryRoomPlugins>;
   readonly roomPlugins: Storage["roomPlugins"];
@@ -286,6 +290,7 @@ export class MemoryStorage implements Storage {
       id => this.roomInvites.get(id), id => this.waitingRoomRequests.get(id), request => { this.waitingRoomRequests.set(request.requestId, request); },
       roomId => this.mediaIncarnation(roomId));
     this.roomIdentities = this.identityAdapter.storage;
+    this.roomAdministrators = this.identityAdapter.administrators;
     this.pluginAdapter = createMemoryRoomPlugins(roomId => this.rooms.get(roomId), {
       minimum: () => this.identityPolicy.current(), now: identityNow,
       check: (actor, author) => {
@@ -293,7 +298,7 @@ export class MemoryStorage implements Storage {
         const room = this.rooms.get(scope.roomId);
         if (!room || room.tenantId !== scope.tenantId) throw new IdentityStorageError("room_not_found");
         if (actor.actorType === "room-session") {
-          const current = this.identityAdapter.assertCurrentEffect(pluginSessionGuard(actor));
+          const current = this.identityAdapter.assertCurrentEffect(pluginSessionGuard(actor, author));
           if (author) assertPluginAuthor(current, room.roomType);
         } else {
           if (!author) throw new IdentityStorageError("identity_forbidden");
@@ -1251,6 +1256,8 @@ export class PostgresStorage implements Storage {
   readonly roomPlugins: Storage["roomPlugins"];
   readonly roomPluginAccess: Storage["roomPluginAccess"];
   readonly roomIdentities: Storage["roomIdentities"];
+  readonly roomAdministrators: Storage["roomAdministrators"];
+  readonly managedRoomAdministrators: NonNullable<Storage["managedRoomAdministrators"]>;
   readonly identityProtocol: Storage["identityProtocol"];
   readonly reserveIdentityAdmission: Storage["reserveIdentityAdmission"];
   private readonly integrationOperations: PostgresIntegrationOperations;
@@ -1261,6 +1268,12 @@ export class PostgresStorage implements Storage {
     this.integrationOperations = new PostgresIntegrationOperations(pool);
     this.managedRooms = new PostgresManagedRooms(pool, roomId => this.getRoom(roomId));
     this.roomIdentities = createPostgresRoomIdentities(pool, identityNow);
+    this.roomAdministrators = createPostgresRoomAdministrators(pool, identityNow);
+    this.managedRoomAdministrators = createPostgresManagedRoomAdministrators(pool, {
+      getRoom: (client, roomId) => this.getRoomFrom(client, roomId),
+      updateGuestAccess: (client, roomId, revision, guestAccess, operationId) =>
+        this.applyManagedRoomAccess(client, roomId, revision, { guestAccess }, operationId)
+    });
     this.identityProtocol = createPostgresIdentityProtocol(pool);
     const plugins = createPostgresRoomPluginAdapter(pool, identityNow);
     this.roomPlugins = plugins.storage;
@@ -1271,7 +1284,7 @@ export class PostgresStorage implements Storage {
     await roomFenceTransaction(this.pool, {}, async (client, checkAlive) => {
       const held = await client.query("select 1 from rooms where tenant_id=$1 and room_id=$2 for share", [proof.tenantId, proof.roomId]);
       if (!held.rowCount) throw new IdentityStorageError("room_not_found");
-      const room = await new PostgresStorage(this.pool, this.identityNow, client).getRoom(proof.roomId);
+      const room = await this.getRoomFrom(client, proof.roomId);
       const state = await loadPostgresPersonalOwner(client, proof);
       checkAlive();
       const identity = assertPersonalOwnerResponse(state, proof, this.identityNow());
@@ -1800,7 +1813,10 @@ export class PostgresStorage implements Storage {
     return result.rows.map(mapRoomRow);
   }
   async getRoom(roomId: string): Promise<RoomRecord | null> {
-    const row = await this.readRoomRow(roomId);
+    return this.getRoomFrom(this.effectDatabase, roomId);
+  }
+  private async getRoomFrom(database: Pool | PoolClient, roomId: string): Promise<RoomRecord | null> {
+    const row = await this.readRoomRow(roomId, database);
     return row ? mapRoomRow(row) : null;
   }
   async getRoomForRemoteBrowser(roomId: string): Promise<{ room: RoomRecord; policyRevision: string } | null> {
@@ -1808,8 +1824,8 @@ export class PostgresStorage implements Storage {
     return row ? { room: mapRoomRow(row), policyRevision: row.managed_browser_policy_revision
       ? `${row.remote_browser_policy_revision}:${row.managed_browser_policy_revision}` : row.remote_browser_policy_revision } : null;
   }
-  private async readRoomRow(roomId: string) {
-    const result = await this.effectDatabase.query<Parameters<typeof mapRoomRow>[0] & {
+  private async readRoomRow(roomId: string, database = this.effectDatabase) {
+    const result = await database.query<Parameters<typeof mapRoomRow>[0] & {
       remote_browser_policy_revision: string; managed_browser_policy_revision: string | null;
     }>(`
       select r.room_id, r.tenant_id, r.template_id, r.template_version, r.template_snapshot,
@@ -2100,7 +2116,7 @@ export class PostgresStorage implements Storage {
     const client = await this.pool.connect();
     try {
       await client.query("begin");
-      const room = (await client.query(`select tenant_id,room_id,status,disabled_at from rooms where room_id=$1 for update`, [input.roomId])).rows[0];
+      const room = (await client.query(`select tenant_id,room_id,room_type,status,disabled_at from rooms where room_id=$1 for update`, [input.roomId])).rows[0];
       if (!room || room.status === "disabled" || room.disabled_at) throw new IdentityStorageError("room_blocked");
       const floor = (await client.query("select minimum_protocol from room_identity_protocol_policy where singleton=true for share")).rows[0];
       if (!floor || floor.minimum_protocol < 2) throw new IdentityStorageError("identity_forbidden");
@@ -2108,18 +2124,24 @@ export class PostgresStorage implements Storage {
         where tenant_id=$1 and room_id=$2`, [room.tenant_id, input.roomId])).rows[0];
       if (authority?.lifecycle?.endedAt) throw new IdentityStorageError("room_blocked");
       let authorized = input.actor.actorType === "admin-token" && input.actor.role === "admin" && Boolean(input.actor.actorId);
+      let currentAssignmentId: string | undefined;
       if (input.actor.actorType === "room-session") {
         const proof = input.actor.proof;
         const identity = (await client.query(`select identity_id,participant_id,auth_epoch,revoked_at from room_identities_v2
           where tenant_id=$1 and room_id=$2 and identity_id=$3`, [room.tenant_id, input.roomId, proof.identityId])).rows[0];
-        authorized = proof.tenantId === room.tenant_id && proof.roomId === room.room_id && Boolean(identity) && !identity.revoked_at
-          && identity.participant_id === proof.participantId && identity.auth_epoch === proof.authEpoch
-          && [authority?.host_identity_id, authority?.owner_identity_id].includes(proof.identityId);
+        const active = proof.tenantId === room.tenant_id && proof.roomId === room.room_id && Boolean(identity) && !identity.revoked_at
+          && identity.participant_id === proof.participantId && identity.auth_epoch === proof.authEpoch;
+        if (active && input.actor.roomAdministratorAssignmentId !== undefined && room.room_type === "personal") {
+          currentAssignmentId = (await loadPostgresRoomAdministratorAssignments(client, proof, [proof.identityId])).get(proof.identityId);
+        }
+        authorized = active && (input.actor.roomAdministratorAssignmentId !== undefined
+          || [authority?.host_identity_id, authority?.owner_identity_id].includes(proof.identityId));
       }
       // All waits and authority reads precede the one mutation-time clock sample.
       const at = this.identityNow();
       assertActorSession(input.actor, at);
       if (!authorized) throw new IdentityStorageError("identity_forbidden");
+      if (input.actor.actorType === "room-session") assertRoomAdministratorPin(input.actor.roomAdministratorAssignmentId, currentAssignmentId);
       assertV2InviteInput(input, () => at);
       const invite: RoomInviteRecord = {
         inviteId: crypto.randomUUID(), roomId: input.roomId, tokenHash: input.tokenHash, role: input.role,
@@ -2414,6 +2436,9 @@ export class PostgresStorage implements Storage {
       : roomFenceTransaction(this.pool, {}, client => applyDocumentSurfaceGuard(client, input));
   }
   readSurfaceHandlerGeneration() { return readSurfaceHandlerGeneration(this.pool); }
+  readSurfaceDocumentReceipt(input: Parameters<typeof readSurfaceDocumentReceipt>[1]) {
+    return readSurfaceDocumentReceipt(this.pool, input);
+  }
   activateSurfaceHandler(observedGeneration: string, instanceId: string) {
     return activateSurfaceHandler(this.pool, observedGeneration, instanceId);
   }
@@ -2730,8 +2755,14 @@ export class PostgresStorage implements Storage {
         // Serialize with document effects and keep visibility stable through a browser policy update.
         await client.query("select 1 from rooms where room_id=$1 for update", [roomId]);
       }
-      const result = await client.query(
-        `update integration_rooms
+      return this.applyManagedRoomAccess(client, roomId, expectedRevision, patch, operationId);
+    });
+  }
+
+  private async applyManagedRoomAccess(client: PoolClient, roomId: string, expectedRevision: number, patch: ManagedRoomAccessPatch,
+    operationId: string): Promise<RoomRecord | "revision_mismatch" | "room_closed" | null> {
+    const result = await client.query(
+      `update integration_rooms
             set access_until = coalesce($3::timestamptz, access_until), grace_seconds = coalesce($4::integer, grace_seconds),
                 status = coalesce($5::text, status), media_modes = coalesce($7::jsonb, media_modes),
                 guest_access = coalesce($8::text, guest_access),
@@ -2742,37 +2773,35 @@ export class PostgresStorage implements Storage {
                     and (coalesce($5::text, status) = 'paused' or access_until + grace_seconds * interval '1 second' <= now())
                   then now() else rotate_requested_at end
           where room_id = $1 and revision = $2 and status <> 'closed'`,
-        [roomId, expectedRevision, patch.accessUntil ?? null, patch.graceSeconds ?? null, patch.status ?? null, operationId,
-          patch.mediaModes ? JSON.stringify(patch.mediaModes) : null, patch.guestAccess ?? null]
-      );
-      if ((result.rowCount ?? 0) === 0) {
-        const existing = await client.query<{ status: string }>("select status from integration_rooms where room_id = $1", [roomId]);
-        if (!existing.rows[0]) return null;
-        return existing.rows[0].status === "closed" ? "room_closed" : "revision_mismatch";
-      }
-      const scoped = new PostgresStorage(this.pool, this.identityNow, client);
-      const room = await scoped.getRoom(roomId);
-      if (patch.guestAccess !== undefined) {
-        if (room?.managed?.kind !== "custom") throw new Error("room_guest_access_not_supported");
-        // The same integration room lock is held by issue and exchange. The durable enforcer finishes
-        // revoking the guest identities and retiring their media access after the transaction commits.
-        await client.query(
-          `update integration_grants
+      [roomId, expectedRevision, patch.accessUntil ?? null, patch.graceSeconds ?? null, patch.status ?? null, operationId,
+        patch.mediaModes ? JSON.stringify(patch.mediaModes) : null, patch.guestAccess ?? null]
+    );
+    if ((result.rowCount ?? 0) === 0) {
+      const existing = await client.query<{ status: string }>("select status from integration_rooms where room_id = $1", [roomId]);
+      if (!existing.rows[0]) return null;
+      return existing.rows[0].status === "closed" ? "room_closed" : "revision_mismatch";
+    }
+    const room = await this.getRoomFrom(client, roomId);
+    if (patch.guestAccess !== undefined) {
+      if (room?.managed?.kind !== "custom") throw new Error("room_guest_access_not_supported");
+      // The same integration room lock is held by issue and exchange. The durable enforcer finishes
+      // revoking the guest identities and retiring their media access after the transaction commits.
+      await client.query(
+        `update integration_grants
               set revoked_at = now(), revoke_reason = 'guest_access_changed', revision = revision + 1,
                   last_operation_id = $3, updated_at = now()
             where room_id = $1 and role = 'guest' and revoked_at is null
               and not (($2 in ('invite', 'public') and purpose = 'invite') or ($2 = 'public' and purpose = 'visit'))`,
-          [roomId, patch.guestAccess, operationId]
-        );
-      }
-      if (patch.remoteBrowserUrlPolicy === undefined) return room;
-      if (!room || !roomSupportsRemoteBrowserUrlPolicy(room)) throw new Error("room_remote_browser_url_policy_not_supported");
-      const policy = patch.remoteBrowserUrlPolicy === "public-https" ? patch.remoteBrowserUrlPolicy : null;
-      await client.query("update rooms set remote_browser_url_policy = $2 where room_id = $1", [roomId, policy]);
-      if (policy) room.remoteBrowserUrlPolicy = policy;
-      else delete room.remoteBrowserUrlPolicy;
-      return room;
-    });
+        [roomId, patch.guestAccess, operationId]
+      );
+    }
+    if (patch.remoteBrowserUrlPolicy === undefined) return room;
+    if (!room || !roomSupportsRemoteBrowserUrlPolicy(room)) throw new Error("room_remote_browser_url_policy_not_supported");
+    const policy = patch.remoteBrowserUrlPolicy === "public-https" ? patch.remoteBrowserUrlPolicy : null;
+    await client.query("update rooms set remote_browser_url_policy = $2 where room_id = $1", [roomId, policy]);
+    if (policy) room.remoteBrowserUrlPolicy = policy;
+    else delete room.remoteBrowserUrlPolicy;
+    return room;
   }
   beginIntegrationOperation(input: IntegrationOperationStart): Promise<{ created: boolean; operation: IntegrationOperationRecord }> { return this.integrationOperations.begin(input); }
   claimIntegrationOperation(operationId: string, leaseSeconds: number): Promise<IntegrationOperationRecord | null> { return this.integrationOperations.claim(operationId, leaseSeconds); }
@@ -2785,7 +2814,9 @@ export class PostgresStorage implements Storage {
   issueManagedRoomGrant(input: ManagedRoomGrantInput): Promise<ManagedRoomGrantIssueResult> { return this.managedRooms.issueManagedRoomGrant(input); }
   getManagedRoomGrant(grantId: string): Promise<ManagedRoomGrantRecord | null> { return this.managedRooms.getManagedRoomGrant(grantId); }
   revokeManagedRoomGrant(grantId: string, reason: string | null, operationId: string): Promise<ManagedRoomGrantRecord | null> { return this.managedRooms.revokeManagedRoomGrant(grantId, reason, operationId); }
-  consumeManagedRoomGrant(roomId: string, codeHash: string): Promise<ManagedRoomGrantConsumeResult> { return this.managedRooms.consumeManagedRoomGrant(roomId, codeHash); }
+  consumeManagedRoomGrant(roomId: string, codeHash: string, administratorCodeHash?: string): Promise<ManagedRoomGrantConsumeResult> {
+    return this.managedRooms.consumeManagedRoomGrant(roomId, codeHash, administratorCodeHash);
+  }
   releaseManagedRoomGrantUse(grantId: string): Promise<void> { return this.managedRooms.releaseManagedRoomGrantUse(grantId); }
   recordManagedRoomGrantIdentity(grantId: string, identityId: string): Promise<void> { return this.managedRooms.recordManagedRoomGrantIdentity(grantId, identityId); }
   requestManagedRoomRotation(roomId: string): Promise<void> { return this.managedRooms.requestManagedRoomRotation(roomId); }

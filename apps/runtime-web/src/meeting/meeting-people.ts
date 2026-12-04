@@ -2,7 +2,8 @@ import { isRoomRole, type RoomRole } from "@vrata/shared-types";
 import type { AuthoritySlots } from "../participant-authority.js";
 import { t } from "../i18n/i18n.js";
 
-export const participantActions = ["grant-presenter", "revoke-presenter", "remove-participant", "transfer-host", "transfer-owner"] as const;
+export const participantActions = ["grant-presenter", "revoke-presenter", "remove-participant", "transfer-host", "transfer-owner",
+  "assign-room-administrator", "revoke-room-administrator"] as const;
 export type ParticipantAction = typeof participantActions[number];
 export type HostAction = ParticipantAction | "lock" | "unlock" | "end";
 
@@ -21,12 +22,14 @@ export interface MeetingPerson {
   audio: "Mic on" | "Muted" | "Audio connected" | "Not in audio";
   role?: RoomRole | null;
   owner?: boolean;
+  roomAdministrator?: boolean;
 }
 
 export interface MeetingPeopleAuthority {
   identityProtocolVersion: 2 | null;
   stateKnown: boolean;
   selfRole: RoomRole | null;
+  selfIsRoomAdministrator?: boolean;
   hostParticipantId: string | null;
   presenterParticipantId: string | null;
   ownerParticipantId: string | null;
@@ -50,9 +53,10 @@ export function meetingPersonRole(person: MeetingPersonInput, localParticipantId
   return role;
 }
 
-export function meetingRoleLabel(role: RoomRole | null | undefined, owner = false): string {
+export function meetingRoleLabel(role: RoomRole | null | undefined, owner = false, roomAdministrator = false): string {
   const title = t(role ? `nav.role.${role}` : "nav.role.pending");
-  return owner ? t("nav.role.owner", { role: title }) : title;
+  const base = owner ? t("nav.role.owner", { role: title }) : title;
+  return roomAdministrator ? t("nav.role.roomAdministrator", { role: base }) : base;
 }
 
 /** Display names are untrusted plain text, not role or account authority. */

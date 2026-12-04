@@ -4,8 +4,8 @@ A room behavior is an external `.vrata-plugin.json` package built with `@vrata/r
 
 ## Who can manage behaviors
 
-- The current Host of the room with a proven identity-v2 session, the proven owner of a personal room, or a platform administrator through the API.
-- Members, Guests and Presenters cannot upload, enable or delete packages; the server checks the current role on every request.
+- The current Host, the owner of a personal room, or an active room administrator with a verified identity-v2 session can manage behaviors in their room. A platform administrator can also do so through the API.
+- The base Member, Guest and Presenter roles do not confer these privileges. The API checks current authority on every request.
 - On a server whose shared identity floor is still 1 the behavior routes are closed: the room UI shows no author panel and loads no sandbox.
 
 ## Room UI

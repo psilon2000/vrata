@@ -1,4 +1,4 @@
-import { getRoomPermissions, isGuestSceneSwitchAccess, isRoomMediaPolicy, isRoomPermission, isRoomRole, isSceneEffectSwitchState, type GuestSceneSwitchAccess, type RoomMediaPolicy, type RoomRole, type RoomPermission } from "@vrata/shared-types";
+import { getRoomPermissions, isGuestSceneSwitchAccess, isRoomAdministratorAssignmentId, isRoomMediaPolicy, isRoomPermission, isRoomRole, isSceneEffectSwitchState, type GuestSceneSwitchAccess, type RoomMediaPolicy, type RoomRole, type RoomPermission } from "@vrata/shared-types";
 import { SocketAuthorityError, type ReadIdentityProtocolPolicy } from "./identity-boundary.js";
 import type { ParticipantAccessState } from "./state.js";
 
@@ -14,6 +14,9 @@ export interface VerifiedRoomSessionV2 {
   authorityRevision: number;
   role: RoomRole;
   permissions: RoomPermission[];
+  roomAdministratorAssignmentId?: string;
+  roomAdministratorRevision?: number;
+  roomAdministratorAdmission?: true;
   guestWhiteboardDraw?: boolean;
   sceneMediaSurfaces?: ParticipantAccessState["sceneMediaSurfaces"];
   roomTemplate?: ParticipantAccessState["roomTemplate"];
@@ -23,26 +26,47 @@ export interface VerifiedRoomSessionV2 {
   mediaPolicy?: RoomMediaPolicy;
 }
 
-export type VerifiedParticipantAuthority = Pick<VerifiedRoomSessionV2,
+type VerifiedAdministrator = Pick<VerifiedRoomSessionV2, "roomAdministratorAssignmentId" | "roomAdministratorRevision">;
+export type VerifiedParticipantAuthority = VerifiedAdministrator & Pick<VerifiedRoomSessionV2,
   "tenantId" | "identityId" | "authEpoch" | "authorityRevision" | "role" | "permissions">;
+
+/** Roster changes do not increment the leading/presenting revision. Order both snapshots separately. */
+function latestAdministrator(previous: VerifiedAdministrator, incoming: VerifiedAdministrator): VerifiedAdministrator {
+  if (incoming.roomAdministratorRevision === undefined) {
+    // A previous API version cannot verify a cached assignment.
+    return previous.roomAdministratorRevision === undefined ? {}
+      : { roomAdministratorRevision: undefined, roomAdministratorAssignmentId: undefined };
+  }
+  const before = previous.roomAdministratorRevision ?? -1, after = incoming.roomAdministratorRevision ?? -1;
+  if (before === after && previous.roomAdministratorAssignmentId !== incoming.roomAdministratorAssignmentId) {
+    throw new SocketAuthorityError(1013, "identity_authority_unavailable");
+  }
+  const latest = after < before ? previous : incoming;
+  return { roomAdministratorRevision: latest.roomAdministratorRevision, roomAdministratorAssignmentId: latest.roomAdministratorAssignmentId };
+}
 
 /** Session continuity is checked per socket; effective access is ordered across all of its participant's sockets. */
 export function latestVerifiedParticipantAuthority(previous: VerifiedParticipantAuthority | undefined,
   incoming: VerifiedRoomSessionV2): VerifiedParticipantAuthority {
+  let administrator: VerifiedAdministrator | undefined;
   if (previous) {
     if (incoming.tenantId !== previous.tenantId || incoming.identityId !== previous.identityId || incoming.authEpoch < previous.authEpoch) {
       throw new SocketAuthorityError(1008, "invalid_session_token");
     }
     if (incoming.authEpoch === previous.authEpoch) {
-      if (incoming.authorityRevision < previous.authorityRevision) return previous;
+      administrator = latestAdministrator(previous, incoming);
+      if (incoming.authorityRevision < previous.authorityRevision) {
+        return administrator.roomAdministratorRevision === previous.roomAdministratorRevision ? previous : { ...previous, ...administrator };
+      }
       if (incoming.authorityRevision === previous.authorityRevision
         && (incoming.role !== previous.role || JSON.stringify(incoming.permissions) !== JSON.stringify(previous.permissions))) {
         throw new SocketAuthorityError(1013, "identity_authority_unavailable");
       }
     }
   }
+  administrator ??= latestAdministrator({}, incoming);
   return { tenantId: incoming.tenantId, identityId: incoming.identityId, authEpoch: incoming.authEpoch,
-    authorityRevision: incoming.authorityRevision, role: incoming.role, permissions: [...incoming.permissions] };
+    authorityRevision: incoming.authorityRevision, role: incoming.role, permissions: [...incoming.permissions], ...administrator };
 }
 
 /** Concurrent poll and command checks must never restore an older grant. */
@@ -54,13 +78,14 @@ export function latestVerifiedRoomSession(previous: VerifiedRoomSessionV2 | null
   }
   if (incoming.authorityRevision < previous.authorityRevision) {
     // Keep the newer role, but never authorize a switch using a previous read.
-    return previous.guestSceneSwitchAccess ? { ...previous, guestSceneSwitchAccess: undefined } : previous;
+    const roleSnapshot = previous.guestSceneSwitchAccess ? { ...previous, guestSceneSwitchAccess: undefined } : previous;
+    return { ...roleSnapshot, ...latestAdministrator(previous, incoming) };
   }
   if (incoming.authorityRevision === previous.authorityRevision
     && (incoming.role !== previous.role || JSON.stringify(incoming.permissions) !== JSON.stringify(previous.permissions))) {
     throw new SocketAuthorityError(1013, "identity_authority_unavailable");
   }
-  return incoming;
+  return { ...incoming, ...latestAdministrator(previous, incoming) };
 }
 
 function validSession(value: unknown, roomId: string, participantId: string): value is VerifiedRoomSessionV2 {
@@ -68,6 +93,11 @@ function validSession(value: unknown, roomId: string, participantId: string): va
   const result = value as VerifiedRoomSessionV2;
   const permissions = isRoomRole(result.role) ? getRoomPermissions(result.role) : null;
   return result.roomId === roomId && result.participantId === participantId
+    && (result.roomAdministratorRevision === undefined ? result.roomAdministratorAssignmentId === undefined
+      : Number.isSafeInteger(result.roomAdministratorRevision) && result.roomAdministratorRevision >= 0
+        && (result.roomAdministratorAssignmentId === undefined || isRoomAdministratorAssignmentId(result.roomAdministratorAssignmentId)))
+    && (result.roomAdministratorAdmission === undefined
+      || result.roomAdministratorAdmission === true && result.roomAdministratorAssignmentId !== undefined)
     && (result.guestWhiteboardDraw === undefined || result.guestWhiteboardDraw === true && result.role === "guest")
     && (result.guestSceneSwitchAccess === undefined || (result.role === "guest" &&
       isGuestSceneSwitchAccess(result.guestSceneSwitchAccess) && result.guestSceneSwitchAccess.versionId === result.sceneEffectVersionId))

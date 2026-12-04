@@ -75,3 +75,18 @@ test("participant authority is shared across sessions but never across principal
     error => error instanceof SocketAuthorityError && error.closeCode === 1008);
   assert.equal("sessionId" in newerEpoch, false, "shared authority must not retain another socket's continuity proof");
 });
+
+test("stale socket verification cannot overwrite the assignment snapshot at the same role revision", () => {
+  const member = { ...session, role: "member" as const };
+  const assignmentId = "00000000-0000-4000-8000-000000000001";
+  const assigned = { ...member, roomAdministratorRevision: 1, roomAdministratorAssignmentId: assignmentId };
+  const revoked = { ...member, roomAdministratorRevision: 2 };
+  const live = latestVerifiedParticipantAuthority(undefined, assigned);
+  assert.equal(latestVerifiedParticipantAuthority(live, member).roomAdministratorAssignmentId, undefined);
+  assert.equal(latestVerifiedRoomSession(assigned, member).roomAdministratorAssignmentId, undefined);
+  assert.equal(latestVerifiedRoomSession(assigned, revoked).roomAdministratorAssignmentId, undefined);
+  assert.equal(latestVerifiedRoomSession(revoked, assigned).roomAdministratorAssignmentId, undefined);
+  const projected = latestVerifiedParticipantAuthority(live, revoked);
+  assert.equal(latestVerifiedParticipantAuthority(projected, assigned).roomAdministratorAssignmentId, undefined);
+  assert.throws(() => latestVerifiedRoomSession(revoked, { ...assigned, roomAdministratorRevision: 2 }), SocketAuthorityError);
+});

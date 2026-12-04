@@ -6,15 +6,15 @@ import test, { type TestContext } from "node:test";
 import { initialSurfaceStamp, type PublishedSurface, type SurfaceMark } from "./document-surface-guard-storage.js";
 import { surfaceGuardInternalPath } from "./document-surface-guard-http.js";
 import { AUTHOR_HTTP_INTERNAL_TOKEN, authorHttpBearer, startAuthorHttpFixture, until } from "./plugins/author-http.test-helper.js";
-import type { RoomDocumentRecord } from "./storage-contracts.js";
+import type { RoomDocumentRecord, RoomRecord } from "./storage-contracts.js";
 
 const postgres = { skip: !process.env.VRATA_TEST_POSTGRES_URL && !process.env.CI, timeout: 60_000 };
 const surfaceId = "debug-main";
 const checksum = "fixture-sha";
 type Snapshot = PublishedSurface & { version: 1; assignment: string | null; binding: string; linkedSurfaceId: string | null };
-type Applied = { version: 1; assignment: string; binding: string; document: RoomDocumentRecord; restored: RoomDocumentRecord | null };
+type Applied = { version: 1; assignment: string; binding: string; document: RoomDocumentRecord; restored: RoomDocumentRecord | null; pendingSurfaceId?: string };
 
-async function fixture(t: TestContext, floor: 1 | 2 = 1) {
+async function fixture(t: TestContext, floor: 1 | 2 = 1, personal = false) {
   let published: PublishedSurface | null = null;
   const peer = createServer((request, response) => {
     assert.equal(request.headers["x-vrata-internal-token"], AUTHOR_HTTP_INTERNAL_TOKEN);
@@ -27,14 +27,19 @@ async function fixture(t: TestContext, floor: 1 | 2 = 1) {
   const h = await startAuthorHttpFixture(t, floor, false, false, {
     authorityUrl: `http://127.0.0.1:${(peer.address() as { port: number }).port}`
   });
-  const room = await h.storage.createRoom({ roomId: randomUUID(), tenantId: "demo-tenant",
+  const owned = personal ? await h.request("/api/personal-room", "POST", {}, { identityProtocolVersion: 2, displayName: "Owner" }) : null;
+  assert.ok(!owned || owned.status === 201);
+  const ownedRoom = owned?.json<{ room: RoomRecord; identityCredential: string }>();
+  const room = ownedRoom?.room ?? await h.storage.createRoom({ roomId: randomUUID(), tenantId: "demo-tenant",
     templateId: "meeting-room-basic", name: "Guarded surface" });
   const admission = async () => {
     if (floor === 2) {
-      const host = await h.session(room.roomId, "host");
+      const ownerSession = ownedRoom ? await h.admit(room.roomId, { identityCredential: ownedRoom.identityCredential }) : null;
+      assert.ok(!ownerSession || ownerSession.status === 200);
+      const host = ownerSession?.json<Awaited<ReturnType<typeof h.session>>>() ?? await h.session(room.roomId, "host");
       const member = await h.session(room.roomId);
       const lifecycle = { room, host };
-      await h.transition(lifecycle, `presenters/${member.participantId}/grant`, member);
+      if (!personal) await h.transition(lifecycle, `presenters/${member.participantId}/grant`, member);
       return { actorId: member.participantId, token: member.token, lifecycle, member };
     }
     const actorId = randomUUID();
@@ -106,6 +111,77 @@ async function fixture(t: TestContext, floor: 1 | 2 = 1) {
     internal, change, publish, bind, unlink, object, transition, token, lifecycle, member, published: () => published!, activation: () => attempt };
 }
 
+test("delegated document binding commits only with the current assignment's surface selection", postgres, async t => {
+  const f = await fixture(t, 2, true);
+  const root = `/api/rooms/${f.room.roomId}`;
+  const roster = `${root}/administrators`;
+  const ownerHeaders = authorHttpBearer(f.lifecycle!.host.token);
+  const delegateHeaders = authorHttpBearer(f.token);
+  const assign = async (expectedRevision: number) => {
+    const response = await f.h.request(roster, "POST", ownerHeaders, { participantId: f.actorId, expectedRevision });
+    assert.equal(response.status, 201);
+    return response.json<{ assignment: { assignmentId: string } }>().assignment.assignmentId;
+  };
+  const verify = await f.h.request("/api/internal/identity-session/verify", "POST", { "x-vrata-internal-token": AUTHOR_HTTP_INTERNAL_TOKEN },
+    { roomId: f.room.roomId, participantId: f.actorId, sessionToken: f.token });
+  assert.equal(verify.status, 200);
+  const authority = verify.json<Record<string, unknown>>();
+  const assignmentId = await assign(0);
+  assert.equal((await f.h.request(`${root}/documents/${f.oldDoc}/surface`, "POST", ownerHeaders, { surfaceId })).status, 200);
+  assert.deepEqual((await f.legacy(f.nextDoc, surfaceId)).json(), { error: "surface_guard_required" });
+  assert.deepEqual((await f.legacy(f.oldDoc, null)).json(), { error: "surface_guard_required" });
+  await f.start();
+  const current = f.object(f.oldDoc, 2);
+  await f.change(current);
+  const prepare = async (documentId: string, object: NonNullable<PublishedSurface["object"]>) => {
+    const reply = await f.bind(documentId, await f.snapshot(documentId), object);
+    assert.equal(reply.status, 200, reply.bytes.toString());
+    const receipt = reply.json<Applied>();
+    assert.equal(receipt.pendingSurfaceId, surfaceId);
+    assert.equal(receipt.document.linkedSurfaceId, null);
+    const selection = { assignment: receipt.assignment, actorId: f.actorId, objectId: object.objectId, documentId, checksum };
+    const next = { ...object, revision: object.revision + 1, documentId, checksum };
+    return f.prepare(next, { selection });
+  };
+  const confirm = (pending: Awaited<ReturnType<typeof prepare>>, generation: string) => f.internal({
+    ...pending.mark, action: "mark-administrator", selectionAuthority: undefined,
+    delegatedEffect: { actorId: f.actorId, permission: "document.present", authority: { ...authority, roomAdministratorAssignmentId: generation } }
+  });
+  const first = await prepare(f.nextDoc, current);
+  assert.deepEqual([await f.linked(f.oldDoc), await f.linked(f.nextDoc)], [surfaceId, null]);
+  assert.equal((await f.h.request(`${root}/documents/${f.nextDoc}/presentation`, "GET", delegateHeaders)).status, 404);
+  assert.equal((await confirm(first, assignmentId)).status, 200);
+  assert.deepEqual((await confirm(first, assignmentId)).json(), { status: "marked" });
+  f.publish(first.publication);
+  assert.deepEqual([await f.linked(f.oldDoc), await f.linked(f.nextDoc)], [null, surfaceId]);
+
+  const delayed = await prepare(f.otherDoc, first.publication.object!);
+  assert.equal((await f.h.request(`${roster}/${assignmentId}/revoke`, "POST", ownerHeaders, { expectedRevision: 1 })).status, 200);
+  assert.deepEqual((await confirm(first, assignmentId)).json(), { status: "marked" },
+    "revocation does not discard an already committed selection receipt");
+  assert.equal((await confirm(delayed, assignmentId)).status, 409);
+  const reassigned = await assign(2);
+  assert.deepEqual((await confirm(delayed, reassigned)).json(), { status: "selection_changed" });
+  assert.deepEqual([await f.linked(f.nextDoc), await f.linked(f.otherDoc)], [surfaceId, null]);
+
+  const basis = await f.snapshot(f.nextDoc);
+  const stop = f.prepare(null, f.transition("stop", "stop-selected", first.publication.object!));
+  const stopMark = { ...stop.mark, action: "mark-administrator", delegatedEffect: {
+    actorId: f.actorId, permission: "surface.stop-object", authority: { ...authority, roomAdministratorAssignmentId: reassigned }
+  } };
+  assert.equal((await f.internal({ ...stopMark, action: "mark" })).status, 400);
+  assert.equal((await f.internal({ ...stopMark, delegatedEffect: undefined })).status, 400);
+  assert.deepEqual((await f.internal(stopMark)).json(), { status: "marked" });
+  f.publish(stop.publication);
+  assert.equal(await f.linked(f.nextDoc), null, "stopping removes the public binding before the browser sends unlink");
+  assert.deepEqual((await f.unlink(f.nextDoc, basis, "stop-selected")).json<Applied>().document.linkedSurfaceId, null);
+  assert.equal((await f.h.request(`${roster}/${reassigned}/revoke`, "POST", ownerHeaders, { expectedRevision: 3 })).status, 200);
+  assert.deepEqual((await f.internal(stopMark)).json(), { status: "marked" }, "an already committed stop survives revocation");
+  assert.equal((await f.unlink(f.nextDoc, basis, "stop-selected")).status, 403);
+  assert.deepEqual((await f.h.request(`${root}/documents/${f.nextDoc}/presentation`, "GET", delegateHeaders)).json(),
+    { error: "presentation_not_active" });
+});
+
 test("handler activation is idempotent and two contenders cannot claim the same generation", postgres, async t => {
   const f = await fixture(t);
   const first = await f.observe();
@@ -137,9 +213,11 @@ test("guarded HTTP: old room-state unavailable, old HTTP remains compatible, rol
   const b = await f.snapshot(f.nextDoc);
   const assigned = await f.bind(f.nextDoc, b, current);
   assert.equal(assigned.status, 200, assigned.bytes.toString());
-  const assignment = assigned.json<Applied>().assignment;
+  const { assignment, document, pendingSurfaceId } = assigned.json<Applied>();
+  assert.equal(pendingSurfaceId, undefined);
+  assert.equal(document.linkedSurfaceId, surfaceId);
   assert.deepEqual([await f.linked(f.oldDoc), await f.linked(f.nextDoc)], [null, surfaceId]);
-  assert.deepEqual(assigned.json<Applied>().document.metadata, { kind: "pdf", pageCount: 2 });
+  assert.deepEqual(document.metadata, { kind: "pdf", pageCount: 2 });
   const ordinary = await f.post(f.nextDoc, { action: "rollback", assignment });
   assert.equal(ordinary.status, 200);
   assert.equal(ordinary.json<Applied>().restored?.documentId, f.oldDoc);

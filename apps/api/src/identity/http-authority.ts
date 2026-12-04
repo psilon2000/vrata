@@ -6,6 +6,7 @@ import { identityMayUsePrivateRoom, isPrivateGuestIdentity } from "../private-ro
 import { createRoomIdentityService } from "./service.js";
 import { verifyExpiredSession } from "./session-expiry.js";
 import { IdentityBoundaryError } from "./legacy-boundary.js";
+import { managedRoomAdministratorKey } from "../managed-room-administrator-key.js";
 
 export interface VerifiedRoomRequestV2 {
   room: RoomRecord;
@@ -14,6 +15,8 @@ export interface VerifiedRoomRequestV2 {
   role: RoomRole;
   permissions: RoomPermission[];
   isOwner: boolean;
+  roomAdministratorAssignmentId?: string;
+  roomAdministratorRevision?: number;
   privateGuest?: boolean;
   sessionId: string;
   expiresAtSeconds: number;
@@ -47,9 +50,13 @@ export async function resolveRoomRequestV2(input: {
   if (!room) return null;
   const now = input.now ?? Date.now;
   const scope = { tenantId: room.tenantId, roomId: room.roomId };
-  const current = await createRoomIdentityService(input.storage.roomIdentities, input.secret, now).resolveSession(input.token, scope);
+  const alternateKey = room.managed?.kind === "custom" ? managedRoomAdministratorKey(input.secret) : undefined;
+  const current = await createRoomIdentityService(input.storage.roomIdentities, input.secret, now).resolveSession(input.token, scope)
+    ?? (alternateKey ? await createRoomIdentityService(input.storage.roomIdentities, alternateKey, now).resolveSession(input.token, scope) : null);
   if (!current) {
-    const expired = verifyExpiredSession(input.token, input.secret, scope, Math.floor(now() / 1000));
+    const nowSeconds = Math.floor(now() / 1000);
+    const expired = verifyExpiredSession(input.token, input.secret, scope, nowSeconds)
+      ?? (alternateKey ? verifyExpiredSession(input.token, alternateKey, scope, nowSeconds) : null);
     if (expired && (input.participantId === undefined || expired.participantId === input.participantId)
       && await input.storage.roomIdentities.resolve(expired)) {
       throw new IdentityBoundaryError(401, "identity_session_expired");
@@ -69,7 +76,9 @@ export async function resolveRoomRequestV2(input: {
   if (now() >= current.expiresAtSeconds * 1000) throw new IdentityBoundaryError(401, "identity_session_expired");
   return { room: latest, identity: current.identity, authority: current.authority, role: current.role,
     privateGuest: isPrivateGuestIdentity(latest, current.identity.provenance),
-    permissions: current.permissions, isOwner: current.isOwner, sessionId: current.sessionId, expiresAtSeconds: current.expiresAtSeconds };
+    permissions: current.permissions, isOwner: current.isOwner, roomAdministratorAssignmentId: current.roomAdministratorAssignmentId,
+    roomAdministratorRevision: !latest.managed || latest.managed.kind === "custom" ? current.roomAdministratorRevision : undefined,
+    sessionId: current.sessionId, expiresAtSeconds: current.expiresAtSeconds };
 }
 
 /** Read-only projection for existing UI DTOs; legacy JSON is never a writer. */

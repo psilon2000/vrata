@@ -88,3 +88,16 @@ test("integration keyring accepts only Ed25519 public keys with known issuers an
   assert.equal(loadIntegrationKeyring(env), loadIntegrationKeyring(env));
   assert.equal(loadIntegrationKeyring(env).get("k1")?.issuer, "portal:stage");
 });
+
+test("room administrator scopes extend only explicitly configured integration keys", () => {
+  const env = { VRATA_INTEGRATION_KEYS: integrationKeysEnv([current, previous]) };
+  const extended = { ...env, VRATA_ROOM_ADMINISTRATOR_SCOPES: JSON.stringify({ [current.kid]: ["listRoomAdministrators"] }) };
+  assert.equal(loadIntegrationKeyring(env).get(current.kid)?.scopes.has("listRoomAdministrators"), false);
+  assert.equal(loadIntegrationKeyring(extended).get(current.kid)?.scopes.has("listRoomAdministrators"), true);
+  assert.equal(loadIntegrationKeyring(extended).get(previous.kid)?.scopes.has("listRoomAdministrators"), false);
+  assert.equal(loadIntegrationKeyring(env).get(current.kid)?.scopes.has("listRoomAdministrators"), false);
+  for (const [kid, scope] of [["unknown", "listRoomAdministrators"], [current.kid, "getRoom"]]) {
+    assert.throws(() => loadIntegrationKeyring({ ...env, VRATA_ROOM_ADMINISTRATOR_SCOPES: JSON.stringify({ [kid]: [scope] }) }),
+      /invalid_room_administrator_scopes/);
+  }
+});

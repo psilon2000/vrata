@@ -6,6 +6,7 @@ export interface RoomPluginSessionActor {
   actorType: "room-session";
   proof: RoomIdentityProof;
   expiresAtSeconds: number;
+  roomAdministratorAssignmentId?: string;
 }
 export interface RoomPluginAdministratorActor {
   actorType: "administrator";

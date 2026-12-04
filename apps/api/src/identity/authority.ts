@@ -1,5 +1,5 @@
 import type { RoomSessionControlState } from "../storage-contracts.js";
-import { IdentityStorageError, type IdentityTransaction, type RoomIdentityActor, type RoomIdentityLifecycle, type RoomIdentityProof, type RoomIdentityRecord } from "./contracts.js";
+import { IdentityStorageError, type IdentityManagedAccessWindow, type IdentityTransaction, type RoomIdentityActor, type RoomIdentityLifecycle, type RoomIdentityProof, type RoomIdentityRecord } from "./contracts.js";
 
 export function fail(code: ConstructorParameters<typeof IdentityStorageError>[0]): never { throw new IdentityStorageError(code); }
 export const validId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 200 && !/[\u0000-\u001f]/.test(value);
@@ -9,6 +9,13 @@ export function portalGuest(identity: RoomIdentityRecord): boolean {
   return identity.provenance.kind === "grant" && identity.provenance.role === "guest";
 }
 export const validCounter = (value: unknown): value is number => Number.isInteger(value) && Number(value) >= 0 && Number(value) <= 2_147_483_647;
+
+export function markIdentityRevoked(state: IdentityTransaction, target: RoomIdentityRecord, at: string): void {
+  if (!validCounter(target.authEpoch) || target.authEpoch === 2_147_483_647) fail("identity_not_active");
+  target.authEpoch++;
+  target.revokedAt = at;
+  if (target.provenance.kind === "managed-room-administrator") state.requestManagedMediaRotation = true;
+}
 
 export function identityLifecycle(input?: RoomSessionControlState | null): RoomIdentityLifecycle {
   const removed = input?.removedParticipants ?? {};
@@ -26,8 +33,18 @@ export function identityWasRemoved(state: IdentityTransaction, participantId: st
   return Object.hasOwn(state.authority.lifecycle.removedParticipants, participantId);
 }
 
+export function identityIsActive(state: IdentityTransaction, identity: RoomIdentityRecord): boolean {
+  const provenance = identity.provenance;
+  return !identity.revokedAt && !identityWasRemoved(state, identity.participantId)
+    && (provenance.kind !== "managed-room-administrator" || state.roomAdministratorAssignments?.get(identity.identityId) === provenance.assignmentId);
+}
+
 export function assertRoomActive(state: IdentityTransaction): void {
   if (state.room.status === "disabled" || state.room.disabledAt || state.authority.lifecycle.endedAt) fail("room_blocked");
+}
+
+export function assertManagedAccessWindow(window: IdentityManagedAccessWindow | undefined, nowMs: number): void {
+  if (window && (window.status !== "active" || !(nowMs < window.cutoffMs))) fail("room_blocked");
 }
 
 /** The authenticated session deadline is separate from the durable identity.
@@ -51,8 +68,8 @@ export function assertIdentityProofDeadline(expiresAtSeconds: number, nowMs: num
 export function activeIdentity(state: IdentityTransaction, proof: RoomIdentityProof): RoomIdentityRecord {
   const identity = state.identities.get(proof.identityId);
   if (!identity || identity.tenantId !== proof.tenantId || identity.roomId !== proof.roomId
-    || identity.participantId !== proof.participantId || identity.authEpoch !== proof.authEpoch || identity.revokedAt
-    || identityWasRemoved(state, identity.participantId)) fail("identity_not_active");
+    || identity.participantId !== proof.participantId || identity.authEpoch !== proof.authEpoch
+    || !identityIsActive(state, identity)) fail("identity_not_active");
   return identity;
 }
 

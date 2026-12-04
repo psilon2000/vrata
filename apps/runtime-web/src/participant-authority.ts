@@ -1,4 +1,4 @@
-import { createRoomAccessFromPermissions, getRoomPermissions, isRoomPermission, isRoomRole,
+import { createRoomAccessFromPermissions, getRoomPermissions, isRoomPermission, isRoomRole, roomAdministratorResourcePermissions,
   type RoomAccessDebugState, type RoomPermission } from "@vrata/shared-types";
 
 export interface AuthorityParticipantLabel { participantId: string; displayName: string }
@@ -12,6 +12,7 @@ export interface ParticipantAuthorityProjection {
   participantId: string;
   access: RoomAccessDebugState;
   isOwner: boolean;
+  isRoomAdministrator: boolean;
 }
 
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -21,8 +22,7 @@ export function parseAuthorityRevision(value: unknown): number | null {
   return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : null;
 }
 
-/** Explicit permissions from the authenticated API are the only source of UI
- * capabilities. A verified private-room guest may exceed its role ceiling only to draw. */
+/** The authenticated API supplies base permissions and a separate room assignment. */
 export function parseParticipantAuthority(value: unknown, revision: unknown, expectedParticipantId: string): ParticipantAuthorityProjection | null {
   const version = parseAuthorityRevision(revision);
   if (version === null || !record(value) || value.participantId !== expectedParticipantId || !participantId(value.participantId)
@@ -32,8 +32,10 @@ export function parseParticipantAuthority(value: unknown, revision: unknown, exp
   if (value.role === "guest" && value.guestWhiteboardDraw === true) ceiling.add("whiteboard.draw");
   if (!value.permissions.includes("room.join") || new Set(value.permissions).size !== value.permissions.length
     || value.permissions.some(permission => !isRoomPermission(permission) || !ceiling.has(permission))) return null;
-  return { revision: version, participantId: value.participantId, isOwner: value.isOwner,
-    access: createRoomAccessFromPermissions(value.role, value.permissions as RoomPermission[]) };
+  const isRoomAdministrator = value.isRoomAdministrator === true;
+  const permissions = value.permissions as RoomPermission[];
+  return { revision: version, participantId: value.participantId, isOwner: value.isOwner, isRoomAdministrator,
+    access: createRoomAccessFromPermissions(value.role, isRoomAdministrator ? [...permissions, ...roomAdministratorResourcePermissions] : permissions) };
 }
 
 /** Undefined is an older server/command response; null is a malformed view. */
@@ -52,5 +54,5 @@ export function parseAuthoritySlots(value: unknown): AuthoritySlots | null | und
 
 /** Observation-cache key only, never an authority or an admission proof. */
 export function participantAuthorityKey(projection: ParticipantAuthorityProjection): string {
-  return JSON.stringify([projection.participantId, projection.access.role, [...projection.access.permissions].sort(), projection.isOwner]);
+  return JSON.stringify([projection.participantId, projection.access.role, [...projection.access.permissions].sort(), projection.isOwner, projection.isRoomAdministrator]);
 }
